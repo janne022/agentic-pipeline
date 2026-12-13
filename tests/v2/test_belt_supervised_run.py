@@ -1,0 +1,219 @@
+"""`apipe run` on Linux with the real process supervisor, controller and claude adapter (#666).
+
+``belt.run_cli`` runs in a subprocess (``tests/belt_supervised_driver.py``): the supervisor makes its process
+a child subreaper. The fakes are the ``claude`` executable (``tests/belt_stub_claude.py``: stream-json and a
+commit) and the GitHub answers (``gh pr list``, CI, merge decision), which the driver supplies. Everything
+else is real, including ``uv run pytest`` as the verification command.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentic_pipeline.cli import main as apipe_main
+from test_controller import TEST_REPO, _controller, _init_git_repo
+from test_verify_slug_cases import REFUSED, SAVED, TESTS, _contract
+
+pytestmark = [pytest.mark.real_spec_verification,
+              pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the process supervisor is Linux only")]
+TESTS_DIR = Path(__file__).resolve().parents[1]
+ROOT = TESTS_DIR.parent
+FID = "feat-a"
+THEME, THEME_FAIL = "theme-saved", "theme-save-is-refused"
+PYPROJECT = '[project]\nname = "target"\nversion = "0"\ndependencies = ["pytest"]\n'
+IGNORE = "__pycache__/\n.pytest_cache/\n.venv/\nuv.lock\n"
+TESTS_2 = TESTS.replace(SAVED, THEME).replace(REFUSED, THEME_FAIL)
+FIRST = {"mode": "commit", "files": {"test_pages.py": TESTS, ".gitignore": IGNORE, "pyproject.toml": PYPROJECT}}
+SECOND = {"mode": "commit", "files": {"test_themes.py": TESTS_2}}
+
+
+def _one_milestone() -> dict:
+    contract = _contract()
+    contract["milestones"] = [dict(contract["milestones"][0], surfaces=["api"], visible_behavior=False,
+                                   case_ids=[SAVED, REFUSED])]
+    contract["requirements"] = contract["requirements"][:1]
+    contract["coverage"] = [c for c in contract["coverage"] if c["requirement_id"] == "REQ-PUB-1"]
+    contract["invariants"] = [dict(contract["invariants"][0], milestone_ids=["M1"], case_ids=[SAVED])]
+    contract.pop("asvs", None)
+    return contract
+
+
+def _two_milestones() -> dict:
+    contract = _one_milestone()
+    m1 = contract["milestones"][0]
+    contract["milestones"].append(dict(m1, id="M2", depends_on=["M1"], requirements=["REQ-THEME-1"],
+                                       case_ids=[THEME, THEME_FAIL], failure_case_ids=[THEME_FAIL]))
+    contract["requirements"].append({"id": "REQ-THEME-1", "description": "Saved themes",
+                                     "assurance": [{"kind": "scenario", "reference": THEME}]})
+    contract["coverage"] += [{"requirement_id": "REQ-THEME-1", "case_ids": [THEME], "layer": "unit"},
+                             {"requirement_id": "REQ-THEME-1", "case_ids": [THEME_FAIL], "layer": "integration"}]
+    return contract
+
+
+class Rig:
+    def __init__(self, tmp_path: Path, contract: dict, calls: list[dict], *, skills: bool = True) -> None:
+        self.tmp, self.repo, self.db = tmp_path, tmp_path / "repo", tmp_path / "c.db"
+        _init_git_repo(self.repo)
+        if skills:  # the target carries its own skills/; without them the pipeline's own are used
+            shutil.copytree(ROOT / "skills", self.repo / "skills")
+        assert apipe_main(["agent", "init", "--harness", "claude", "--repo", str(self.repo)]) == 0
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "roles"], cwd=self.repo, check=True)
+        self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        ctrl = _controller().Controller(self.db)  # no supervisor: it only prepares the approved feature
+        state = ctrl.create_feature(FID, repository=TEST_REPO, worktree_path=str(self.repo), branch="main",
+                                    base_sha=self.base, idempotency_key="create")
+        ctrl.approve_contract(FID, contract=contract, approver="planner", expected_revision=state["revision"],
+                              idempotency_key="approve")
+        ctrl.record_spec_verification(FID, verifier="spec-verifier", planner="planner",
+                                      contract_hash=ctrl.get_feature(FID)["contract_sha256"], verdict="ACCEPTED",
+                                      findings=["ok"])
+        self.scratch = tmp_path / "stub"
+        self.scratch.mkdir()
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        exe = self.bin / "claude"
+        exe.write_text(f"#!{sys.executable}\n" + (TESTS_DIR / "belt_stub_claude.py").read_text())
+        exe.chmod(0o755)
+        (self.scratch / "config.json").write_text(json.dumps({"dir": str(self.scratch), "calls": calls}))
+        self.cleanup: list[int] = []
+
+    @property
+    def worker_calls(self) -> int:
+        marker = self.scratch / "worker-calls"
+        return int(marker.read_text()) if marker.exists() else 0
+
+    def run(self, **driver) -> subprocess.CompletedProcess:
+        cfg = {"worktree": str(self.repo), "db": str(self.db), "feature": FID, "base_sha": self.base, **driver}
+        (self.tmp / "driver.json").write_text(json.dumps(cfg))
+        env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+               "STUB_CONFIG": str(self.scratch / "config.json")}
+        done = subprocess.run([sys.executable, str(TESTS_DIR / "belt_supervised_driver.py"), str(self.tmp / "driver.json")],
+                              cwd=self.tmp, env=env, capture_output=True, text=True, timeout=900)
+        state = self.tmp / "belt" / f"{FID}.json"  # the belt's write-ahead file holds the recorded failure
+        if done.returncode != 0 and state.exists():
+            done.stderr += "\n-- belt state --\n" + state.read_text()
+        return done
+
+    def feature(self) -> dict:
+        return _controller().Controller(self.db).get_feature(FID)
+
+    def kill_leftovers(self) -> None:
+        for name in ("worker.pid", "descendant.pid"):
+            marker = self.scratch / name
+            if marker.exists():
+                try:
+                    os.kill(int(marker.read_text().strip()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+
+@pytest.fixture
+def rig(tmp_path, request):
+    made: list[Rig] = []
+
+    def make(contract, calls, **kw):
+        made.append(Rig(tmp_path, contract, calls, **kw))
+        return made[-1]
+
+    yield make
+    for r in made:
+        r.kill_leftovers()
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_one_milestone_feature_reaches_a_merge_decision(rig):
+    r = rig(_one_milestone(), [FIRST])
+    done = r.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "merge decision: mergeable" in done.stdout
+    assert r.feature()["milestones"]["M1"]["state"] == "VERIFIED"
+    assert r.worker_calls == 1
+
+
+def test_a_target_without_skills_uses_the_pipelines_own(rig):
+    r = rig(_one_milestone(), [FIRST], skills=False)
+    assert not (r.repo / "skills").exists()
+    done = r.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert r.feature()["milestones"]["M1"]["state"] == "VERIFIED"
+
+
+def test_the_reviewer_runs_in_the_belts_session_and_leaves_no_worktree_hold(rig):
+    r = rig(_one_milestone(), [FIRST])
+    done = r.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    qa = json.loads((r.scratch / "qa-session.json").read_text())
+    assert qa["sid"] == qa["parent_sid"]  # no session of its own, so the supervisor sees no stray root
+    assert qa["pgid"] == qa["pid"]  # but its own process group, so a timeout can still stop it
+    # (a controller without the run's supervisor shows the worker's hold; the run itself went on to the decision)
+    with _controller().Controller(r.db)._connect() as conn:
+        leases = [row[0] for row in conn.execute("SELECT lease_id FROM leases")]
+        owners = {row[0] for row in conn.execute("SELECT DISTINCT lease_id FROM owned_resources")}
+    assert len(leases) == 1 and owners <= set(leases)  # the worker's lease only; the reviewer holds none
+
+
+def test_two_dependent_milestones_reach_a_merge_decision(rig):
+    # The controller verifies M2 only while M1's evidence is for the current head, so M2's worker adds no commit:
+    # a second commit would make M1 stale and M2 unverifiable (not part of this change; see the PR).
+    r = rig(_two_milestones(), [{**FIRST, "files": {**FIRST["files"], **SECOND["files"]}}, {"mode": "nocommit"}])
+    done = r.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    milestones = r.feature()["milestones"]
+    assert [milestones[m]["state"] for m in ("M1", "M2")] == ["VERIFIED", "VERIFIED"]
+    assert r.worker_calls == 2
+
+
+def test_a_failed_attempt_is_retried_and_reaches_a_merge_decision(rig):
+    r = rig(_one_milestone(), [{"mode": "nocommit"}, FIRST])
+    done = r.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert r.worker_calls == 2
+    assert r.feature()["milestones"]["M1"]["state"] == "VERIFIED"
+
+
+def test_with_the_supervisor_unavailable_the_run_stops_before_any_worker_starts(rig):
+    r = rig(_one_milestone(), [FIRST])
+    done = r.run(supervisor_unavailable=True)
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "process_supervision_unavailable" in done.stderr and "prctl refused by the test" in done.stderr
+    assert r.worker_calls == 0
+    assert r.feature()["milestones"]["M1"]["state"] != "LEASED"
+
+
+def test_a_worker_that_leaves_an_unattributable_process_is_not_attested_as_ended(rig):
+    r = rig(_one_milestone(), [{**FIRST, "mode": "descendant"}])
+    done = r.run()
+    pid = int((r.scratch / "descendant.pid").read_text())
+    assert _alive(pid), "the descendant must still be running for this test to mean anything"
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "worker_termination_unverified" in done.stderr
+    assert r.feature()["milestones"]["M1"]["state"] == "RUNNING"  # the lease, and so the worktree hold, stay
+    assert "merge decision" not in done.stdout
+
+
+def test_restarting_the_belt_reports_the_hold_and_starts_no_second_worker(rig):
+    r = rig(_one_milestone(), [{"mode": "hang"}])
+    first = r.run(args={"worker_wait_hours": 0.00002})
+    assert first.returncode == 3, first.stdout + first.stderr
+    assert "WAITING" in first.stdout and "#168" in first.stdout  # leaving now leaves the hold: say so
+    assert r.worker_calls == 1
+    second = r.run(args={"worker_wait_hours": 0.00002})
+    assert second.returncode == 3, second.stdout + second.stderr
+    assert "cannot be released by a new belt process" in second.stdout and "#168" in second.stdout
+    assert r.worker_calls == 1
+    assert r.feature()["milestones"]["M1"]["state"] == "RUNNING"

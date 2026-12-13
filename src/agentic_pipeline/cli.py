@@ -430,6 +430,12 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--project", type=Path, default=None,
                        help="worktree to run in; default: the feature's recorded worktree "
                             "(a different directory is refused)")
+    p_run.add_argument("--worker-wait-hours", type=float, default=4.0,
+                       help="how long this run waits for a running worker before it exits waiting (default: 4). "
+                            "Leaving earlier leaves the worker's worktree hold in place: only this process can "
+                            "release it (#168)")
+    p_run.add_argument("--ci-wait-hours", type=float, default=4.0,
+                       help="how long this run waits for pending CI before it exits waiting (default: 4)")
     p_run.add_argument("--json", action="store_true", dest="as_json")
 
     p_find = sub.add_parser(

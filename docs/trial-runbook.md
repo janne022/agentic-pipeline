@@ -18,10 +18,12 @@ the test suite. Placeholders are written `<like-this>`.
 ## What is automated and what is not
 
 Supervised mode means a person or the orchestrating session performs every
-step below by hand. There is no `apipe run` loop yet (#275).
+step below by hand, or hands a feature whose contract is approved and spec-verified
+to `apipe run` (#275, #666), described after the table.
 
 | Step | Status in this trial |
 | --- | --- |
+| `apipe run --harness claude` | on Linux, from an approved, spec-verified contract to a merge decision: it starts the workers (`claude -p`) under the controller's `ProcessSupervisor`, verifies each milestone, waits for CI, runs the reviewer and prints the merge decision. It never merges. See "Running `apipe run`" below. |
 | Install into the target (`apipe install claude`) | automated command |
 | Owner draft to contract JSON | by hand: the orchestrating session asks the `planner` agent for a plan, then writes the contract file itself (the planner agent is read-only when spawned as a subagent) |
 | `spec lint`, approvals, schedule, lease, verification request, QA admission, review record | controller commands, each run by hand |
@@ -34,6 +36,38 @@ step below by hand. There is no `apipe run` loop yet (#275).
 
 Say plainly in every trace note when you did something by hand that a station
 should have done; that is the point of the trial.
+
+### Running `apipe run`
+
+```
+apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
+```
+
+- **Linux only.** The run builds one `ProcessSupervisor` for the controller. Without
+  one (Windows, macOS, no child subreaper) it exits 2 with
+  `process_supervision_unavailable` before any worker starts.
+- **One process from the first worker to the merge decision.** Workers that hold a
+  milestone lease are started through `Controller.spawn_supervised_process`, and
+  only the process that started them can verify that they ended. A belt that
+  exits while a worker may still run (exit 3, `WAITING`), or is started again
+  after a worker ran, cannot release that worker's worktree hold: it says so
+  (owner decision on #168, "Operating worktree holds" in
+  `docs/portable-lifecycle-contract.md`), starts no second worker and does not go
+  on. There is no supported way to continue after a restart: the hold stays, and
+  you do not clear it by hand. Stay in the foreground, or under `tmux`/`screen`.
+- **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
+  and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
+  least one hour). Set the worker wait for the longest milestone you expect.
+- **Reviewer.** The `qa-judge` run holds no lease, so it is started as a plain child
+  of the belt in the belt's session, with a process group of its own, and leaves no
+  worktree hold.
+- **Testing skills.** The `testing-*` skills come from the target's `skills/`, else
+  from the pipeline's source checkout, else from the installed wheel. If none has
+  them the run exits 2 with `testing_skills_missing` and the paths it looked at,
+  before any lease or worker.
+- **Not covered here:** a live `claude` run (the tests use a stub executable),
+  dependent milestones whose workers each add a commit (the controller verifies a
+  dependent milestone only while its dependencies' evidence is for the current head).
 
 ## 1. Pre-flight checklist
 

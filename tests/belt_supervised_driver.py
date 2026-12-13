@@ -1,0 +1,50 @@
+"""`apipe run` through the real ``belt.run_cli`` for the supervised-belt tests (#666).
+
+Runs in its own process because the supervisor makes its process a child subreaper. Everything between
+``run_cli`` and the operating system is real: the controller, the process supervisor, the claude adapter
+and its transports. Only the GitHub side (``gh pr list``, CI, the merge decision) is answered here, and
+the poll interval is shortened. The ``claude`` executable is found on PATH (``tests/belt_stub_claude.py``).
+"""
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+worktree = Path(cfg["worktree"])
+
+from agentic_pipeline import belt, belt_claude, mergedecide  # noqa: E402
+
+if cfg.get("supervisor_unavailable"):
+    from agentic_pipeline import process_supervisor
+
+    process_supervisor._set_subreaper = lambda value: "prctl refused by the test"
+
+belt.POLL_SECONDS = 0.05
+
+
+def head() -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=worktree, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def run(argv, cwd):
+    if argv[0] == "gh":  # an open PR exists once the worker moved the branch off the base
+        return 0, json.dumps([] if head() == cfg["base_sha"] else [{"number": 7, "headRefOid": head()}])
+    return belt_claude.default_run(argv, cwd)
+
+
+def factory(project, state_dir=None, **kw):
+    return belt_claude.claude_ports(
+        project, state_dir=state_dir, run=run, repo="owner/repo", sleep=lambda s: time.sleep(min(s, 0.05)),
+        ci_observe=lambda repo, number: {"state": "passed", "head": head()},
+        merge_decide=lambda repo, number, **k: {"pr": number, "repo": repo, "head_sha": head(),
+                                                "decision": mergedecide.MERGEABLE, "conditions": []}, **kw)
+
+
+belt.ADAPTERS["claude"] = factory
+args = argparse.Namespace(harness="claude", project=None, db=Path(cfg["db"]), feature=cfg["feature"],
+                          as_json=False, **cfg.get("args", {}))
+sys.exit(belt.run_cli(args))

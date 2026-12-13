@@ -101,45 +101,31 @@ class ClaudeTransport(Protocol):
         """Terminate the whole process group; True when no member is known to remain."""
 
 
-class SubprocessTransport:
-    """Real transport: ``claude`` in its own session/process group, stdout read by one thread."""
+def _parse_event(raw: bytes) -> dict[str, Any]:
+    """One stream-json line as an event; anything unreadable is ``{"type": "_malformed"}``."""
+    try:
+        if len(raw) > MAX_LINE_BYTES:
+            raise ValueError("line too long")
+        event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        return {"type": "_malformed"}
+    return event
+
+
+class _EventQueue:
+    """Events from a reader thread, bounded, drained by the adapter."""
 
     def __init__(self) -> None:
-        self._process: subprocess.Popen[bytes] | None = None
         self._events: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=MAX_QUEUED_EVENTS)
         self.dropped = 0
 
-    def launch(self, argv: Sequence[str], cwd: Path) -> None:
-        if self._process is not None:
-            raise ClaudeAdapterError("transport_reused", "one transport serves one process")
+    def put(self, event: dict[str, Any]) -> None:
         try:
-            posix = os.name == "posix"
-            flags = 0 if posix else getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # g0:allow:secrets #274 flag name, not a secret
-            self._process = subprocess.Popen(
-                list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, start_new_session=posix, creationflags=flags)
-        except OSError as exc:
-            raise ClaudeAdapterError("claude_start_failed", f"could not start claude: {type(exc).__name__}",
-                                     category="INFRA_WAIT", retryable=True) from exc
-        process = self._process
-
-        def read_lines() -> None:
-            assert process.stdout is not None
-            for raw in iter(lambda: process.stdout.readline(MAX_LINE_BYTES + 1), b""):
-                try:
-                    if len(raw) > MAX_LINE_BYTES:
-                        raise ValueError("line too long")
-                    event = json.loads(raw)
-                    if not isinstance(event, dict):
-                        raise ValueError("not an object")
-                except ValueError:
-                    event = {"type": "_malformed"}
-                try:
-                    self._events.put_nowait(event)
-                except queue.Full:
-                    self.dropped += 1
-
-        threading.Thread(target=read_lines, daemon=True).start()
+            self._events.put_nowait(event)
+        except queue.Full:
+            self.dropped += 1
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -149,6 +135,49 @@ class SubprocessTransport:
             except queue.Empty:
                 break
         return events
+
+
+class SubprocessTransport:
+    """Real transport: ``claude`` in its own process group, stdout read by one thread.
+
+    By default it also starts a session of its own. ``own_session=False`` keeps the caller's session, with a
+    process group of its own: the process supervisor then does not see it as a stray root, because it only
+    attributes children that left the controller's session (#666). Reviewers run this way.
+    """
+
+    def __init__(self, *, own_session: bool = True) -> None:
+        self._process: subprocess.Popen[bytes] | None = None
+        self._queue = _EventQueue()
+        self._own_session = own_session
+
+    @property
+    def dropped(self) -> int:
+        return self._queue.dropped
+
+    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+        if self._process is not None:
+            raise ClaudeAdapterError("transport_reused", "one transport serves one process")
+        try:
+            posix = os.name == "posix"
+            flags = 0 if posix else getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # g0:allow:secrets #274 flag name, not a secret
+            self._process = subprocess.Popen(
+                list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, start_new_session=posix and self._own_session, creationflags=flags,
+                process_group=0 if posix and not self._own_session else None)
+        except OSError as exc:
+            raise ClaudeAdapterError("claude_start_failed", f"could not start claude: {type(exc).__name__}",
+                                     category="INFRA_WAIT", retryable=True) from exc
+        process = self._process
+
+        def read_lines() -> None:
+            assert process.stdout is not None
+            for raw in iter(lambda: process.stdout.readline(MAX_LINE_BYTES + 1), b""):
+                self._queue.put(_parse_event(raw))
+
+        threading.Thread(target=read_lines, daemon=True).start()
+
+    def drain(self, limit: int) -> list[dict[str, Any]]:
+        return self._queue.drain(limit)
 
     def returncode(self) -> int | None:
         return None if self._process is None else self._process.poll()
@@ -182,6 +211,134 @@ class SubprocessTransport:
         subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return process.poll() is not None
+
+
+class SupervisedTransport:
+    """``claude`` started through the controller's process supervisor, under a milestone lease (#666).
+
+    ``spawn(feature_id=, milestone_id=, lease_id=, argv=, cwd=, stdout_path=)`` starts the process and returns a
+    handle with ``pid`` and ``exit_status()`` (``None`` while running). The controller records the process for the
+    lease and keeps it a zombie until the lease is released, so the exit status can still be read. The worker writes
+    its stream-json to a regular file that one thread tails, so an unread pipe can never stall it and no pipe
+    descriptor stays open in a daemon the worker leaves behind.
+
+    The transport cannot stop the process: signalling is the supervisor's, done by the controller when the lease is
+    released (checkpoint, verification request, expiry), and only then is the tree verified ended.
+    """
+
+    POLL_SECONDS = 0.05
+
+    def __init__(self, spawn: Callable[..., Any], stream_dir: Path) -> None:
+        self._spawn = spawn
+        self._stream_dir = Path(stream_dir)
+        self._queue = _EventQueue()
+        self._handle: Any = None
+        self._owner: dict[str, Any] = {}
+
+    def bind(self, **owner: Any) -> None:
+        self._owner = owner
+
+    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+        if self._handle is not None:
+            raise ClaudeAdapterError("transport_reused", "one transport serves one process")
+        owner = self._owner
+        if not all(isinstance(owner.get(k), str) and owner[k] for k in ("feature_id", "milestone_id", "lease_id")):
+            raise ClaudeAdapterError("lease_required", "a supervised worker needs its feature, milestone and lease",
+                                     category="CONFIG_ERROR")
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", str(owner.get("run_id") or "run"))
+        path = self._stream_dir / f"{stem}-{uuid.uuid4().hex[:8]}.jsonl"
+        try:
+            self._handle = self._spawn(feature_id=owner["feature_id"], milestone_id=owner["milestone_id"],
+                                       lease_id=owner["lease_id"], argv=list(argv), cwd=cwd, stdout_path=path)
+        except ClaudeAdapterError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a refusal by the controller or supervisor, or an OS error
+            raise ClaudeAdapterError("claude_start_failed",
+                                     f"could not start claude under supervision: {getattr(exc, 'code', type(exc).__name__)}: {exc}",
+                                     category="INFRA_WAIT") from exc
+        threading.Thread(target=self._tail, args=(path,), daemon=True).start()
+
+    def _tail(self, path: Path) -> None:
+        handle, buf, skipping = self._handle, b"", False
+        with path.open("rb") as stream:
+            while True:
+                exited = handle.exit_status() is not None  # asked first: what was written before the exit is then in the file
+                chunk = stream.read()
+                if not chunk:
+                    if exited:
+                        if buf and not skipping:
+                            self._queue.put(_parse_event(buf))  # a last line without its newline
+                        return
+                    time.sleep(self.POLL_SECONDS)
+                    continue
+                buf += chunk
+                while (end := buf.find(b"\n")) >= 0:
+                    line, buf = buf[:end + 1], buf[end + 1:]
+                    if skipping:
+                        skipping = False  # the end of a line that was too long
+                    else:
+                        self._queue.put(_parse_event(line))
+                if len(buf) > MAX_LINE_BYTES:
+                    self._queue.put({"type": "_malformed"})
+                    buf, skipping = b"", True
+
+    def drain(self, limit: int) -> list[dict[str, Any]]:
+        return self._queue.drain(limit)
+
+    def returncode(self) -> int | None:
+        return None if self._handle is None else self._handle.exit_status()
+
+    @property
+    def pid(self) -> int | None:
+        return None if self._handle is None else self._handle.pid
+
+    def terminate_group(self) -> bool:
+        return False  # not ours to signal: the controller stops and verifies the tree when it releases the lease
+
+
+class RoleTransport:
+    """The transport the belt gives each run: a write role runs under its lease, a read-only role does not (#666).
+
+    A reviewer holds no lease and no worktree hold, so it starts as a plain child of the belt, in the belt's session
+    with a process group of its own. A write role needs ``spawn``; without one it is refused, never started unsupervised.
+    """
+
+    def __init__(self, spawn: Callable[..., Any] | None, stream_dir: Path) -> None:
+        self._spawn, self._stream_dir = spawn, Path(stream_dir)
+        self._inner: Any = None
+
+    def bind(self, *, access: str, **owner: Any) -> None:
+        if access == "read-only":
+            self._inner = SubprocessTransport(own_session=False)
+        elif self._spawn is None:
+            raise ClaudeAdapterError("process_supervision_unavailable",
+                                     "a write role needs the process supervisor and none was given",
+                                     category="CONFIG_ERROR")
+        else:
+            self._inner = SupervisedTransport(self._spawn, self._stream_dir)
+            self._inner.bind(**owner)
+
+    def _need(self) -> Any:
+        if self._inner is None:
+            raise ClaudeAdapterError("transport_unbound", "the run's role was not bound before launch",
+                                     category="CONFIG_ERROR")
+        return self._inner
+
+    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+        self._need().launch(argv, cwd)
+
+    def drain(self, limit: int) -> list[dict[str, Any]]:
+        return self._need().drain(limit)
+
+    def returncode(self) -> int | None:
+        return self._need().returncode()
+
+    @property
+    def pid(self) -> int | None:
+        return getattr(self._inner, "pid", None)
+
+    def terminate_group(self) -> bool:
+        return self._need().terminate_group()
 
 
 class DetachedTransport:
@@ -352,6 +509,10 @@ class ClaudeAdapter:
             model = definition["claude_model"]
         argv = self.command(definition, prompt, record["session_id"], resume=resume, model=model)
         transport = self.transport_factory()
+        bind = getattr(transport, "bind", None)
+        if callable(bind):  # a transport that must know who it runs for (the belt's: lease, role access)
+            bind(access=definition["access"], run_id=record["run_id"], feature_id=record["feature_id"],
+                 milestone_id=record["milestone_id"], lease_id=record["lease_id"])
         transport.launch(argv, self.project_dir)
         record["transport"] = transport
         record["launches"] += 1

@@ -117,7 +117,9 @@ def test_cli_run_with_claude_no_longer_reports_adapter_unavailable(tmp_path, cap
     from agentic_pipeline import cli
     ctrl = FakeController()
     ctrl.feature["canonical_worktree"] = str(tmp_path)
-    monkeypatch.setattr(belt, "Controller", lambda db: ctrl)
+    monkeypatch.setattr(belt, "Controller", lambda db, **kw: ctrl)
+    monkeypatch.setattr(belt, "make_supervisor", lambda: type("S", (), {
+        "available": True, "close": lambda self: None, "capabilities": lambda self: {}})())
     code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db"),
                      "--project", str(tmp_path)])
     err = capsys.readouterr().err

@@ -8,9 +8,11 @@ body reads a name that tests patch on ``agentic_pipeline.controller`` (``_git_so
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import time
 from typing import Any
 import uuid
@@ -671,8 +673,14 @@ class _DispatchMixin:
         argv: list[str],
         cwd: str | Path | None = None,
         env: dict[str, str] | None = None,
+        stdout_path: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Launch a worker process through the trusted supervisor and record it for the active lease."""
+        """Launch a worker process through the trusted supervisor and record it for the active lease.
+
+        With ``stdout_path`` the worker's stdout is appended to that regular file (created 0600, a symlink is
+        refused), its stdin is closed and its stderr is discarded. A caller reads the stream from the file, so an
+        unread pipe can never stall the worker. ``supervised_process_exit_status`` reports its exit.
+        """
         sup = self.process_supervisor
         if sup is None or not sup.available:
             caps = sup.capabilities() if sup is not None else {"available": False, "reason": "no process supervisor"}
@@ -681,36 +689,56 @@ class _DispatchMixin:
                                   category="INFRA_WAIT", retryable=False,
                                   required_action="run the controller on Linux with a ProcessSupervisor; "
                                                   "caller-registered PIDs are never trusted")
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                self._require_active_lease(conn, feature_id, milestone_id, lease_id)
-                f_row = self._require_feature_row(conn, feature_id)
-                proc = sup.spawn(lease_id, list(argv), cwd=str(cwd or f_row["canonical_worktree"]), env=env)
-                metadata = proc.metadata()
-                r_key = f"{lease_id}:process:{proc.handle_id}"
+        streams: dict[str, Any] = {}
+        out_fd: int | None = None
+        if stdout_path is not None:
+            Path(stdout_path).parent.mkdir(parents=True, exist_ok=True)
+            out_fd = os.open(str(stdout_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            streams = {"stdin": subprocess.DEVNULL, "stdout": out_fd, "stderr": subprocess.DEVNULL}
+        try:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 try:
-                    conn.execute(
-                        """
-                        INSERT INTO owned_resources (
-                            resource_key, lease_id, feature_id, milestone_id,
-                            resource_type, resource_id, metadata_json, status, created_at
-                        ) VALUES (?, ?, ?, ?, 'process', ?, ?, 'ACTIVE', ?)
-                        """,
-                        (r_key, lease_id, feature_id, milestone_id, proc.handle_id,
-                         json.dumps(metadata, sort_keys=True), time.time()),
-                    )
-                    conn.execute("COMMIT")
-                except BaseException:
-                    # Never leave an unrecorded supervised writer running.
-                    sup.discard(proc)
+                    self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                    f_row = self._require_feature_row(conn, feature_id)
+                    proc = sup.spawn(lease_id, list(argv), cwd=str(cwd or f_row["canonical_worktree"]), env=env,
+                                     **streams)
+                    metadata = proc.metadata()
+                    r_key = f"{lease_id}:process:{proc.handle_id}"
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO owned_resources (
+                                resource_key, lease_id, feature_id, milestone_id,
+                                resource_type, resource_id, metadata_json, status, created_at
+                            ) VALUES (?, ?, ?, ?, 'process', ?, ?, 'ACTIVE', ?)
+                            """,
+                            (r_key, lease_id, feature_id, milestone_id, proc.handle_id,
+                             json.dumps(metadata, sort_keys=True), time.time()),
+                        )
+                        conn.execute("COMMIT")
+                    except BaseException:
+                        # Never leave an unrecorded supervised writer running.
+                        sup.discard(proc)
+                        raise
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
                     raise
-            except Exception:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
+        finally:
+            if out_fd is not None:
+                os.close(out_fd)
         return {"resource_key": r_key, "lease_id": lease_id, "resource_type": "process",
                 "resource_id": proc.handle_id, "status": "ACTIVE", "metadata": metadata}
+
+    def supervised_process_exit_status(self, lease_id: str, resource_id: str) -> int | None:
+        """Exit status of a process this controller's supervisor spawned, ``None`` while it runs.
+
+        Read-only: the process is not reaped and nothing is signalled. A process another supervisor instance
+        spawned, or an unknown id, also reports ``None``.
+        """
+        sup = self.process_supervisor
+        return None if sup is None else sup.root_exit_status(lease_id, resource_id)
 
     def _supervised_row_owned(self, row: sqlite3.Row) -> bool:
         sup = self.process_supervisor

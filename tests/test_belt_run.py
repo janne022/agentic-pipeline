@@ -245,15 +245,29 @@ def test_contract_approved_stop_names_spec_verification(tmp_path):
     assert "record-spec-verification" in rig.run().decision.needed
 
 
+class _StubSupervisor:
+    """Stands in for ``ProcessSupervisor`` where a test only drives ``run_cli``'s own logic."""
+
+    available = True
+    closed = False
+
+    def capabilities(self):
+        return {"available": True, "reason": None}
+
+    def close(self):
+        self.closed = True
+
+
 class _CliRig:
     def __init__(self, monkeypatch, tmp_path, recorded):
         self.rig = Rig(tmp_path)
         self.rig.ctrl.feature["canonical_worktree"] = str(recorded)
         self.projects: list[Path] = []
-        monkeypatch.setattr(belt, "Controller", lambda db: self.rig.ctrl)
+        monkeypatch.setattr(belt, "Controller", lambda db, **kw: self.rig.ctrl)
+        monkeypatch.setattr(belt, "make_supervisor", _StubSupervisor)  # the real one makes pytest a subreaper
         monkeypatch.setattr(belt.agent_render, "validate", lambda *_: self.rig.preflight_result)
 
-        def factory(project, state_dir=None):
+        def factory(project, state_dir=None, **_):
             self.projects.append(project)
             return belt.Ports(self.rig.implementer, self.rig.verifier, self.rig.ci, self.rig.qa, self.rig.merge)
 
