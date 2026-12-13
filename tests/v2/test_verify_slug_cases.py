@@ -65,9 +65,8 @@ def _UV(repo):
 
 
 def _plan(ctrl, repo):
-    contract = _contract()
-    feature = {"canonical_worktree": str(repo), "contract": contract}
-    milestone = next(m for m in contract["milestones"] if m["id"] == "M1")
+    feature = ctrl.get_feature("feat-a")  # what the belt hands the verifier (#663)
+    milestone = feature["milestones"]["M1"]
     return belt_claude.ClaudeVerifier().plan(feature, milestone, _checks()), milestone
 
 
@@ -103,16 +102,21 @@ def test_slug_with_no_tagged_test_never_verifies(tmp_path):
     assert ctrl.get_feature("feat-a")["milestones"]["M1"]["state"] != "VERIFIED"
 
 
-@pytest.mark.parametrize("layer", [None, "browser-e2e"])  # no coverage layer / a layer the strategy has no check for
-def test_slug_without_layer_or_check_refuses_naming_it(tmp_path, layer):
+def test_a_coverage_row_without_a_layer_is_refused_when_the_contract_is_approved(tmp_path):
     contract = _contract()
-    if layer is None:
-        del contract["coverage"][1]["layer"]
-    else:
-        contract["coverage"][1]["layer"] = layer
-    feature = {"canonical_worktree": str(tmp_path), "contract": contract}
+    del contract["coverage"][1]["layer"]
+    with pytest.raises(_controller().ControllerError) as refused:
+        _rig(tmp_path, contract=contract)
+    assert refused.value.code == "MISSING_FIELD" and "$.coverage[1].layer" in str(refused.value)
+
+
+def test_slug_without_a_check_for_its_layer_refuses_naming_it(tmp_path):  # a layer the strategy has no check for
+    contract = _contract()
+    contract["coverage"][1]["layer"] = "browser-e2e"
+    _, ctrl, _, _ = _rig(tmp_path, contract=contract)
+    feature = ctrl.get_feature("feat-a")
     with pytest.raises(testing_contracts.ContractError) as refused:
-        belt_claude.ClaudeVerifier().plan(feature, {"id": "M1", "case_ids": [SAVED, REFUSED]}, _checks())
+        belt_claude.ClaudeVerifier().plan(feature, feature["milestones"]["M1"], _checks())
     assert refused.value.code == "UNMAPPABLE_CASE" and repr(REFUSED) in str(refused.value)
 
 

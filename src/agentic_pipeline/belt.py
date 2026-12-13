@@ -84,6 +84,12 @@ _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
 _UNFILED_FAILURE_STATES = ("LEASED", "VERIFYING") + _TO_RETRY_GATE
 
 
+def _milestones(feature: dict) -> list[dict]:
+    """The feature's milestones as a list: the controller keys them by id, a fake may list them."""
+    found = feature["milestones"]
+    return list(found.values()) if isinstance(found, dict) else list(found)
+
+
 class WorkerPort(Protocol):
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict: ...
     def observe(self, run: dict) -> dict: ...
@@ -189,7 +195,7 @@ class Belt:
         while True:
             feature = self.ctl.get_feature(feature_id)
             steps += 1
-            if steps > 60 + 40 * len(feature["milestones"]):
+            if steps > 60 + 40 * len(_milestones(feature)):
                 raise RuntimeError(f"belt made no progress on {feature_id} after {steps} steps "
                                    f"(feature_state={feature['feature_state']})")
             out = self._step(feature)
@@ -239,7 +245,7 @@ class Belt:
                               "review the QA defects and decide: fix the contract, accept, or cancel",
                               {"qa_rounds": self.st["qa_rounds"]})
         for wanted, action in (("LEASED", self._work), ("VERIFYING", self._verify)):
-            m = next((m for m in f["milestones"] if m["state"] == wanted), None)
+            m = next((m for m in _milestones(f) if m["state"] == wanted), None)
             if m is not None:
                 return action(f, m)
         gate = self._retry_gate(f)
@@ -249,7 +255,8 @@ class Belt:
             return self._merge_decision(f)
         if state == "QA_READY":
             return self._review(f)
-        if state == "CI_WAIT" and f.get("ci_state") == "SUCCESS":
+        # A passed CI receipt cannot move INTEGRATION_READY on while the controller knows no PR: request_final_qa registers it.
+        if state in ("CI_WAIT", "INTEGRATION_READY") and f.get("ci_state") == "SUCCESS":
             return self._request_qa(f)
         if state in ("INTEGRATION_READY", "CI_WAIT"):
             return self._ci(f)
@@ -276,7 +283,7 @@ class Belt:
 
     # -- retry planning -------------------------------------------------------
     def _retry_gate(self, f: dict) -> RunResult | None:
-        for m in f["milestones"]:
+        for m in _milestones(f):
             if m["state"] not in _TO_RETRY_GATE:
                 continue
             mid = m["id"]
@@ -312,7 +319,7 @@ class Belt:
         if mid is None:
             return None
         fresh = self.ctl.get_feature(self.fid)
-        return self._work(fresh, next(m for m in fresh["milestones"] if m["id"] == mid))
+        return self._work(fresh, next(m for m in _milestones(fresh) if m["id"] == mid))
 
     def _dispatch_for(self, f: dict, m: dict) -> dict:
         """The write-ahead record of this dispatch; the run id exists before the lease does."""
@@ -413,7 +420,7 @@ class Belt:
         d = self.st.get("dispatch")
         if not d or not d.get("failure") or d["failure"]["recorded"]:
             return False
-        m = next((m for m in f["milestones"] if m["id"] == d["milestone_id"]), None)
+        m = next((m for m in _milestones(f) if m["id"] == d["milestone_id"]), None)
         if m is None or m["state"] not in _UNFILED_FAILURE_STATES:
             return False
         self._file_failure(d)
@@ -424,7 +431,7 @@ class Belt:
         d = self.st.get("dispatch")
         if not d or not (d.get("failure") or {}).get("refused"):
             return None
-        m = next((m for m in f["milestones"] if m["id"] == d["milestone_id"]), None)
+        m = next((m for m in _milestones(f) if m["id"] == d["milestone_id"]), None)
         if m is None or m["state"] not in _UNFILED_FAILURE_STATES:
             return None
         mid, fl = d["milestone_id"], d["failure"]
@@ -440,7 +447,7 @@ class Belt:
     def _file_failure(self, d: dict) -> None:
         mid, fl = d["milestone_id"], d["failure"]
         f = self.ctl.get_feature(self.fid)
-        m = next(m for m in f["milestones"] if m["id"] == mid)
+        m = next(m for m in _milestones(f) if m["id"] == mid)
         if m["state"] == "LEASED":  # checkpointing releases the lease so the failure can be recorded
             self.ctl.record_checkpoint(
                 self.fid, mid, lease_id=m["active_lease_id"], head_sha=fl.get("head_sha") or f["head_sha"],
@@ -456,7 +463,7 @@ class Belt:
             if exc.code != "oracle_failure_without_cases":
                 raise
             fl["refused"] = "oracle_failure_without_cases"  # handled: waits on the owner, never re-filed
-            fl["refused_state"] = next(x for x in self.ctl.get_feature(self.fid)["milestones"] if x["id"] == mid)["state"]
+            fl["refused_state"] = next(x for x in _milestones(self.ctl.get_feature(self.fid)) if x["id"] == mid)["state"]
             fl["refused_attempts"] = len(self.ctl.failure_attempts(self.fid, mid))
         fl["recorded"] = True
         self._save()
