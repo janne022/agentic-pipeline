@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import ci_verdict, mergedecide, verify_sequence
+from . import ci_verdict, mergedecide, testing_contracts, verify_sequence
 from .belt import ADAPTERS, Ports
 from .claude_adapter import REVIEWER_ROLE, ClaudeAdapter, ClaudeAdapterError, SubprocessTransport
 
@@ -428,6 +428,10 @@ class ClaudeMerge:
 
 
 class ClaudeVerifier:
+    def __init__(self, project: Path | None = None) -> None:
+        self.project = Path(project) if project is not None else None
+        self._bound: dict | None = None
+
     def plan(self, feature: dict, milestone: dict, strategy: dict) -> dict[str, Any]:
         """Arguments of ``run_independent_milestone_verification`` covering every strategy check.
 
@@ -437,20 +441,29 @@ class ClaudeVerifier:
         A strategy with no check yields an empty argv, which the controller refuses
         (``invalid_command_argv``); the belt records that as a failed attempt.
         """
+        own = list(milestone.get("case_ids") or [])
+        if own and strategy.get("checks"):
+            # #656: run and submit the milestone's own cases; an unmappable case raises ContractError
+            worktree = Path(feature.get("canonical_worktree") or self.project or ".")
+            strategy = testing_contracts.bind_milestone_cases(strategy, own, worktree)
+            self._bound = strategy
         checks = strategy.get("checks") or []
         first = checks[0] if checks else {}
         if len(checks) <= 1:
             return {"command_argv": list(first.get("command_argv") or []),
-                    "case_ids": list(first.get("case_ids") or milestone.get("case_ids") or []),
+                    "case_ids": own or list(first.get("case_ids") or []),
                     "layer": first.get("layer", ""), "environment": first.get("environment", "")}
-        cases = list(dict.fromkeys(c for ck in checks for c in ck.get("case_ids") or []))
+        cases = own or list(dict.fromkeys(c for ck in checks for c in ck.get("case_ids") or []))
         return {"command_argv": [sys.executable, "-m", "agentic_pipeline.verify_sequence",
                                  json.dumps([list(ck.get("command_argv") or []) for ck in checks])],
-                "case_ids": cases or list(milestone.get("case_ids") or []),
+                "case_ids": cases,
                 "layer": first.get("layer", ""), "environment": first.get("environment", "")}
 
     def diagnose(self, strategy: dict, exit_code: int) -> dict[str, Any] | None:
         """Layer and failing case ids of the check that ``verify_sequence`` reported by exit code."""
+        bound = getattr(self, "_bound", None)  # the plan's strategy, with the milestone cases bound (#656)
+        if bound is not None and len(bound.get("checks") or []) == len(strategy.get("checks") or []):
+            strategy = bound
         checks = strategy.get("checks") or []
         index = exit_code - verify_sequence.FAIL_BASE
         if len(checks) <= 1 or not 0 <= index < len(checks):
@@ -469,7 +482,7 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] = Subpro
     store = RunStore(state_dir if state_dir is not None else project / DEFAULT_STATE_DIR)
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
                                                store=store),
-                 verifier=ClaudeVerifier(), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
+                 verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
                  merge=ClaudeMerge(project, run, merge_decide, repo=repo))
 
 

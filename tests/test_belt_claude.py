@@ -50,10 +50,19 @@ class ScriptedClaude(FakeClaude):
         return transport
 
 
+def map_cases(ctrl, project: Path) -> None:
+    """Give every milestone a case id that maps to a real test file in the project (#656)."""
+    (project / "belt_cases").mkdir(exist_ok=True)
+    (project / "belt_cases" / "test_cases.py").write_text("def test_case():\n    pass\n")
+    for m in ctrl.feature["milestones"]:
+        m["case_ids"] = ["belt_cases.test_cases::test_case"]
+
+
 class Rig:
     def __init__(self, tmp_path: Path, *, worker=None, qa=None, prs=None, ci=None, **ctrl_kw) -> None:
         self.tmp_path = tmp_path
         self.ctrl = FakeController(**ctrl_kw)
+        map_cases(self.ctrl, tmp_path)
         self.claude = ScriptedClaude(worker, qa)
         self.prs = list(prs if prs is not None else [[{"number": 7, "headRefOid": HEAD_2}]])
         self.ci_states = list(ci or ["passed"])
@@ -126,7 +135,7 @@ def test_end_to_end_ready_feature_to_merge_decision(tmp_path):
     assert qa_argv[qa_argv.index("--disallowedTools") + 1].split(",")[:2] == ["Bash", "Edit"]  # read-only
     assert rig.ctrl.feature["feature_state"] == "QA_APPROVED"
     verify = [kw for n, kw in rig.ctrl.calls if n == "run_independent_milestone_verification"]
-    assert verify[0]["command_argv"] == ["pytest", "-q"] and verify[0]["layer"] == "unit"
+    assert verify[0]["command_argv"] == ["uv", "run", "pytest", "-q", "belt_cases/test_cases.py::test_case"] and verify[0]["layer"] == "unit"
 
 
 def test_completed_worker_without_pr_is_a_failed_attempt_not_verification(tmp_path):
@@ -323,7 +332,7 @@ def test_merge_is_read_only_and_flags_a_moved_head(tmp_path):
 
 def test_verifier_plan_covers_every_check_and_empty_strategy_gives_empty_argv():
     v = belt_claude.ClaudeVerifier()
-    m = {"id": "M1", "case_ids": ["M1;c"]}
+    m = {"id": "M1"}  # no milestone cases: the strategy's own case ids are submitted (#656 binds cases when present)
     one = {"layer": "integration", "command_argv": ["pytest", "x"], "environment": "served", "case_ids": ["M1;d"]}
     assert v.plan({}, m, {"checks": [one]}) == {"command_argv": ["pytest", "x"], "case_ids": ["M1;d"],
                                                 "layer": "integration", "environment": "served"}
@@ -355,10 +364,21 @@ def test_belt_files_the_failing_layer_with_its_ids(tmp_path):
 
     rig = Rig(tmp_path)
     rig.ctrl = Failing()
-    rig.verifier = belt_claude.ClaudeVerifier()
+    map_cases(rig.ctrl, tmp_path)
+    rig.verifier = belt_claude.ClaudeVerifier(tmp_path)
     checks = [{"layer": "unit", "command_argv": ["a"], "environment": "e", "case_ids": ["M1;u"]},
               {"layer": "integration", "command_argv": ["b"], "environment": "e", "case_ids": ["M1;i"]}]
     rig.strategy = lambda *a, **k: ({"checks": checks}, {})
     rig.run()
     filed = [kw for n, kw in rig.ctrl.calls if n == "record_failed_attempt"][0]
     assert filed["failing_ids"] == ["M1;i"] and "integration" in filed["output"]
+
+
+def test_unmappable_milestone_case_refuses_before_any_verification_runs(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.feature["milestones"][0]["case_ids"] = ["no-such-test;case"]
+    rig.belt().run("feat")
+    names = [n for n, _ in rig.ctrl.calls]
+    assert "run_independent_milestone_verification" not in names
+    filed = [kw for n, kw in rig.ctrl.calls if n == "record_failed_attempt"]
+    assert filed and "UNMAPPABLE_CASE" in filed[0]["output"] and "no-such-test;case" in filed[0]["output"]

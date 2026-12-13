@@ -448,7 +448,18 @@ class Belt:
     def _verify(self, f: dict, m: dict) -> RunResult | None:
         mid, failure = m["id"], None
         strategy = self._strategy(f, m)
-        plan = self.verifier.plan(f, m, strategy)
+        try:
+            plan = self.verifier.plan(f, m, strategy)
+        except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
+            d = self.st.get("dispatch")
+            if not d or d["milestone_id"] != mid or d.get("failure"):
+                d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
+            d["failure"] = {"head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
+                            "infrastructure_error": False, "oracle_invalid": False, "spec_ambiguous": False,
+                            "failing_ids": [], "output": f"verification refused: {exc}"}
+            self._save()
+            self._file_failure(d)
+            return self._refused_wait(self.ctl.get_feature(self.fid))
         try:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, mid, **plan, expected_revision=f["revision"],

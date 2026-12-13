@@ -16,7 +16,7 @@ def _plan(second_code: int) -> dict:
     strategy = {"checks": [
         {"layer": "unit", "command_argv": ok, "environment": "python-unit", "case_ids": list(M1_CASE_IDS)},
         {"layer": "integration", "command_argv": bad, "environment": "postgresql-rls", "case_ids": ["M1;integration"]}]}
-    return belt_claude.ClaudeVerifier().plan({}, {"id": "M1", "case_ids": list(M1_CASE_IDS)}, strategy)
+    return belt_claude.ClaudeVerifier().plan({}, {"id": "M1"}, strategy)
 
 
 def _state(ctrl) -> str:
@@ -63,7 +63,7 @@ def test_layer_two_failing_ids_reach_the_real_controller_failure_record(tmp_path
     strategy = {"checks": [
         {"layer": "unit", "command_argv": ok, "environment": "python-unit", "case_ids": list(M1_CASE_IDS)},
         {"layer": "integration", "command_argv": bad, "environment": "postgresql-rls", "case_ids": ["M1;integration"]}]}
-    kw = belt_claude.ClaudeVerifier().plan({}, {"id": "M1", "case_ids": list(M1_CASE_IDS)}, strategy)
+    kw = belt_claude.ClaudeVerifier().plan({}, {"id": "M1"}, strategy)
     with pytest.raises(ctrl_mod.ControllerError) as failed:
         ctrl.run_independent_milestone_verification(
             "feat-a", "M1", **{**_verify_kwargs(repo, kw["command_argv"], released["revision"]),
