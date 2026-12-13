@@ -437,13 +437,18 @@ class Belt:
     # -- verification -----------------------------------------------------------
     def _verify(self, f: dict, m: dict) -> RunResult | None:
         mid, failure = m["id"], None
-        plan = self.verifier.plan(f, m, self._strategy(f, m))
+        strategy = self._strategy(f, m)
+        plan = self.verifier.plan(f, m, strategy)
         try:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, mid, **plan, expected_revision=f["revision"],
                 idempotency_key=self._key("verify", mid, f["revision"]))
         except ControllerError as exc:
             failure = {"failing_ids": [], "output": str(exc)}
+            diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
+            hit = diagnose(strategy, code) if diagnose and exc.code == "verification_command_failed" and code else None
+            if hit:  # a multi-check plan: name the layer that failed and its case ids
+                failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}"}
         else:
             v = res.get("verification") or {}
             if v.get("passed") is False:
