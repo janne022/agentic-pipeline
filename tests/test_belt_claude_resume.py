@@ -145,3 +145,73 @@ def test_belt_resumed_in_a_new_process_waits_for_the_owner_instead_of_launching(
     res2 = rig.belt(_ports(rig, second, state, lambda pid: True)).run("feat")
     assert res2.outcome == "waiting" and res2.exit_code == 3 and second.launches == 0
     assert "orphan claude process" in res2.waiting_on
+
+
+def test_launching_only_record_is_an_orphan_wait_and_launches_nothing(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    belt_claude.RunStore(state).put("r1", {"run_id": "r1", "launching": True})
+    claude = PidClaude()
+    run = _start(_ports(rig, claude, state, lambda pid: False))
+    assert claude.launches == 0 and "orphan claude process" in run["orphan_wait"]
+
+
+def test_post_launch_put_failure_is_not_relaunched_by_a_fresh_implementer(tmp_path, monkeypatch):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    first = PidClaude()
+    p1 = _ports(rig, first, state, lambda pid: False)
+    real_put, calls = p1.implementer.store.put, []
+
+    def put(run_id, record):
+        calls.append(record)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real_put(run_id, record)
+
+    monkeypatch.setattr(p1.implementer.store, "put", put)
+    run1 = _start(p1)
+    assert first.launches == 1 and "orphan claude process" in run1["orphan_wait"]
+    second = PidClaude()
+    run2 = _start(_ports(rig, second, state, lambda pid: False))
+    assert second.launches == 0 and "orphan_wait" in run2
+
+
+def test_pre_launch_put_failure_launches_nothing_and_is_a_typed_wait(tmp_path, monkeypatch):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    claude = PidClaude()
+    p1 = _ports(rig, claude, state, lambda pid: False)
+
+    def put(run_id, record):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(p1.implementer.store, "put", put)
+    run = _start(p1)
+    assert claude.launches == 0 and "not launched" in run["orphan_wait"]
+    assert p1.implementer.observe(run)["state"] == "running"
+
+
+def test_adapter_start_error_clears_the_entry_so_a_retry_may_launch(tmp_path, monkeypatch):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    claude = PidClaude()
+    p1 = _ports(rig, claude, state, lambda pid: False)
+    real_start = p1.implementer.adapter.start
+
+    def boom(*a, **k):
+        raise belt_claude.ClaudeAdapterError("no_claude", "cannot start")
+
+    monkeypatch.setattr(p1.implementer.adapter, "start", boom)
+    run = _start(p1)
+    assert "start_error" in run and claude.launches == 0
+    assert belt_claude.RunStore(state).get("r1") is None
+    monkeypatch.setattr(p1.implementer.adapter, "start", real_start)
+    retry = _start(p1)
+    assert claude.launches == 1 and "orphan_wait" not in retry
+
+
+def test_pid_recorded_on_another_host_is_liveness_unknown_so_it_waits(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: False))
+    store = belt_claude.RunStore(state)
+    store.put("r1", {**store.get("r1"), "host": "some-other-host"})
+    second = PidClaude()
+    run = _start(_ports(rig, second, state, lambda pid: False))
+    assert second.launches == 0 and "liveness unknown" in run["orphan_wait"]

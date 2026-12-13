@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import time
@@ -117,9 +118,17 @@ class RunStore:
         rec = self.load().get(run_id)
         return rec if isinstance(rec, dict) else None
 
+    def delete(self, run_id: str) -> None:
+        data = self.load()
+        if data.pop(run_id, None) is not None:
+            self._write(data)
+
     def put(self, run_id: str, record: Mapping[str, Any]) -> None:
         data = self.load()
         data[run_id] = dict(record)
+        self._write(data)
+
+    def _write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
@@ -162,16 +171,27 @@ class ClaudeImplementer:
         except ClaudeAdapterError as exc:
             return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
         owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id}
+        host = socket.gethostname()
+        try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
+            self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host})
+        except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
+            return self._wait_record(run_id, f"run {run_id} was not launched: the run store could not be written "
+                                             f"({type(exc).__name__})")
         try:
             record = self.adapter.start(task, role, context, owner)
-        except ClaudeAdapterError as exc:
+        except ClaudeAdapterError as exc:  # nothing was launched: clear the entry so a retry may launch
+            try:
+                self.store.delete(run_id)
+            except Exception:  # noqa: BLE001 - the entry stays and fails closed
+                pass
             return {"run_id": run_id, "start_error": str(exc), "retryable": exc.retryable}
         stored = {k: record.get(k) for k in ("run_id", "session_id", "project_dir", "started_at", "role",
                                              "feature_id", "milestone_id", "lease_id")}
         stored["pid"] = self.adapter.process_id(record)
+        stored["host"] = host
         try:
             self.store.put(run_id, stored)
-        except (ClaudeAdapterError, OSError) as exc:  # launched but not recorded: say so, never relaunch blindly
+        except (ClaudeAdapterError, OSError) as exc:  # the launching entry stays: restarts will wait, not relaunch
             return {**record, **self._wait_record(run_id, f"run {run_id} launched but could not be recorded "
                                                           f"({type(exc).__name__})")}
         return dict(record)
@@ -188,10 +208,16 @@ class ClaudeImplementer:
         if self.adapter.knows(run_id):  # same process: the adapter holds the live record
             return public
         pid = stored.get("pid")
-        if type(pid) is not int or self.alive(pid):
+        if stored.get("launching") or not stored.get("session_id"):
             return {**public, **self._wait_record(
-                run_id, f"run {run_id} was started by an earlier belt process "
-                        f"({'pid unknown' if type(pid) is not int else f'pid {pid} is still alive'})")}
+                run_id, f"run {run_id} has a launch record but no session or pid; claude may have been started")}
+        other_host = bool(stored.get("host")) and stored["host"] != socket.gethostname()
+        if type(pid) is not int or other_host or self.alive(pid):
+            why = ("pid unknown" if type(pid) is not int else
+                   f"pid {pid} was recorded on host {stored['host']}; liveness unknown" if other_host else
+                   f"pid {pid} is still alive")
+            return {**public, **self._wait_record(
+                run_id, f"run {run_id} was started by an earlier belt process ({why})")}
         try:
             self.adapter.adopt(stored)
             rec = self.adapter.recover(run_id, resume_prompt=f"Continue the interrupted work.\n\n{context}")
