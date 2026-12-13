@@ -356,6 +356,41 @@ def invariant_layer_argv(layer: str) -> list[str]:
     return ['uv', 'run', 'pytest', 'tests', '-q', '-m', layer]
 
 
+_CASE_NODE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::([A-Za-z_][A-Za-z0-9_]*)')
+
+
+def case_pytest_node(case_id: str, worktree: Path) -> str:
+    """Map a contract case id `pkg.mod::test_name` to the pytest node `pkg/mod.py::test_name` (#656).
+
+    Refuses with UNMAPPABLE_CASE, naming the case, when the id has no module::test shape or
+    the test file does not exist in `worktree`; a plan never silently drops a case.
+    """
+    match = _CASE_NODE.fullmatch(case_id) if isinstance(case_id, str) else None
+    if match is None:
+        raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case_id!r} as dotted.module::test_name', case_id)
+    rel = match.group(1).replace('.', '/') + '.py'
+    if not (Path(worktree) / rel).is_file():
+        raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case_id!r} to an existing test file ({rel})', case_id)
+    return f'{rel}::{match.group(2)}'
+
+
+def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path) -> dict:
+    """The strategy with the milestone's own cases run by its unit check (first check if no unit) (#656).
+
+    The check keeps its layer and environment; its argv becomes one pytest run of exactly the mapped
+    nodes and its case ids the milestone's. Other layers keep their commands, so per-layer
+    diagnosis is unchanged. pytest exits 4/5 for a node it cannot find or collect, which fails the check.
+    """
+    checks = [dict(c) for c in strategy.get('checks') or []]
+    if not checks or not case_ids:
+        return strategy
+    nodes = [case_pytest_node(c, worktree) for c in case_ids]
+    index = next((i for i, c in enumerate(checks) if c.get('layer') == 'unit'), 0)
+    checks[index]['command_argv'] = ['uv', 'run', 'pytest', '-q', *nodes]
+    checks[index]['case_ids'] = list(case_ids)
+    return {**strategy, 'checks': checks}
+
+
 def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
                      architecture: str, visible_behavior: bool, invariants: list | None = None) -> tuple[dict, dict]:
     """Resolve required layers and load candidate skill text, not installed copies.
