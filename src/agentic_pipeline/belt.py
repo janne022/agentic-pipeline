@@ -92,6 +92,9 @@ STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "prod
 PARKED_STATES = ("PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED", "CANCELLED")
 WORK_STATES = ("READY", "ACTIVE", "QA_DEFECTS")
 POLL_SECONDS = 30
+# The worker prompt reaches the harness as one command-line argument. Linux caps one argument at 128 KiB
+# (MAX_ARG_STRLEN = 131072 bytes including the terminating NUL), counted in UTF-8 bytes.
+PROMPT_LIMIT_BYTES = 128 * 1024 - 1
 LEASE_MARGIN_SECONDS = 1800  # added to the worker wait: time to stop a worker that timed out and to request verification
 DEFAULT_WAIT_HOURS = 4.0  # how long one run waits for a worker, and for pending CI, before it exits "waiting"
 HOLD_LIMIT = ("the worktree hold of a supervised worker cannot be released by a new belt process: only the process "
@@ -445,6 +448,19 @@ class Belt:
         if problem:
             return self._stop("owner_decision", mid, str(problem),
                               f"approve a contract that contains the requirements of {mid}", {"problem": str(problem)})
+        context = str(package.get("prompt") or (worker_prompt(package) if package.get("contract")
+                                                else json.dumps(package, sort_keys=True)))
+        if retry.get("context"):
+            context += "\n\nRetry context:\n" + json.dumps(retry["context"], sort_keys=True)
+        size = len(context.encode("utf-8"))
+        if size > PROMPT_LIMIT_BYTES:  # the final text, before a lease: nothing has started
+            return self._stop(
+                "owner_decision", mid,
+                f"worker prompt too large: the prompt for {mid} is {size} bytes; a command-line argument is limited "
+                f"to {PROMPT_LIMIT_BYTES} bytes ({PROMPT_LIMIT_BYTES + 1} with the terminating NUL)",
+                f"shorten the requirement text, invariants or architecture notes of {mid} in the contract "
+                f"(or the retry context) by {size - PROMPT_LIMIT_BYTES} bytes",
+                {"stop": "prompt_too_large", "bytes": size, "limit": PROMPT_LIMIT_BYTES})
         if not leased:
             lease = self.ctl.acquire_lease(
                 fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id,
@@ -457,11 +473,7 @@ class Belt:
                                              idempotency_key=self._key("dispatch", run_id))
             d["dispatch_recorded"] = True
             self._save()
-        context = str(package.get("prompt") or (worker_prompt(package) if package.get("contract")
-                                                else json.dumps(package, sort_keys=True)))
-        if retry.get("context"):
-            context += "\n\nRetry context:\n" + json.dumps(retry["context"], sort_keys=True)
-        task = {"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": d["lease_id"],
+        task ={"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": d["lease_id"],
                 "case_ids": m["case_ids"], "strategy": strategy, "routing": routing}
         role = "frontend-worker" if "ui" in m["surfaces"] else "backend-worker"
         d["worker_run"] = self.implementer.start(task, role, context, {"surfaces": m["surfaces"]})
