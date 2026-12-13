@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from . import agent_render, testing_contracts
+from .belt_prompt import worker_prompt
 from .controller import Controller, ControllerError
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
@@ -348,6 +349,11 @@ class Belt:
         routing = self.ctl.resolve_milestone_routing(
             fid, mid, surfaces=m["surfaces"], requested_tier=retry.get("tier"),
             rationale=f"belt dispatch {run_id}", idempotency_key=self._key("route", run_id))
+        package = self.ctl.build_session_package(fid, mid)  # read before the lease: a bad contract starts nothing
+        problem = (package.get("contract") or {}).get("problem")
+        if problem:
+            return self._stop("owner_decision", mid, str(problem),
+                              f"approve a contract that contains the requirements of {mid}", {"problem": str(problem)})
         if not leased:
             lease = self.ctl.acquire_lease(
                 fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id,
@@ -356,8 +362,8 @@ class Belt:
             self._save()
         self.ctl.record_dispatch_routing(fid, mid, routing, run_id=run_id, lease_id=d["lease_id"],
                                          idempotency_key=self._key("dispatch", run_id))
-        package = self.ctl.build_session_package(fid, mid)
-        context = str(package.get("prompt") or json.dumps(package, sort_keys=True))
+        context = str(package.get("prompt") or (worker_prompt(package) if package.get("contract")
+                                                else json.dumps(package, sort_keys=True)))
         if retry.get("context"):
             context += "\n\nRetry context:\n" + json.dumps(retry["context"], sort_keys=True)
         task = {"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": d["lease_id"],

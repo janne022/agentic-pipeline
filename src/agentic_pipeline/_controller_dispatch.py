@@ -18,7 +18,7 @@ import uuid
 from ._controller_git import git_text
 from .acceptance_executor import digest
 from .model_routing import narrow_allowlist, trusted_allowlist
-from .testing_contracts import SHA, resolve_strategy
+from .testing_contracts import SHA, case_layers, resolve_strategy
 from ._controller_base import (
     DEFAULT_CODEX_ALLOWLIST,
     ControllerError,
@@ -31,6 +31,35 @@ from ._controller_base import (
     evaluate_risk_rubric,
     validate_safe_db_target,
 )
+
+
+def _milestone_contract_part(contract_json: str | None, requirement_ids: list[str], case_ids: list[str],
+                             milestone_id: str) -> dict[str, Any]:
+    """The milestone's part of the approved, stored contract (#661); `problem` names what is missing."""
+    try:
+        contract = json.loads(contract_json or "{}")
+    except ValueError:
+        contract = None
+    if not isinstance(contract, dict) or not contract:
+        return {"problem": f"the approved contract of this feature is missing; milestone {milestone_id} cannot be built"}
+    by_id = {r.get("id"): r for r in contract.get("requirements") or [] if isinstance(r, dict)}
+    missing = [rid for rid in requirement_ids if rid not in by_id]
+    ms = next((m for m in contract.get("milestones") or [] if isinstance(m, dict) and m.get("id") == milestone_id), {})
+    wanted = set(case_ids)
+    layers = case_layers(contract)
+    return {
+        "problem": (f"requirement(s) {', '.join(missing)} of milestone {milestone_id} are not in the approved contract"
+                    if missing else None),
+        "requirements": [by_id[rid] for rid in requirement_ids if rid in by_id],
+        "coverage": [row for row in contract.get("coverage") or []
+                     if isinstance(row, dict) and (row.get("requirement_id") in requirement_ids
+                                                   or wanted & set(row.get("case_ids") or []))],
+        "case_layers": {c: layers[c] for c in case_ids if c in layers},
+        "case_ids": list(case_ids),
+        "failure_case_ids": list(ms.get("failure_case_ids") or []),
+        "invariants": list(contract.get("invariants") or []),
+        "architecture_notes": list(contract.get("architecture_notes") or []),
+    }
 
 
 class _DispatchMixin:
@@ -445,8 +474,11 @@ class _DispatchMixin:
                 dirty = bool(git_text(worktree, ["status", "--porcelain"]).strip())
             except Exception:
                 dirty = None
+        contract_part = _milestone_contract_part(f_row["contract_json"], json.loads(m_row["requirements_json"]),
+                                                 json.loads(m_row["case_ids_json"]), milestone_id)
         return {
             "feature_id": feature_id,
+            "contract": contract_part,
             "contract_version": f_row["contract_version"],
             "contract_sha256": f_row["contract_sha256"],
             "milestone_id": milestone_id,
