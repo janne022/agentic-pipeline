@@ -426,6 +426,7 @@ class _Files:
         self.option_env = False  # the text sets a variable that gives a checker options
         self.caches = False  # a checker ran that makes cache directories (``_CACHE_MAKERS``)
         self.missed = ""  # a cd or -C target that is no directory now (#672)
+        self.pushed = False  # a push was located in any walk of the text, substitutions and scripts too
         self.concurrent = False  # a `|`, `|&` or `&` came after that miss: later commands may race it
 
 
@@ -1302,8 +1303,9 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
             raise UnresolvedPushTarget("env -C", "`env -C` runs the push in another directory")
         found.append(_push_location(pushed[0], state))
         state.push_log.append(found[-1])
+        state.files.pushed = True
     if _may_make_directories(segment, index, state.files.option_env):
-        if state.files.concurrent and state.files.missed and state.push_log:
+        if state.files.concurrent and state.files.missed and state.files.pushed:
             raise UnresolvedPushTarget(
                 state.files.missed, "The directory does not exist now, and a command that runs at "
                 "the same time (a later pipe stage or a background command) may have made it "

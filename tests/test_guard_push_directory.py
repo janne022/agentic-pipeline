@@ -632,6 +632,13 @@ def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
         (f"cd n1 && {PUSH} |& mkdir n1", "may have made"),
         (f"cd n1 && {PUSH} & mkdir n1", "may have made"),
         (f"mkdir n1 & cd n1 && {PUSH}", "may have made"),
+        # the push and the maker in different walks (substitution, script flag)
+        (f"cd n1 && {PUSH} | echo $(mkdir n1)", "may have made"),
+        (f"cd n1 && {PUSH} | echo `mkdir n1`", "may have made"),
+        (f'cd n1 && {PUSH} | echo "$(mkdir n1)"', "may have made"),
+        (f'cd n1 && {PUSH} | echo "`mkdir n1`"', "may have made"),
+        (f"cd n1 && bash -c '{PUSH}' | mkdir n1", "may have made"),
+        (f"cd n1 && {PUSH} > >(mkdir n1)", "redirection"),  # refused as before, by the process-substitution rule
     ]
 
 
@@ -650,7 +657,19 @@ def test_push_directory_refuses_what_it_cannot_resolve(
     assert not wrong, wrong
 
 
-_TOO_LONG = "b" * 300  # a path component over NAME_MAX: the file system answers ENAMETOOLONG
+@pytest.mark.parametrize("command", [
+    "cd n1 | mkdir n1",
+    "cd n1 & mkdir n1",
+    "cd n1 && echo x | echo $(mkdir n1)",
+    "cd n1 && bash -c 'echo x' | mkdir n1",
+])
+def test_a_command_without_a_push_is_not_refused_for_a_concurrent_maker(
+        command: str, dirs: dict[str, Path]) -> None:
+    got = guard_adapter.push_directory(command, str(dirs["elsewhere"]))  # no refusal: no push
+    assert Path(got) == dirs["elsewhere"]
+
+
+_TOO_LONG = "b" * 300 # a path component over NAME_MAX: the file system answers ENAMETOOLONG
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows answers False for a long name")
