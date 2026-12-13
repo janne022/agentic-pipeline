@@ -28,12 +28,13 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import ci_verdict, mergedecide
+from . import ci_verdict, mergedecide, verify_sequence
 from .belt import ADAPTERS, Ports
 from .claude_adapter import REVIEWER_ROLE, ClaudeAdapter, ClaudeAdapterError, SubprocessTransport
 
@@ -428,16 +429,33 @@ class ClaudeMerge:
 
 class ClaudeVerifier:
     def plan(self, feature: dict, milestone: dict, strategy: dict) -> dict[str, Any]:
-        """Arguments of ``run_independent_milestone_verification`` from the strategy's first check.
+        """Arguments of ``run_independent_milestone_verification`` covering every strategy check.
 
+        One check is passed as is. Several run as one supervised command
+        (``verify_sequence``) so the controller sees a single pass only when all pass;
+        the evidence carries the first check's layer and the union of case ids.
         A strategy with no check yields an empty argv, which the controller refuses
         (``invalid_command_argv``); the belt records that as a failed attempt.
         """
         checks = strategy.get("checks") or []
-        check = checks[0] if checks else {}
-        return {"command_argv": list(check.get("command_argv") or []),
-                "case_ids": list(check.get("case_ids") or milestone.get("case_ids") or []),
-                "layer": check.get("layer", ""), "environment": check.get("environment", "")}
+        first = checks[0] if checks else {}
+        if len(checks) <= 1:
+            return {"command_argv": list(first.get("command_argv") or []),
+                    "case_ids": list(first.get("case_ids") or milestone.get("case_ids") or []),
+                    "layer": first.get("layer", ""), "environment": first.get("environment", "")}
+        cases = list(dict.fromkeys(c for ck in checks for c in ck.get("case_ids") or []))
+        return {"command_argv": [sys.executable, "-m", "agentic_pipeline.verify_sequence",
+                                 json.dumps([list(ck.get("command_argv") or []) for ck in checks])],
+                "case_ids": cases or list(milestone.get("case_ids") or []),
+                "layer": first.get("layer", ""), "environment": first.get("environment", "")}
+
+    def diagnose(self, strategy: dict, exit_code: int) -> dict[str, Any] | None:
+        """Layer and failing case ids of the check that ``verify_sequence`` reported by exit code."""
+        checks = strategy.get("checks") or []
+        index = exit_code - verify_sequence.FAIL_BASE
+        if len(checks) <= 1 or not 0 <= index < len(checks):
+            return None
+        return {"layer": checks[index].get("layer", ""), "failing_ids": list(checks[index].get("case_ids") or [])}
 
 
 def claude_ports(project: Path, *, transport_factory: Callable[[], Any] = SubprocessTransport,

@@ -321,11 +321,44 @@ def test_merge_is_read_only_and_flags_a_moved_head(tmp_path):
     assert moved["decision"] != "mergeable" and moved["conditions"][-1]["met"] is False
 
 
-def test_verifier_plan_uses_the_first_check_and_empty_strategy_gives_empty_argv():
+def test_verifier_plan_covers_every_check_and_empty_strategy_gives_empty_argv():
     v = belt_claude.ClaudeVerifier()
     m = {"id": "M1", "case_ids": ["M1;c"]}
-    strategy = {"checks": [{"layer": "integration", "command_argv": ["pytest", "x"], "environment": "served",
-                            "case_ids": ["M1;d"]}]}
-    assert v.plan({}, m, strategy) == {"command_argv": ["pytest", "x"], "case_ids": ["M1;d"],
-                                       "layer": "integration", "environment": "served"}
+    one = {"layer": "integration", "command_argv": ["pytest", "x"], "environment": "served", "case_ids": ["M1;d"]}
+    assert v.plan({}, m, {"checks": [one]}) == {"command_argv": ["pytest", "x"], "case_ids": ["M1;d"],
+                                                "layer": "integration", "environment": "served"}
+    two = {"layer": "unit", "command_argv": ["pytest", "y"], "environment": "local", "case_ids": ["M1;e"]}
+    plan = v.plan({}, m, {"checks": [two, one]})
+    assert plan["command_argv"][1:3] == ["-m", "agentic_pipeline.verify_sequence"]
+    assert json.loads(plan["command_argv"][3]) == [["pytest", "y"], ["pytest", "x"]]
+    assert plan["case_ids"] == ["M1;e", "M1;d"] and plan["layer"] == "unit"
+    assert v.diagnose({"checks": [two, one]}, 101) == {"layer": "integration", "failing_ids": ["M1;d"]}
+    assert v.diagnose({"checks": [two, one]}, 1) is None and v.diagnose({"checks": [one]}, 100) is None
     assert v.plan({}, m, {})["command_argv"] == []
+
+
+def test_belt_files_the_failing_layer_with_its_ids(tmp_path):
+    from belt_fakes import FakeController
+    from test_belt_run import Rig
+    from agentic_pipeline import belt
+
+    class Failing(FakeController):
+        failed = False
+
+        def run_independent_milestone_verification(self, feature_id, milestone_id, **kw):
+            if not self.failed:
+                self.failed = True
+                err = belt.ControllerError("verification_command_failed", "$.exit_code", "exit_code == 0", 101)
+                err.exit_code = 101
+                raise err
+            return super().run_independent_milestone_verification(feature_id, milestone_id, **kw)
+
+    rig = Rig(tmp_path)
+    rig.ctrl = Failing()
+    rig.verifier = belt_claude.ClaudeVerifier()
+    checks = [{"layer": "unit", "command_argv": ["a"], "environment": "e", "case_ids": ["M1;u"]},
+              {"layer": "integration", "command_argv": ["b"], "environment": "e", "case_ids": ["M1;i"]}]
+    rig.strategy = lambda *a, **k: ({"checks": checks}, {})
+    rig.run()
+    filed = [kw for n, kw in rig.ctrl.calls if n == "record_failed_attempt"][0]
+    assert filed["failing_ids"] == ["M1;i"] and "integration" in filed["output"]

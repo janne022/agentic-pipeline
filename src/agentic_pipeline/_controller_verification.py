@@ -525,13 +525,15 @@ class _VerificationMixin:
             else:
                 returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self._verification_timeout)
             if returncode != 0:
-                raise ControllerError(
+                failed = ControllerError(
                     "verification_command_failed",
                     "$.exit_code",
                     "exit_code == 0",
                     returncode,
                     category="ACCEPTANCE_GAP",
                 )
+                failed.exit_code = returncode  # lets the caller name the failing check of a sequence (#646)
+                raise failed
 
             if not _hub._git_source_is_current(worktree, head_sha, prior_receipts):
                 raise ControllerError("verification_source_changed", "$.head_sha", "unchanged verified source",
