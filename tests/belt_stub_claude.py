@@ -1,0 +1,67 @@
+"""Stand-in for the ``claude`` executable (#666): emits stream-json, and commits like a worker would.
+
+The test copies this file to ``<bin>/claude`` behind a shebang. It reads ``STUB_CONFIG`` (a JSON file)::
+
+    {"dir": <scratch dir>, "calls": [<call>, ...]}
+
+Worker calls take the ``calls`` entry of their index (the last entry repeats). A call is
+``{"mode": "commit"|"nocommit"|"hang"|"descendant", "files": {name: text}}``. A reviewer call
+(``qa-judge`` in the arguments) approves the head named in its prompt.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+cfg = json.loads(Path(os.environ["STUB_CONFIG"]).read_text(encoding="utf-8"))
+scratch = Path(cfg["dir"])
+argv = sys.argv[1:]
+flag = next((i for i, a in enumerate(argv) if a in ("--session-id", "--resume")), None)
+sid = argv[flag + 1] if flag is not None else "00000000-0000-0000-0000-000000000000"
+
+
+def emit(event: dict) -> None:
+    print(json.dumps(event), flush=True)
+
+
+def finish(text: str, *, error: bool = False) -> None:
+    emit({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    emit({"type": "result", "subtype": "success", "is_error": error, "session_id": sid, "result": text})
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+emit({"type": "system", "subtype": "init", "session_id": sid})
+if any("qa-judge" in a for a in argv):
+    head = re.search(r"exact head ([0-9a-f]{40})", argv[-1]).group(1)
+    (scratch / "qa-session.json").write_text(json.dumps(
+        {"sid": os.getsid(0), "parent_sid": os.getsid(os.getppid()), "pid": os.getpid(), "pgid": os.getpgid(0)}))
+    finish(f"Reviewed.\nVERDICT: APPROVE\nHEAD: {head}")
+    sys.exit(0)
+
+counter = scratch / "worker-calls"
+n = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(n + 1))
+call = cfg["calls"][min(n, len(cfg["calls"]) - 1)]
+mode = call.get("mode", "commit")
+if mode == "hang":
+    (scratch / "worker.pid").write_text(str(os.getpid()))
+    time.sleep(600)
+    sys.exit(0)
+if mode in ("commit", "descendant"):
+    for name, text in call.get("files", {}).items():
+        Path(name).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", f"worker call {n}")
+if mode == "descendant":
+    # A daemon that leaves the worker's session and clears its environment: nothing ties it to the lease.
+    pid_file = scratch / "descendant.pid"
+    subprocess.Popen(
+        ["sh", "-c", f"setsid env -i sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {pid_file}"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait()
+finish("worker done")

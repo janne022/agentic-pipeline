@@ -3,7 +3,9 @@
 Registers ``ADAPTERS["claude"]``. ``belt.py`` stays harness-neutral and only imports this
 module at its end. Every external call is injectable so tests run offline:
 
-* ``transport_factory``: the headless ``claude`` process (``claude_adapter.ClaudeTransport``);
+* ``transport_factory``: the headless ``claude`` process (``claude_adapter.ClaudeTransport``). The default
+  (``RoleTransport``) starts a write role through ``spawn``, the belt's supervised launch, under its lease
+  (#666), and a read-only role as a plain child of the belt;
 * ``run``: ``(argv, cwd) -> (exit_code, stdout)`` for ``git`` and ``gh``;
 * ``ci_observe`` / ``merge_decide``: ``ci_verdict.verdict`` and ``mergedecide.decide``;
 * ``sleep`` / ``clock``: waits.
@@ -35,8 +37,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import ci_verdict, mergedecide, testing_contracts, verify_sequence
-from .belt import ADAPTERS, Ports
-from .claude_adapter import REVIEWER_ROLE, ClaudeAdapter, ClaudeAdapterError, SubprocessTransport
+from .belt import ADAPTERS, HOLD_LIMIT, Ports
+from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, REVIEWER_ROLE, ClaudeAdapter, ClaudeAdapterError,
+                             RoleTransport)
 
 Runner = Callable[[Sequence[str], Path], "tuple[int, str]"]
 
@@ -174,10 +177,13 @@ class ClaudeImplementer:
 
     def __init__(self, adapter: ClaudeAdapter, project: Path, run: Runner, *, sleep: Callable[[float], None],
                  clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS, store: RunStore,
-                 alive: Callable[[int], bool] = pid_alive) -> None:
+                 alive: Callable[[int], bool] = pid_alive, supervised: bool = False) -> None:
         self.adapter, self.project, self.run = adapter, Path(project), run
         self.sleep, self.clock, self.exit_wait = sleep, clock, exit_wait
         self.store, self.alive = store, alive
+        # Workers run under the controller's process supervisor (#666). Only the process that started one can
+        # verify that it ended, so a run an earlier belt process started is never resumed or relaunched here.
+        self.supervised = supervised
 
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict:
         run_id = task["run_id"]
@@ -213,8 +219,9 @@ class ClaudeImplementer:
                                                           f"({type(exc).__name__})")}
         return dict(record)
 
-    @staticmethod
-    def _wait_record(run_id: str, why: str) -> dict[str, Any]:
+    def _wait_record(self, run_id: str, why: str) -> dict[str, Any]:
+        if self.supervised:
+            return {"run_id": run_id, "orphan_wait": f"{why}; {HOLD_LIMIT}"}
         return {"run_id": run_id, "orphan_wait": f"{why}; check for an orphan claude process on this worktree "
                                                   f"before running `apipe run` again"}
 
@@ -224,6 +231,8 @@ class ClaudeImplementer:
             return {**public, "terminal": stored["terminal"]}
         if self.adapter.knows(run_id):  # same process: the adapter holds the live record
             return public
+        if self.supervised:
+            return {**public, **self._wait_record(run_id, f"run {run_id} was started by an earlier belt process")}
         pid = stored.get("pid")
         if stored.get("launching") or not stored.get("session_id"):
             return {**public, **self._wait_record(
@@ -472,17 +481,27 @@ class ClaudeVerifier:
         return {"layer": checks[index].get("layer", ""), "failing_ids": list(checks[index].get("case_ids") or [])}
 
 
-def claude_ports(project: Path, *, transport_factory: Callable[[], Any] = SubprocessTransport,
+def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None = None,
                  run: Runner = default_run, ci_observe: Callable[[str, int], dict] = ci_verdict.verdict,
                  merge_decide: Callable[..., Any] = mergedecide.decide, repo: str | None = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None,
-                 state_dir: Path | None = None) -> Ports:
+                 state_dir: Path | None = None, spawn: Callable[..., Any] | None = None,
+                 worker_wait_seconds: float = 0.0) -> Ports:
+    """``spawn`` is the belt's supervised-launch capability (``belt.Spawn``). A write role is started through it,
+    under its lease. Without it the default transport refuses to start a write role: nothing unsupervised runs.
+    A reviewer holds no lease, so it starts as a plain child of the belt. ``worker_wait_seconds`` is how long the
+    belt waits for a worker; a run may last that long, and at least ``DEFAULT_TIMEOUT_SECONDS``."""
     project = Path(project)
-    adapter = adapter or ClaudeAdapter(project_dir=project, transport_factory=transport_factory)
-    store = RunStore(state_dir if state_dir is not None else project / DEFAULT_STATE_DIR)
+    state_root = Path(state_dir) if state_dir is not None else project / DEFAULT_STATE_DIR
+    default_transport = transport_factory is None
+    if transport_factory is None:
+        transport_factory = lambda: RoleTransport(spawn, state_root / "streams")  # noqa: E731
+    adapter = adapter or ClaudeAdapter(project_dir=project, transport_factory=transport_factory,
+                                       timeout_seconds=max(DEFAULT_TIMEOUT_SECONDS, worker_wait_seconds))
+    store = RunStore(state_root)
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
-                                               store=store),
+                                               store=store, supervised=default_transport and spawn is not None),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
                  merge=ClaudeMerge(project, run, merge_decide, repo=repo))
 

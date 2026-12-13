@@ -9,6 +9,7 @@ import re
 import hashlib
 from pathlib import Path
 
+from . import assets as _assets
 from . import asvs as _asvs
 
 
@@ -23,6 +24,33 @@ class ContractError(ValueError):
                                 if code in ('MISSING_SCHEMA_VERSION', 'UNSUPPORTED_SCHEMA_VERSION')  # g0:allow:secrets #363 public refusal codes, not credentials
                                 else 'correct the indicated field and resubmit the same contract')
         super().__init__(f'{code}: {field_path}: expected {expected_schema}; got {self.provided_type}')
+
+
+class MissingSkillError(ContractError):
+    """A testing skill that a strategy needs is in none of the places that can hold it."""
+
+    def __init__(self, layer: str, tried: list[Path]) -> None:
+        super().__init__('TESTING_SKILL_MISSING', '$.skills', f'testing-{layer}/SKILL.md', None)
+        self.tried = [str(p) for p in tried]
+        self.args = (f'TESTING_SKILL_MISSING: testing-{layer}/SKILL.md not found; looked at: {", ".join(self.tried)}',)
+
+
+def skill_file(root: Path, layer: str) -> Path:
+    """The ``testing-<layer>`` skill: the target's own ``skills/``, else the pipeline's (#666).
+
+    The pipeline's skills come from its source checkout, or, in an installed wheel, from the copy the build
+    packages under ``agentic_pipeline/assets/.claude/skills``. Nothing is found by walking up from the package.
+    """
+    rel = Path('skills') / f'testing-{layer}' / 'SKILL.md'
+    tried = [Path(root) / rel]
+    checkout = _assets.checkout_root()
+    if checkout is not None:
+        tried.append(checkout / rel)
+    tried.append(_assets.package_data_dir() / '.claude' / rel)
+    for path in tried:
+        if path.is_file():
+            return path
+    raise MissingSkillError(layer, tried)
 
 
 class _Optional(list):
@@ -461,7 +489,7 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
     layers.update(demanded)
     skills = {}
     for layer in ['foundations', *sorted(layers)]:
-        path = root / 'skills' / f'testing-{layer}' / 'SKILL.md'
+        path = skill_file(root, layer)
         text = path.read_text()
         for section in ('Applicability', 'Repository tooling and fixtures', 'Assertion strength and negative paths',
                         'Isolation and cleanup', 'Required evidence', 'Forbidden shortcuts', 'Deterministic gate'):

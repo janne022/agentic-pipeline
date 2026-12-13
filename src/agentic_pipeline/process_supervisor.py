@@ -349,7 +349,11 @@ class ProcessSupervisor:
 
     # -- spawn ----------------------------------------------------------
     def spawn(self, lease_id: str, argv: list[str], *, cwd: str | os.PathLike | None,
-              env: dict[str, str] | None = None) -> SupervisedProcess:
+              env: dict[str, str] | None = None, stdin: Any = None, stdout: Any = None,
+              stderr: Any = None) -> SupervisedProcess:
+        """Start ``argv`` as a supervised root. ``stdin``, ``stdout`` and ``stderr`` are passed to ``Popen``
+        unchanged (``None`` inherits), so a caller can give the worker a regular file to write to instead of a
+        pipe nobody reads: such a worker can never block on its output."""
         if not self._check_alive_capability():
             raise RuntimeError("process supervision unavailable: " + str(self.capabilities()["reason"]))
         if not isinstance(lease_id, str) or not lease_id:
@@ -361,7 +365,8 @@ class ProcessSupervisor:
         child_env[TOKEN_ENV] = token
         with self._lock:
             spawned_at = time.time()
-            popen = subprocess.Popen(list(argv), cwd=cwd, env=child_env, start_new_session=True)
+            popen = subprocess.Popen(list(argv), cwd=cwd, env=child_env, start_new_session=True,
+                                     stdin=stdin, stdout=stdout, stderr=stderr)
             # The child is unreaped while we hold the handle, so its /proc entry
             # (even as a zombie) still describes this exact process.
             info = read_proc(popen.pid)
@@ -600,6 +605,27 @@ class ProcessSupervisor:
 
     def owns(self, lease_id: str, handle_id: str) -> bool:
         return any(p.handle_id == handle_id for p in self.roots(lease_id))
+
+    def root_exit_status(self, lease_id: str, handle_id: str) -> int | None:
+        """Exit status of a root this instance spawned, ``None`` while it runs (negative: killed by that signal).
+
+        The root is observed with ``waitid(WNOWAIT)`` and is not reaped. It stays a zombie, so its pid, group and
+        session stay reserved and attributable until ``terminate_lease`` reaps it and verifies its tree.
+        """
+        for root in self.roots(lease_id):
+            if root.handle_id != handle_id:
+                continue
+            with self._lock:
+                if root.popen.returncode is not None:
+                    return root.popen.returncode
+                try:
+                    done = os.waitid(os.P_PID, root.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                except ChildProcessError:
+                    return root.popen.returncode
+            if done is None or done.si_pid == 0:
+                return None
+            return done.si_status if done.si_code == os.CLD_EXITED else -done.si_status
+        return None
 
     # -- discovery ------------------------------------------------------
     @staticmethod
