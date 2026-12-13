@@ -425,6 +425,8 @@ class _Files:
         self.may_make = False
         self.option_env = False  # the text sets a variable that gives a checker options
         self.caches = False  # a checker ran that makes cache directories (``_CACHE_MAKERS``)
+        self.missed = ""  # a cd or -C target that is no directory now (#672)
+        self.concurrent = False  # a `|`, `|&` or `&` came after that miss: later commands may race it
 
 
 # the checkers on the list below make these directories (black's cache is under ``~/.cache``);
@@ -759,6 +761,8 @@ class _Walk:
     def op(self, token: str) -> None:
         """A separator or compound word between commands."""
         word = token.lower()
+        if word in ("|", "|&", "&") and self.files.missed:
+            self.files.concurrent = True  # what follows runs at the same time as the missed cd (#672)
         ready, self.ps_ready = self.ps_ready, False
         if word == "!":
             self.negated = True  # `! cmd` succeeds when cmd fails: what `&&` runs next flips
@@ -876,6 +880,8 @@ class _Walk:
                 token, "The directory does not exist now, and an earlier checker (pytest, ruff, "
                        "mypy, flake8, black) may have made it as a cache directory. Run the "
                        "checker first, then push in a separate command")
+        if not exists:
+            self.files.missed = self.files.missed or token
         return (str(target) if exists else None), relative
 
     def locate(self, token: str) -> tuple[Path, bool]:
@@ -1297,6 +1303,12 @@ def _walk_command(segment: list[str], state: _Walk, found: list[str], depth: int
         found.append(_push_location(pushed[0], state))
         state.push_log.append(found[-1])
     if _may_make_directories(segment, index, state.files.option_env):
+        if state.files.concurrent and state.files.missed and state.push_log:
+            raise UnresolvedPushTarget(
+                state.files.missed, "The directory does not exist now, and a command that runs at "
+                "the same time (a later pipe stage or a background command) may have made it "
+                "(mkdir, git worktree add, git clone, cp, tar, ...). Run that command first, "
+                "then push in a separate command")
         state.files.may_make = True
     if segment[index].lower() in _CACHE_MAKERS:
         state.files.caches = True
