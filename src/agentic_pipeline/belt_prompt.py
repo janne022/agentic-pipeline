@@ -19,7 +19,9 @@ def worker_prompt(package: dict[str, Any]) -> str:
     cases = "\n".join(f"- {c} (layer: {layers.get(c, 'none declared')})" for c in contract.get("case_ids") or [])
     data = json.dumps(contract, sort_keys=True, indent=2)
     tag = hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
-    rest = json.dumps({k: v for k, v in package.items() if k != "contract"}, sort_keys=True)
+    # The package's own completion_rule names a checkpoint/milestone_done protocol that is not the belt's rule
+    # (pushed head plus an open PR at that head); the prompt states one rule, so the key stays out of it.
+    rest = json.dumps({k: v for k, v in package.items() if k not in ("contract", "completion_rule")}, sort_keys=True)
     return (
         f"You are building one milestone, {mid}, of feature {package.get('feature_id')}. "
         f"Implement only this milestone.\n"
