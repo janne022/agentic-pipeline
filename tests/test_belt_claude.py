@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "conformance"))
 from claude_fake import FakeClaude, FakeClaudeTransport  # noqa: E402
 from belt_fakes import EV_FAILED_ATTEMPT, HEAD_2, FakeController  # noqa: E402
 
-from agentic_pipeline import belt, belt_claude  # noqa: E402
+from agentic_pipeline import belt, belt_claude, testing_contracts  # noqa: E402
 
 BRANCH = "claude/feature"
 APPROVE = f"Looks right.\nVERDICT: APPROVE\nHEAD: {HEAD_2}"
@@ -138,7 +138,7 @@ def test_end_to_end_ready_feature_to_merge_decision(tmp_path):
     assert qa_argv[qa_argv.index("--disallowedTools") + 1].split(",")[:2] == ["Bash", "Edit"]  # read-only
     assert rig.ctrl.feature["feature_state"] == "QA_APPROVED"
     verify = [kw for n, kw in rig.ctrl.calls if n == "run_independent_milestone_verification"]
-    assert verify[0]["command_argv"] == ["uv", "run", "pytest", "-q", "belt_cases/test_cases.py::test_case"] and verify[0]["layer"] == "unit"
+    assert verify[0]["command_argv"][-2:] == ["-q", "belt_cases/test_cases.py::test_case"] and verify[0]["command_argv"][:3] == ["env", f"PYTHONPATH={testing_contracts.CASE_PLUGIN_DIR}", "uv"] and verify[0]["command_argv"][4:6] == ["--project", str(tmp_path)] and verify[0]["layer"] == "unit"
 
 
 def test_completed_worker_without_pr_is_a_failed_attempt_not_verification(tmp_path):

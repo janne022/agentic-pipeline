@@ -448,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     p_lint = spec_sub.add_parser("lint", help="advisory findings for a planned contract (never blocks)")
     p_lint.add_argument("contract", type=Path)
     p_lint.add_argument("--json", action="store_true", dest="as_json")
+    p_lint.add_argument("--repo", type=Path, default=None,
+                        help="also advise on milestone cases no test under this repo is tagged with")
 
     p_feat =sub.add_parser("features", help="the feature registry")
     feat_sub = p_feat.add_subparsers(dest="features_operation", required=True)
@@ -572,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "spec":
         from .spec_lint import run as lint_run
-        code, text = lint_run(args.contract, args.as_json)
+        code, text = lint_run(args.contract, args.as_json, args.repo)
         print(text, file=sys.stderr if code else sys.stdout)
         return code
 
