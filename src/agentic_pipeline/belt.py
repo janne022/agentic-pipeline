@@ -92,6 +92,7 @@ STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "prod
 PARKED_STATES = ("PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED", "CANCELLED")
 WORK_STATES = ("READY", "ACTIVE", "QA_DEFECTS")
 POLL_SECONDS = 30
+LEASE_MARGIN_SECONDS = 1800  # added to the worker wait: time to stop a worker that timed out and to request verification
 DEFAULT_WAIT_HOURS = 4.0  # how long one run waits for a worker, and for pending CI, before it exits "waiting"
 HOLD_LIMIT = ("the worktree hold of a supervised worker cannot be released by a new belt process: only the process "
               "that started the worker can verify that it ended (owner decision on #168, 'Operating worktree holds' "
@@ -254,6 +255,13 @@ class Belt:
         self.fid = ""
         self.st: dict[str, Any] = {}
         self._worker_note: str | None = None
+
+    @property
+    def lease_ttl_seconds(self) -> int:
+        """How long a milestone lease lasts: the whole worker wait (the same poll count the belt waits for) plus
+        ``LEASE_MARGIN_SECONDS`` to stop the worker and request verification. The controller expires a lease
+        past its TTL and refuses its checkpoint and verification request, and the belt never renews one."""
+        return math.ceil(self.max_observe_polls * POLL_SECONDS) + LEASE_MARGIN_SECONDS
 
     # -- entry --------------------------------------------------------------
     def run(self, feature_id: str) -> RunResult:
@@ -440,6 +448,7 @@ class Belt:
         if not leased:
             lease = self.ctl.acquire_lease(
                 fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id,
+                ttl_seconds=self.lease_ttl_seconds,
                 expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("lease", run_id))
             d["lease_id"] = lease["lease"]["lease_id"]
             self._save()
@@ -699,7 +708,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
         return 2
     except ControllerError as exc:
         if exc.code not in HOLD_CODES:
-            raise
+            print(f"apipe run: {exc.code}: the run cannot go on. {exc.required_action}", file=sys.stderr)
+            return 1
         print(f"apipe run: {exc.code}: the worktree stays held and the run cannot go on. {exc.required_action}. "
               f"{HOLD_LIMIT}", file=sys.stderr)
         return 3

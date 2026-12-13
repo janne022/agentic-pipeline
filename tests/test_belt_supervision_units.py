@@ -286,7 +286,7 @@ def test_run_cli_reports_a_worktree_hold_with_the_documented_limit(tmp_path, mon
     assert code in err and "#168" in err and "cannot be released by a new belt process" in err
 
 
-def test_other_controller_errors_are_not_swallowed(tmp_path, monkeypatch):
+def test_other_controller_errors_are_one_operator_message_not_a_traceback(tmp_path, monkeypatch, capsys):
     wt = tmp_path / "wt"
     wt.mkdir()
 
@@ -302,12 +302,25 @@ def test_other_controller_errors_are_not_swallowed(tmp_path, monkeypatch):
             pass
 
         def run(self, fid):
-            raise ControllerError("stale_revision", "$.expected_revision", "current", 1)
+            raise ControllerError("stale_or_fenced_lease", "$.lease_id", "active", "x",
+                                  required_action="request a new lease")
 
     monkeypatch.setattr(belt, "make_supervisor", _Supervisor)
     monkeypatch.setattr(belt, "Controller", Ctl)
     monkeypatch.setattr(belt, "Belt", Broken)
     monkeypatch.setattr(belt.agent_render, "validate", lambda *_: {})
     monkeypatch.setitem(belt.ADAPTERS, "claude", lambda project, **kw: belt.Ports(1, 2, 3, 4, 5))
-    with pytest.raises(ControllerError):
-        belt.run_cli(_args(tmp_path))
+    assert belt.run_cli(_args(tmp_path)) == 1  # nonzero, and no traceback
+    err = capsys.readouterr().err
+    assert err.strip().count("\n") == 0 and "Traceback" not in err
+    assert "stale_or_fenced_lease" in err and "request a new lease" in err
+
+
+def test_the_lease_ttl_is_the_worker_wait_plus_the_margin(tmp_path):
+    def ttl(polls):
+        return belt.Belt(None, None, None, None, None, None, harness="claude", project=tmp_path,
+                         state_dir=tmp_path, max_observe_polls=polls).lease_ttl_seconds
+
+    assert ttl(belt._polls(4)) == 4 * 3600 + belt.LEASE_MARGIN_SECONDS
+    assert ttl(belt._polls(6)) == 6 * 3600 + belt.LEASE_MARGIN_SECONDS
+    assert ttl(belt._polls(0.5)) == 1800 + belt.LEASE_MARGIN_SECONDS

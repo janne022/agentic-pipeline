@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import belt, belt_claude
+from agentic_pipeline import _controller_dispatch as _dispatch, belt, belt_claude
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo
 from test_verify_slug_cases import REFUSED, SAVED, TESTS, _contract
 
@@ -72,7 +73,7 @@ class _Merge:
         return {"pr": pr_number, "repo": TEST_REPO, "head_sha": head_sha, "decision": "MERGEABLE", "conditions": []}
 
 
-def _rig(tmp_path, tests=TESTS):
+def _rig(tmp_path, tests=TESTS, **belt_kw):
     ctrl_mod = _controller()
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -92,7 +93,7 @@ def _rig(tmp_path, tests=TESTS):
     ci.worktree = repo
     ports = belt_claude.ClaudeVerifier(repo)
     run = belt.Belt(ctrl, _Implementer(repo, tests), ports, ci, _QA(), _Merge(), harness="claude", project=repo,
-                    state_dir=tmp_path / "belt", preflight=lambda *_: {})
+                    state_dir=tmp_path / "belt", preflight=lambda *_: {}, **belt_kw)
     return ctrl_mod, ctrl, run
 
 
@@ -101,6 +102,58 @@ def test_belt_verifies_slug_cases_from_the_stored_contract(tmp_path):
     result = run.run(FID)
     assert ctrl.get_feature(FID)["milestones"]["M1"]["state"] == "VERIFIED", result.render()
     assert result.outcome == "merge_decision" and result.merge_verdict["decision"] == "MERGEABLE"
+
+
+class _Clock:
+    """The controller's lease clock, moved by hand: ``time.time()`` plus ``offset``."""
+
+    def __init__(self) -> None:
+        self.offset = 0.0
+
+    def time(self) -> float:
+        return time.time() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class _LongWorker(_Implementer):
+    """A worker that takes ``hours`` (on the controller's clock) before it reports completion."""
+
+    def __init__(self, *a, clock: _Clock, hours: float) -> None:
+        super().__init__(*a)
+        self.clock, self.hours = clock, hours
+
+    def observe(self, run):
+        self.clock.offset += self.hours * 3600
+        return super().observe(run)
+
+
+def _long_run(tmp_path, monkeypatch, *, worker_hours, wait_hours):
+    clock = _Clock()
+    monkeypatch.setattr(_dispatch, "time", clock)
+    _, ctrl, run = _rig(tmp_path, max_observe_polls=belt._polls(wait_hours))
+    run.implementer = _LongWorker(run.implementer.worktree, TESTS, clock=clock, hours=worker_hours)
+    return ctrl, run
+
+
+def test_a_worker_that_outlasts_the_default_lease_ttl_still_completes_and_verifies(tmp_path, monkeypatch):
+    # 3 hours is far past the controller's default 1800 s TTL, inside the 4 hour worker wait.
+    ctrl, run = _long_run(tmp_path, monkeypatch, worker_hours=3, wait_hours=4)
+    result = run.run(FID)
+    assert ctrl.get_feature(FID)["milestones"]["M1"]["state"] == "VERIFIED", result.render()
+    assert result.outcome == "merge_decision"
+
+
+def test_the_lease_ttl_follows_the_worker_wait(tmp_path, monkeypatch):
+    # A worker of 1.5 hours is within a 2 hour wait but a 1 hour wait times it out: the lease ends with the wait.
+    ctrl, run = _long_run(tmp_path, monkeypatch, worker_hours=1.5, wait_hours=2)
+    assert run.run(FID).outcome == "merge_decision"
+    (tmp_path / "short").mkdir()
+    ctrl, run = _long_run(tmp_path / "short", monkeypatch, worker_hours=1.5, wait_hours=0.5)
+    with pytest.raises(belt.ControllerError) as expired:
+        run.run(FID)
+    assert expired.value.code == "stale_or_fenced_lease"
 
 
 def test_belt_does_not_verify_an_untagged_slug_case_and_names_it(tmp_path):
