@@ -7,9 +7,12 @@ describes a target contract, not a production-supported integration. Conformance
 OpenCode `1.18.10` adapter has deterministic coverage and a passing disposable
 live probe; it refuses authenticated reviewer provenance and does not authenticate
 GitHub CI. Codex (`codex_adapter.py`) and Claude (`claude_adapter.py`) adapters
-exist, but no live Codex or Claude delegation was verified end to end. A local
-Claude Code 2.1.315 binary started successfully but the available profile was not
-authenticated, so no real Claude delegation was tested. Reviewer provenance is
+exist, but no live Codex delegation was verified end to end. On 2026-12-13 one
+authenticated live Claude probe on Windows native had both roles complete with zero
+malformed events, and the process had exited when terminal was observed
+([#136](https://github.com/janne022/agentic-pipeline/issues/136)); permission
+enforcement, reviewer independence, CI binding, resume and group kill with a real
+`claude` remain unverified. Reviewer provenance is
 not authenticated on any harness. A documented API, a matching role name, or a
 mock is not evidence that an adapter meets this contract.
 
@@ -321,8 +324,11 @@ run. No automatic reset of review history or inferred successful cleanup.
   run; the final `result` event is authoritative, not the exit code, and error results are read from
   `errors`; the model comes from `DispatchRouter` when one is given (routing record in the receipt,
   refusal with no fallback). Receipts are launcher-observed claims with the session id, exit status, a
-  bounded output excerpt and reported files touched. Unverified until the owner runs
-  `scripts/probe_claude_adapter_live.py --run`: the stream-json event shapes, `--session-id`, `--resume`,
+  bounded output excerpt and reported files touched. Confirmed by the live probe of 2026-12-13 (Windows
+  native, [#136](https://github.com/janne022/agentic-pipeline/issues/136)): the stream-json event shapes
+  of a completed run (zero malformed events, `success` result) and `--session-id` on a fresh start (the
+  run completed with the adapter's session check passing). Still unverified until a further probe
+  (`not_verified`): `--resume`,
   the exact `--tools`/`--disallowedTools`/`dontAsk`/`--permission-prompts` semantics (so read-only enforcement),
   the `Task` vs `Agent` tool name, the init error field names, result error subtypes, and group
   termination with a real `claude`. Unrecognised or inconsistent output resolves to `unknown`.
@@ -548,7 +554,7 @@ observed in disposable or deterministic evidence, not production-approved.
 | --- | --- | --- | --- | --- | --- |
 | `codex` | supported by the raw app-server probe ([probe test](../tests/test_codex_app_server_probe.py); [findings](portable-harness-delegation.md#codex-app-server-probe)); the adapter's own run is unverified until `scripts/probe_codex_adapter_live.py` is run ([offline tests](../tests/test_codex_adapter.py)) | unverified (adapter implemented, offline fake only; the `turn/interrupt` parameters and failure/in-progress statuses were never recorded) | unverified (adapter reports interrupted state and never replays; offline fake only) | unsupported: subagents inherit the parent sandbox, reviewer receipts are refused ([findings](portable-harness-delegation.md#preliminary-harness-findings)) | unverified |
 | `opencode` | supported ([adapter tests](../tests/test_opencode_adapter.py); [integration doc](opencode-integration.md)) | supported ([adapter tests](../tests/test_opencode_adapter.py)) | supported, no replay: reports completed, interrupted or missing ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: adapter refuses reviewer receipts ([adapter tests](../tests/test_opencode_adapter.py)) | unsupported: CI is outside the adapter ([integration doc](opencode-integration.md)) |
-| `claude` | unverified: adapter implemented over headless `claude -p --output-format stream-json`, offline fake only ([offline tests](../tests/test_claude_adapter.py)); no authenticated run ([findings](portable-harness-delegation.md#claude-code-availability)) | unverified (cancel kills the process group; verified offline only against a stub process and the fake, never against real `claude`) | unverified (resumes a persisted session id as a new turn; never claims replay; offline fake only) | unsupported: reviewer receipts are refused, a local session does not authenticate a separate owner | unverified |
+| `claude` | supported for start only: one authenticated live probe on Windows native, 2026-12-13, started both roles and completed them (issue #136; [offline tests](../tests/test_claude_adapter.py); [findings](portable-harness-delegation.md#claude-code-availability)) | supported for observing stream-json events and the terminal state only: the same probe run saw zero malformed events, state `completed` and the process exited when terminal was observed (issue #136; [offline tests](../tests/test_claude_adapter.py)); cancel and process-group kill stay unverified (cancel kills the process group; verified offline only against a stub process and the fake, never against real `claude`) | unverified (resumes a persisted session id as a new turn; never claims replay; offline fake only) | unsupported: reviewer receipts are refused, a local session does not authenticate a separate owner | unverified |
 
 ## Required conformance evidence
 
