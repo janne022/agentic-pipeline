@@ -26,7 +26,8 @@ def _rig(tmp_path, test_file=TEST_FILE):
     _init_git_repo(repo)
     (repo / "pkg" / "sub").mkdir(parents=True)
     (repo / "pkg" / "sub" / "test_m1.py").write_text(test_file)
-    (repo / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
+    (repo / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n.venv/\nuv.lock\n")
+    (repo / "pyproject.toml").write_text('[project]\nname = "target"\nversion = "0"\ndependencies = ["pytest"]\n')
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "tests"], cwd=repo, check=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
@@ -43,6 +44,11 @@ def _rig(tmp_path, test_file=TEST_FILE):
     return ctrl_mod, ctrl, repo, released
 
 
+def _UV(repo):
+    return ["env", f"PYTHONPATH={testing_contracts.CASE_PLUGIN_DIR}", "uv", "run", "--project", str(repo),
+            "python", "-m", "pytest"]
+
+
 def _plan(repo, cases, extra_checks=()):
     unit = {"layer": "unit", "command_argv": ["uv", "run", "pytest", "tests/v2", "-q"], "environment": "python-unit",
             "case_ids": ["tests.v2.test_x::test_y"]}
@@ -53,8 +59,9 @@ def _plan(repo, cases, extra_checks=()):
 
 def _run(ctrl, repo, plan, revision, argv=None):
     argv = argv or plan["command_argv"]
-    if argv[:3] == [sys.executable, "-m", "pytest"]:
-        argv = [*argv[:3], "-p", "no:cacheprovider", *argv[3:]]
+    if "pytest" in argv:
+        at = argv.index("pytest") + 1
+        argv = [*argv[:at], "-p", "no:cacheprovider", *argv[at:]]
     kw = _verify_kwargs(repo, argv, revision)
     kw.update(case_ids=plan["case_ids"], layer=plan["layer"], environment=plan["environment"])
     return ctrl.run_independent_milestone_verification("feat-a", "M1", **kw)
@@ -63,8 +70,7 @@ def _run(ctrl, repo, plan, revision, argv=None):
 def test_cases_outside_tests_v2_run_as_exact_nodes_and_controller_accepts_ids(tmp_path):
     ctrl_mod, ctrl, repo, released = _rig(tmp_path)
     plan, _ = _plan(repo, [OK, FAIL])
-    assert plan["command_argv"] == [sys.executable, "-m", "pytest", "-q", "pkg/sub/test_m1.py::test_ok",
-                                    "pkg/sub/test_m1.py::test_fail"]
+    assert plan["command_argv"] == [*_UV(repo), "-q", "pkg/sub/test_m1.py::test_ok", "pkg/sub/test_m1.py::test_fail"]
     assert plan["case_ids"] == [OK, FAIL]
     _run(ctrl, repo, plan, released["revision"])
     assert ctrl.get_feature("feat-a")["milestones"]["M1"]["state"] == "VERIFIED"
@@ -118,6 +124,6 @@ def test_layers_stay_grouped_and_diagnose_names_the_failing_layer(tmp_path):
     plan = verifier.plan({"canonical_worktree": str(tmp_path)}, {"id": "M1", "case_ids": [OK]}, strategy)
     assert plan["case_ids"] == [OK]
     argvs = json.loads(plan["command_argv"][3])
-    assert argvs[0] == ["db-check"] and argvs[1] == [sys.executable, "-m", "pytest", "-q", "pkg/sub/test_m1.py::test_ok"]
+    assert argvs[0] == ["db-check"] and argvs[1] == [*_UV(tmp_path), "-q", "pkg/sub/test_m1.py::test_ok"]
     assert verifier.diagnose(strategy, 101) == {"layer": "unit", "failing_ids": [OK]}
     assert verifier.diagnose(strategy, 100) == {"layer": "integration", "failing_ids": ["db;case"]}

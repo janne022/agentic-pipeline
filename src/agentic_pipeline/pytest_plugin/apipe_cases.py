@@ -1,6 +1,6 @@
 """pytest plugin: run the tests that prove named contract cases (#659).
 
-Load it with ``-p agentic_pipeline.pytest_cases``. A test proves a case when it carries
+Load it with ``-p apipe_cases``. A test proves a case when it carries
 ``@pytest.mark.case("a-case-slug")``. ``--case <slug>`` (repeatable) keeps only the tests tagged
 with a requested slug; a value of the form ``path/to/test_x.py::test_name`` keeps that test
 (parametrized variants included), so a dotted ``pkg.mod::test`` case id can share the run.

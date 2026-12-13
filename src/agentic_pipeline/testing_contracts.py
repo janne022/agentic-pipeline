@@ -6,7 +6,6 @@ checks declarations, never certifies that a command or assertion actually ran.
 from __future__ import annotations
 
 import re
-import sys
 import hashlib
 from pathlib import Path
 
@@ -376,7 +375,9 @@ def case_pytest_node(case_id: str, worktree: Path) -> str:
 
 
 _CASE_SLUG = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.;-]*')
-CASE_PLUGIN = 'agentic_pipeline.pytest_cases'
+CASE_PLUGIN = 'apipe_cases'
+#: holds only apipe_cases.py (stdlib + pytest), so putting it on PYTHONPATH cannot shadow target modules
+CASE_PLUGIN_DIR = Path(__file__).resolve().parent / 'pytest_plugin'
 
 
 def case_layers(contract: dict | None) -> dict[str, str]:
@@ -396,7 +397,7 @@ def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
 
     A `dotted.module::test` id is a pytest node and runs in the unit check (first check if no unit).
     A slug id runs in the check of the layer `layers` (see `case_layers`) gives it, selected by the
-    `agentic_pipeline.pytest_cases` plugin (`--case`), which fails the run for a slug no test is tagged
+    `apipe_cases` plugin (`--case`), which fails the run for a slug no test is tagged
     with. A slug with no layer, or a layer with no check, refuses with UNMAPPABLE_CASE naming it.
     A bound check keeps its layer and environment; its argv becomes one pytest run of its cases and
     its case ids those cases. Other checks keep their commands, so per-layer diagnosis is unchanged.
@@ -422,7 +423,10 @@ def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
             if index is None:
                 raise ContractError('UNMAPPABLE_CASE', '$.checks', f'a {layer!r} check for case {case!r}', case)
         per_check.setdefault(index, []).append(case)
-    base = [sys.executable, '-m', 'pytest']
+    # The target's own environment runs the tests (its dependencies must import); only the case plugin's
+    # directory, which holds nothing else, reaches the child, through `env` because scrub_verifier_env
+    # drops PYTHON*. `env` is POSIX: belt verification is Linux-only (#276), so no Windows support here.
+    base = ['env', f'PYTHONPATH={CASE_PLUGIN_DIR}', 'uv', 'run', '--project', str(worktree), 'python', '-m', 'pytest']
     for index, cases in per_check.items():
         if any('::' not in c for c in cases):
             argv = [*base, '-p', CASE_PLUGIN, '-q']

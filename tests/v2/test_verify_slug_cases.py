@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
 import pytest
 
-from agentic_pipeline import belt_claude, pytest_cases, testing_contracts
+from agentic_pipeline import belt_claude, testing_contracts
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
 from test_verification_reservation import _verify_kwargs
 
@@ -34,7 +35,8 @@ def _rig(tmp_path, test_file=TESTS, contract=None):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     (repo / "test_pages.py").write_text(test_file)
-    (repo / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
+    (repo / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n.venv/\nuv.lock\n")
+    (repo / "pyproject.toml").write_text('[project]\nname = "target"\nversion = "0"\ndependencies = ["pytest"]\n')
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "tests"], cwd=repo, check=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
@@ -55,6 +57,11 @@ def _checks():
     return {"checks": [
         {"layer": "unit", "command_argv": ["u"], "environment": "python-unit", "case_ids": ["u::x"]},
         {"layer": "integration", "command_argv": ["i"], "environment": "postgresql-rls", "case_ids": ["i::x"]}]}
+
+
+def _UV(repo):
+    return ["env", f"PYTHONPATH={testing_contracts.CASE_PLUGIN_DIR}", "uv", "run", "--project", str(repo),
+            "python", "-m", "pytest"]
 
 
 def _plan(ctrl, repo):
@@ -82,7 +89,7 @@ def test_each_case_runs_in_the_check_of_its_declared_layer(tmp_path):
     _, ctrl, repo, _ = _rig(tmp_path)
     plan, _ = _plan(ctrl, repo)
     unit, integration = json.loads(plan["command_argv"][3])
-    py = [sys.executable, "-m", "pytest", "-p", "agentic_pipeline.pytest_cases", "-q"]
+    py = [*_UV(repo), "-p", "apipe_cases", "-q"]
     assert unit == [*py, "--case", SAVED]
     assert integration == [*py, "--case", REFUSED]
 
@@ -116,12 +123,14 @@ def test_dotted_ids_still_run_in_the_unit_check_beside_slugs(tmp_path):
                                                       {REFUSED: "unit"})
     unit = strategy["checks"][0]
     assert unit["case_ids"] == ["pkg.test_a::test_ok", REFUSED]
+    assert unit["command_argv"][:9] == _UV(tmp_path)
     assert unit["command_argv"][-4:] == ["--case", "pkg/test_a.py::test_ok", "--case", REFUSED]
 
 
 def _pytest(repo, *args):
-    return subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "agentic_pipeline.pytest_cases",
-                           "-q", "--strict-markers", *args], cwd=repo, capture_output=True, text=True)
+    return subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "apipe_cases",
+                           "-q", "--strict-markers", *args], cwd=repo, capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": str(testing_contracts.CASE_PLUGIN_DIR)})
 
 
 def test_plugin_selects_tagged_tests_and_registers_the_marker(tmp_path):
@@ -133,7 +142,7 @@ def test_plugin_selects_tagged_tests_and_registers_the_marker(tmp_path):
 def test_plugin_exit_code_and_message_when_a_case_matches_nothing(tmp_path):
     (tmp_path / "test_pages.py").write_text(TESTS)
     done = _pytest(tmp_path, "--case", SAVED, "--case", "no-such-case")
-    assert done.returncode == pytest_cases.EXIT_UNMATCHED_CASE == 40
+    assert done.returncode == 40
     out = done.stdout + done.stderr
     assert "matched no test: 'no-such-case'" in out
 
@@ -150,3 +159,12 @@ def test_spec_lint_advises_on_a_case_with_no_tagged_test_and_never_blocks(tmp_pa
     code, out = spec_lint.run(contract_file, False, repo)
     assert code == 0 and "case-no-tagged-test" in out and "untagged-case" in out and f"{SAVED}: no test" not in out
     assert "case-no-tagged-test" not in spec_lint.run(contract_file, False)[1]
+
+
+def test_plugin_dir_holds_only_the_plugin_and_dotted_ids_use_the_target_environment(tmp_path):
+    assert [p.name for p in testing_contracts.CASE_PLUGIN_DIR.iterdir() if p.name != "__pycache__"] == ["apipe_cases.py"]
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "test_a.py").write_text("def test_ok():\n    assert True\n")
+    argv = testing_contracts.bind_milestone_cases(_checks(), ["pkg.test_a::test_ok"], tmp_path)["checks"][0]["command_argv"]
+    assert argv == [*_UV(tmp_path), "-q", "pkg/test_a.py::test_ok"]
+    assert [a for a in argv if a.startswith("PYTHONPATH=")] == [f"PYTHONPATH={testing_contracts.CASE_PLUGIN_DIR}"]
