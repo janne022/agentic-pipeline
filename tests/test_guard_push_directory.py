@@ -402,6 +402,12 @@ def _ordinary(d: dict[str, Path]) -> list[tuple[str, Path]]:
         (f"mkdir -p .apipe/scratch && cd {a} && {p}", d["a"]),
         (f"mkdir -p .apipe/scratch; git -C {a} push origin x", d["a"]),
         (f"let n=1+1; {p}", e),
+        # #672: a maker that runs later, or a cd to a directory that exists, is not a race
+        (f"cd n1; mkdir n1; {p}", e),
+        (f"cd n1; {p}; mkdir n1", e),
+        (f"{p} 2>&1 | tail -5", e),
+        (f"cd {a} && {p} | mkdir n1", d["a"]),
+        (f"cd {a} && {p} & mkdir n1", d["a"]),
         (f"gh pr create --title x --body \"$(cat file)\"; {p}", e),
         (f"gh pr create --title x --body \"$(cat file)\" && cd {a} && {p}", d["a"]),
         # #576 round 3: nested double quotes in a substitution that holds no directory command
@@ -617,6 +623,22 @@ def _refusals(d: dict[str, Path]) -> list[tuple[str, str]]:
         (f'echo "$(echo "(" ; cd {a})"; cd {a}; {PUSH}', "inside double quotes"),
         (f'X="`cat "$F"; cd {a}`"; cd {a}; {PUSH}', "inside double quotes"),
         (f"make test; cd {a}/missing; {PUSH}", "may have made"),
+        # #672: a maker in a later stage of the pipe, or in the background, races the missed directory
+        (f"if cd n1; then {PUSH} & cd sub; else cd n1; fi | mkdir -p {{n1,n2}}", "may have made"),
+        (f"cd n1 && {PUSH} | mkdir n1", "may have made"),
+        (f"(cd n1; {PUSH}) | mkdir n1", "may have made"),
+        ("git -C n1 push origin x | mkdir n1", "may have made"),
+        ("git -C n1 push origin x |& mkdir n1", "may have made"),
+        (f"cd n1 && {PUSH} |& mkdir n1", "may have made"),
+        (f"cd n1 && {PUSH} & mkdir n1", "may have made"),
+        (f"mkdir n1 & cd n1 && {PUSH}", "may have made"),
+        # the push and the maker in different walks (substitution, script flag)
+        (f"cd n1 && {PUSH} | echo $(mkdir n1)", "may have made"),
+        (f"cd n1 && {PUSH} | echo `mkdir n1`", "may have made"),
+        (f'cd n1 && {PUSH} | echo "$(mkdir n1)"', "may have made"),
+        (f'cd n1 && {PUSH} | echo "`mkdir n1`"', "may have made"),
+        (f"cd n1 && bash -c '{PUSH}' | mkdir n1", "may have made"),
+        (f"cd n1 && {PUSH} > >(mkdir n1)", "redirection"),  # refused as before, by the process-substitution rule
     ]
 
 
@@ -635,7 +657,19 @@ def test_push_directory_refuses_what_it_cannot_resolve(
     assert not wrong, wrong
 
 
-_TOO_LONG = "b" * 300  # a path component over NAME_MAX: the file system answers ENAMETOOLONG
+@pytest.mark.parametrize("command", [
+    "cd n1 | mkdir n1",
+    "cd n1 & mkdir n1",
+    "cd n1 && echo x | echo $(mkdir n1)",
+    "cd n1 && bash -c 'echo x' | mkdir n1",
+])
+def test_a_command_without_a_push_is_not_refused_for_a_concurrent_maker(
+        command: str, dirs: dict[str, Path]) -> None:
+    got = guard_adapter.push_directory(command, str(dirs["elsewhere"]))  # no refusal: no push
+    assert Path(got) == dirs["elsewhere"]
+
+
+_TOO_LONG = "b" * 300 # a path component over NAME_MAX: the file system answers ENAMETOOLONG
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows answers False for a long name")
