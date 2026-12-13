@@ -187,7 +187,7 @@ class ClaudeImplementer:
                 return self._known(run_id, stored, context)
         except ClaudeAdapterError as exc:
             return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
-        owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id}
+        owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id, "worktree": str(self.project)}
         host = socket.gethostname()
         try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
             self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host})

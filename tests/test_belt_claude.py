@@ -104,8 +104,11 @@ def test_claude_is_registered_and_harness_neutral_belt_only_imports_it():
     assert belt.ADAPTERS["claude"] is belt_claude.claude_ports
 
 
-def test_cli_run_with_claude_no_longer_reports_adapter_unavailable(tmp_path, capsys):
+def test_cli_run_with_claude_no_longer_reports_adapter_unavailable(tmp_path, capsys, monkeypatch):
     from agentic_pipeline import cli
+    ctrl = FakeController()
+    ctrl.feature["canonical_worktree"] = str(tmp_path)
+    monkeypatch.setattr(belt, "Controller", lambda db: ctrl)
     code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db"),
                      "--project", str(tmp_path)])
     err = capsys.readouterr().err
@@ -255,6 +258,16 @@ def test_implementer_start_refusal_is_a_failed_run(tmp_path):
                                   "do it", {})
     obs = ports.implementer.observe(run)
     assert obs["state"] == "failed" and obs["infrastructure_error"] is True and "did not start" in obs["output"]
+
+
+def test_implementer_ownership_carries_the_worktree(tmp_path):
+    rig = Rig(tmp_path)
+    ports = rig.ports()
+    seen: list[dict] = []
+    real = ports.implementer.adapter.start
+    ports.implementer.adapter.start = lambda task, role, ctx, owner: (seen.append(dict(owner)), real(task, role, ctx, owner))[1]
+    _start(rig, ports)
+    assert seen and seen[0]["worktree"] == str(tmp_path)
 
 
 def test_implementer_start_is_idempotent_per_run_id(tmp_path):
