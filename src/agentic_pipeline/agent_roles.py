@@ -36,16 +36,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES
+
 DATA = Path(__file__).resolve().parent / "agent_roles_data"
-REQUIRED_ROLES = (
-    "planner",
-    "researcher",
-    "spec-verifier",
-    "backend-worker",
-    "frontend-worker",
-    "qa-judge",
-)
-OPTIONAL_ROLES = ("designer",)
 ACCESS_VALUES = ("read-only", "write")
 WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "MultiEdit"})
 DELEGATE_TOOLS = frozenset({"Task", "Agent"})
@@ -95,9 +88,9 @@ def _known_tool(tool: str) -> bool:
 
 def apipe_tool_names() -> list[str]:
     """Every tool the read-only apipe MCP server publishes: the one source of truth."""
-    from .mcp_server import TOOLS
+    from .mcp_tools import TOOL_NAMES
 
-    return [t["name"] for t in TOOLS]
+    return list(TOOL_NAMES)
 
 
 def _expand_apipe(tools: list[Any]) -> list[Any]:

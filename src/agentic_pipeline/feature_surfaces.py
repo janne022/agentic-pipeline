@@ -137,15 +137,15 @@ def cli_call_ids() -> set[str]:
 
 
 def mcp_ids() -> set[str]:
-    from . import mcp_server
+    from .mcp_tools import TOOL_NAMES
 
-    return {f"mcp:{row[0]}" for row in mcp_server._TABLE}  # noqa: SLF001
+    return {f"mcp:{name}" for name in TOOL_NAMES}
 
 
 def mcp_dev_ids() -> set[str]:
-    from . import dev_mcp
+    from .dev_mcp_tools import TOOL_NAMES
 
-    return {f"mcp-dev:{row[0]}" for row in dev_mcp._TABLE}  # noqa: SLF001
+    return {f"mcp-dev:{name}" for name in TOOL_NAMES}
 
 
 def gate_ids() -> set[str]:
@@ -153,6 +153,7 @@ def gate_ids() -> set[str]:
 
     names = set(CANONICAL_GENERIC) | {key.replace("_", "-") for key in GATE_KEYS}
     names.add("doc-claims")  # declared by the `doc_claims:` block, not a GATE_KEYS entry
+    names.add("architecture")  # declared by the `architecture:` section
     return {f"gate:{name}" for name in names}
 
 

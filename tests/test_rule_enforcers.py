@@ -16,13 +16,12 @@ or of the "Not rules" table, sits inside it (white space normalised).
 
 from __future__ import annotations
 
-import ast
 import re
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-import yaml
+
+from agentic_pipeline.enforcers import Known, check_enforcer, load_known
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "rule-enforcers.md"
@@ -36,23 +35,7 @@ MARKER_RE = re.compile(
     r"|is not finished|is blocked|blocks\b",
     re.IGNORECASE,
 )
-# Enforcer forms. `github:` names cannot be checked offline; the closed list is GITHUB_SETTINGS.
-FORM_RE = re.compile(
-    r"^(?P<kind>gate|test|hook|ci|github|code|none):(?P<ref>\S+)$"
-)
-GITHUB_SETTINGS = frozenset({"main-ruleset-required-unit", "main-ruleset-pull-request"})
 EVIDENCE_RE = re.compile(r"none found|#\d+|https://github\.com/\S+|\b[0-9a-f]{7,40}\b")
-
-
-@dataclass(frozen=True)
-class Known:
-    """What an enforcer may point at, read from the repository by `load_known`."""
-
-    root: Path
-    gates: frozenset[str]
-    jobs: frozenset[str]
-    hook_rules: frozenset[str]
-    github: frozenset[str] = GITHUB_SETTINGS
 
 
 def norm(text: str) -> str:
@@ -136,42 +119,7 @@ def uncovered(units: list[str], quotes: list[str]) -> list[str]:
     return [u for u in units if not any(q in u for q in quotes)]
 
 
-# --- the enforcer checks ------------------------------------------------------------
-
-
-def _defines(path: Path, name: str) -> bool:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    return any(
-        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name
-        for n in ast.walk(tree)
-    )
-
-
-def check_enforcer(enforcer: str, known: Known) -> str | None:
-    """None when the enforcer is well formed and exists, else the reason it is not."""
-    m = FORM_RE.match(enforcer)
-    if not m:
-        return f"unknown enforcer form {enforcer!r}"
-    kind, ref = m["kind"], m["ref"]
-    if kind == "none":
-        return None if re.fullmatch(r"#[1-9]\d*", ref) else f"{enforcer!r}: none needs an issue, none:#<n>"
-    if kind == "gate":
-        return None if ref in known.gates else f"{enforcer!r}: no such gate"
-    if kind == "ci":
-        return None if ref in known.jobs else f"{enforcer!r}: no such job in the workflow"
-    if kind == "hook":
-        return None if ref in known.hook_rules else f"{enforcer!r}: no such guard rule id"
-    if kind == "github":
-        return None if ref in known.github else f"{enforcer!r}: not a listed github setting"
-    path, sep, name = ref.partition("::")
-    if not sep or not name:
-        return f"{enforcer!r}: needs <path>::<name>"
-    file = known.root / path
-    if not file.is_file():
-        return f"{enforcer!r}: no such file"
-    if kind == "test" and not name.startswith("test"):
-        return f"{enforcer!r}: not a test function"
-    return None if _defines(file, name) else f"{enforcer!r}: {name} not defined in {path}"
+# --- the table checks (the enforcer checks live in agentic_pipeline.enforcers) -----
 
 
 def check_table(rows: list[list[str]], rules_text: str, known: Known) -> list[str]:
@@ -231,15 +179,6 @@ def check_all(doc: str, rules_text: str, known: Known) -> list[str]:
     quotes = [q for r in rows + exclusions if r for q in quotes_of(r[0])]
     problems += [f"no row for: {u[:90]!r}" for u in uncovered(rule_units(rules_text), quotes)]
     return problems
-
-
-def load_known(root: Path) -> Known:
-    from agentic_pipeline import guard_plugin, manifest
-
-    cfg = yaml.safe_load((root / ".apipe" / "pipeline.yaml").read_text(encoding="utf-8"))
-    flow = yaml.safe_load((root / ".github" / "workflows" / "pipeline.yml").read_text(encoding="utf-8"))
-    gates = {g.replace("_", "-") for g in cfg["gates"]} | set(manifest.CANONICAL_GENERIC)
-    return Known(root, frozenset(gates), frozenset(flow["jobs"]), frozenset(guard_plugin.RULE_IDS))
 
 
 # --- fixtures -----------------------------------------------------------------------

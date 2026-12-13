@@ -10,6 +10,8 @@ scope:
 supersedes: none
 evidence:
   - "Kanban task t_df93889b records the authorized policy, exceptions, and acceptance criteria."
+enforced_by:
+  - none:#621
 ---
 
 # Discussion-first planning and bounded delivery

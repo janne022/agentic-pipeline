@@ -36,12 +36,42 @@ def describe() -> str:
     return "\n".join(lines)
 
 
-def run_probe(timeout: float) -> dict:
+def _wait_for_exit(transport, wait: float) -> dict:
+    """Wait up to ``wait`` s for the child to exit; never kills it.
+
+    ``observe()`` reports terminal when the result event arrives, which can be
+    before the process is gone; on Windows a live process holds its cwd open.
+    """
+    start = time.monotonic()
+    while True:
+        if transport.returncode() is not None:
+            return {"process_exited_after_terminal": True,
+                    "seconds_to_exit": round(time.monotonic() - start, 3)}
+        if time.monotonic() - start >= wait:
+            return {"process_exited_after_terminal": False, "seconds_to_exit": None}
+        time.sleep(0.1)
+
+
+def run_probe(timeout: float, *, transport_factory=ca.SubprocessTransport, exit_wait: float = 15.0) -> dict:
+    """Run the probe; the report is complete before cleanup and survives a cleanup failure.
+
+    The transport of each run is captured through the public ``transport_factory``
+    hook (one transport per run, created in ``start`` order), so no adapter
+    private state is read.
+    """
     report: dict = {"status": "unverified", "observed": {}}
-    with tempfile.TemporaryDirectory(prefix="claude-probe-") as tmp:
-        repo = Path(tmp)
+    transports: list = []
+
+    def capturing_factory():
+        transport = transport_factory()
+        transports.append(transport)
+        return transport
+
+    tmpdir = tempfile.TemporaryDirectory(prefix="claude-probe-", ignore_cleanup_errors=True)
+    repo = Path(tmpdir.name)
+    try:
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        adapter = ca.ClaudeAdapter(project_dir=repo, transport_factory=ca.SubprocessTransport)
+        adapter = ca.ClaudeAdapter(project_dir=repo, transport_factory=capturing_factory)
         try:
             for role, prompt in PLAN:
                 run_id = f"probe-{role}"
@@ -54,11 +84,23 @@ def run_probe(timeout: float) -> dict:
                     observed = adapter.observe(run_id)
                 if not observed["terminal"]:
                     adapter.cancel(run_id)
-                report["observed"][role] = {k: observed[k] for k in
-                                            ("state", "native_status", "exit_status", "denied_requests",
-                                             "malformed_events")}
+                entry = {k: observed[k] for k in
+                         ("state", "native_status", "exit_status", "denied_requests", "malformed_events")}
+                if observed["terminal"] and transports:
+                    entry.update(_wait_for_exit(transports[-1], exit_wait))
+                else:
+                    entry["process_exit"] = "unobservable"
+                report["observed"][role] = entry
         except ca.ClaudeAdapterError as exc:
             report["reason"] = exc.code
+    finally:
+        try:
+            tmpdir.cleanup()
+        except OSError as exc:
+            report["cleanup_error"] = f"{type(exc).__name__}: {exc}"
+        if repo.exists():
+            report.setdefault("cleanup_error", "temporary directory still present after cleanup")
+            report["leftover_path"] = str(repo)
     if report["observed"] and all(v["state"] == "completed" for v in report["observed"].values()):
         report["status"] = "observed"
     report["not_verified"] = ["permission_enforcement", "reviewer_independence", "ci_binding",

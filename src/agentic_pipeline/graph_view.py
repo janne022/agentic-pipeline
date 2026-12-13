@@ -31,7 +31,6 @@ import heapq
 import posixpath
 
 from dataclasses import dataclass
-import json
 from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Callable, Iterable

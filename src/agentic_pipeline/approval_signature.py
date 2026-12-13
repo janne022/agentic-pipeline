@@ -167,7 +167,7 @@ def _read_approvals(manifest_path: Path) -> tuple[list[str], str | None]:
     """The ``approvals:`` block alone. An error in an unrelated section (``release:``) must not disable or
     block approvals, but an unreadable file or an invalid ``approvals:`` block fails closed."""
     import yaml
-    from .manifest import ManifestError, _validate_approvals
+    from .manifest import _validate_approvals
     if not manifest_path.exists():
         return [], None
     try:

@@ -9,6 +9,8 @@ evidence:
   - "Owner approval 2026-11-20: pivot from hermes-pipeline to a release-friendly, user-configurable agentic-pipeline"
   - "pyproject.toml declares the MIT license; the repository had no LICENSE file before this record"
   - "Owner decision 2026-11-30: full rename before publishing, no compatibility window"
+enforced_by:
+  - none:#622
 ---
 
 # Rename to agentic-pipeline, configurable and releasable

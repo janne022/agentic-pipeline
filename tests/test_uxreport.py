@@ -31,7 +31,8 @@ NETWORK_IMPORTS = {
     "playwright", "selenium", "openai", "anthropic", "http",
 }
 # The ladder frozen at origin/main 7fc86fb6d7, extended by t_721843ff (the
-# graph gate) — this card must not add to it.
+# graph gate) and by #601 (the declared `architecture` gate, between doc-claims
+# and decision-citation) — ux-report must not add to it.
 LADDER_AT_ORIGIN_MAIN = (
     "g0-laziness",
     "secrets",
@@ -39,6 +40,7 @@ LADDER_AT_ORIGIN_MAIN = (
     "pr-checklist",
     "supply-chain",
     "doc-claims",
+    "architecture",
     "decision-citation",
     "lint",
     "typecheck",

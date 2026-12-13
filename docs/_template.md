@@ -10,6 +10,8 @@ supersedes:                         # decisions only: the doc_id this replaces
 decided_by: <who decided>            # decisions only
 decided_at: <YYYY-MM-DD>            # decisions only
 scope: <path prefix or *>            # decisions only: what the decision covers
+# A decision RECORD (docs/decisions/*.md) also needs, when accepted, a front matter list:
+#   enforced_by: [<typed form>, ...]   # see docs/rule-enforcers.md; none:#<issue> if nothing enforces it
 fingerprint: sha256:<stamped by --stamp>   # NEVER hand-write this
 ---
 

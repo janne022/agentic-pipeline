@@ -76,6 +76,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 import secrets
 import signal
 import subprocess
@@ -876,3 +877,42 @@ class ProcessSupervisor:
             and r.outcome["outcome"] == "terminated_verified"
             and r.popen.returncode is not None
             for r in roots)
+
+
+def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int:
+    """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
+
+    Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
+    reservation is released. On POSIX the child leads its own session, so ``killpg`` reaches all of it;
+    elsewhere it falls back to killing the child (a Windows job object is not implemented).
+
+    The child is not reaped until the group is killed (#384): on POSIX the exit is awaited without
+    reaping, so the child stays a zombie and its pid and pgid cannot be reused while ``killpg`` runs.
+    The group is killed after every run (also after a normal exit, a child that closed its output and
+    lives on, or an exception such as KeyboardInterrupt) and only then is the child reaped. Output is
+    discarded, as it always was, so no pipe held by a descendant can block the wait.
+    """
+    posix = os.name == "posix"
+    exited = True
+    with subprocess.Popen(argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                          start_new_session=posix) as proc:
+        try:
+            if posix:
+                exited = ProcessSupervisor._wait_exit(proc.pid, timeout)
+            else:
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    exited = False
+        finally:
+            if posix:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            elif proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        if not exited:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return proc.returncode

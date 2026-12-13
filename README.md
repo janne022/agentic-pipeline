@@ -29,6 +29,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `advise` | Read-only evidence bundle for a migration or architecture decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `agent doctor` | Check the role config against the manifest. | default |  |
 | `agent init` | Write the rendered role config for a harness. | default |  |
+| `architecture export` | Export the manifest architecture contracts for a target. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `board` | Experimental local controller board. | hermes-only |  |
 | `capabilities` | Report per-harness capabilities from the lifecycle contract table. | internal |  |
 | `check` | Run the gate ladder against a diff. | default |  |
@@ -117,6 +118,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
+| `architecture` | Declared architecture gate: fails a change that adds a dependency edge the manifest architecture contracts forbid. | opt-in (`architecture in the manifest`) |  |
 | `build` | Declared build gate, proposed by init when markers are found. | default |  |
 | `contract-drift` | Declared contract drift gate. | opt-in (`gates.contract_drift in the manifest`) |  |
 | `contract-orphans` | Declared contract orphans gate. | opt-in (`gates.contract_orphans in the manifest`) | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -960,7 +962,9 @@ rows that are kept). Before that, a feature is read with at most 1000 scenarios
 (in file order) and 5000 `step_results` rows (by scenario, line); a feature with
 more says so in its `limits` (`scenarios` and `step_results`, each with `total`
 and `loaded`). 10,000 scenarios in one feature answer in 0.1 to 0.2 s on DuckDB
-and 0.07 s on SQLite (Windows; 44 s and 2 s before). A NAME argument that is not valid text is shown with its
+and 0.07 s on SQLite (the query alone, measured on Windows; 44 s and 2 s before; in WSL the
+same query stays under 2 s, the bound `TestLargeFeature` asserts on both backends, the build
+not timed). A NAME argument that is not valid text is shown with its
 escapes written out.
 
 ### Tests linked to code: `tests` and `untested`
@@ -1072,12 +1076,19 @@ only filters, never decides: text that ignores case is compared folded, a step t
 engine does not answer for (a line break) bypasses it, and a definition it cannot
 reason about is unindexed. A definition with fewer than 3 characters of literal
 text (only parameters, alternatives or optional text, or only short literals such
-as `{int} {string} {word}`) is unindexed too: it is tried against every step of its
-keyword, so a project of such definitions still leaves most steps unknown once the
-budget is spent. Past the budget a step with one match is `unknown`, not
+as `{int} {string} {word}`) is unindexed too, but it gets a prefilter built from its
+parsed tree and charged with compiling (one unit per tree node): the least and
+greatest length of a match (a search has no greatest), and the tests one of which the
+first character of a match passes (case folding as the engine does it; more than 16
+tests, or any construct not bounded, means "any"). Definitions with the same prefilter
+share one test per step, and a step is tried only against those whose prefilter it
+passes, so a project of many such definitions does not spend the budget on the ones
+that cannot match. Past the budget a step with one match is `unknown`, not
 `matched`, if a candidate that was not evaluated could match too; so a definition
 that the compile budget cut makes every step of its keyword that has a single
-match `unknown`. A build whose
+match `unknown`. Once the work budget is spent, a step that the prefilter proves
+unmatchable by every definition it covers is `unmatched`, not `unknown`: the
+prefilter ruled those definitions out without charging work. A build whose
 changed files hold no feature file and no step file keeps the steps of the last
 build and does not derive them again.
 
@@ -1278,7 +1289,7 @@ the generator's disagree.
 ## Gate ladder (C3)
 
 `g0-laziness` -> `secrets` -> `db-guard` -> `pr-checklist` -> `supply-chain`
--> `doc-claims` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
+-> `doc-claims` -> `architecture` -> `decision-citation` -> `lint` -> `typecheck` -> `unit` -> `unit-graph`
 -> `build` -> `contract-drift` -> `contract-orphans` -> `e2e`.
 
 ```mermaid

@@ -1495,8 +1495,8 @@ def _scan_comment_out(f: DiffFile, result: G0Result, eff_lang: str | None) -> No
                 "comment-out",
                 f.path,
                 f.added[0][0],
-                f"1 removed code line reappears commented (WARNING; "
-                f">= 2 pairs or > 30% is a violation)",
+                "1 removed code line reappears commented (WARNING; "
+                ">= 2 pairs or > 30% is a violation)",
             )
         )
 

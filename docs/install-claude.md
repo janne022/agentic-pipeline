@@ -135,6 +135,19 @@ run a script of the project, which can make any directory; `uv run pytest` and
 these five is on the list: a `cd` to a missing directory after one of them is
 refused.
 
+A checker can also be told a directory outside its command line (#592). A
+checker with an `@`-argument (pytest's args file), or run with `PYTEST_ADDOPTS`,
+`RUFF_CACHE_DIR`, `MYPY_CACHE_DIR` and the like (`_OPTION_VARIABLES`) assigned in
+front of it, exported or set earlier in the same text, counts as a command that
+may make directories. So does any checker when one of these variables is set in
+the hook's own environment (`os.environ`), which the command text does not show.
+The guard does not read the checkers' config files (pytest `addopts` and
+`cache_dir` in `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`; ruff
+`cache-dir`; mypy `cache_dir`): it would add file reads and a parser per tool to
+every push check, and a config can include others. This is a known limit: a `cd`
+to a missing directory that a config makes, after a plain `pytest`, is located as
+a failed `cd`.
+
 The lexer reads these shapes of `$( )` wrongly. When the text also holds a
 `cd` and a push they are refused (the message names the shape and says to push
 in a command of its own, without a substitution around it): a heredoc whose

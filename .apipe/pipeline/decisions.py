@@ -65,6 +65,7 @@ class Decision:
     rejected_because: str = ""
     revisit_when: str = ""
     superseded_by: str | None = None
+    enforced_by: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The `get --json` payload. Carries every body section, not just
@@ -78,6 +79,7 @@ class Decision:
             "supersedes": self.supersedes,
             "superseded_by": self.superseded_by,
             "evidence": list(self.evidence),
+            "enforced_by": list(self.enforced_by),
             "path": self.path,
             "decision": self.decision,
             "why": self.why,
@@ -208,6 +210,14 @@ def parse_record(path: Path, repo_root: Path) -> Decision:
     else:
         raise DecisionError(f"{rel}: evidence must be a string or a list of strings")
 
+    enforced_raw = data.get("enforced_by")
+    if enforced_raw is None:
+        enforced_by: list[str] = []
+    elif isinstance(enforced_raw, list) and all(isinstance(e, str) for e in enforced_raw):
+        enforced_by = [e.strip() for e in enforced_raw if e.strip()]
+    else:
+        raise DecisionError(f"{rel}: enforced_by must be a list of strings")
+
     decision_text = _section(body, "Decision")
     if not decision_text:
         raise DecisionError(
@@ -223,6 +233,7 @@ def parse_record(path: Path, repo_root: Path) -> Decision:
         scope=scope,
         supersedes=supersedes,
         evidence=evidence,
+        enforced_by=enforced_by,
         path=rel,
         decision=decision_text,
         why=_section(body, "Why"),
@@ -399,6 +410,7 @@ def build_index(repo_root: Path) -> dict:
             "scope": r.scope,
             "decided_at": r.decided_at,
             "supersedes": r.supersedes,
+            "enforced_by": list(r.enforced_by),
         }
         for r in sorted(records, key=lambda r: r.key)
     }
@@ -430,6 +442,7 @@ def write_record(
     revisit_when: str,
     supersedes: str | None = None,
     evidence: list[str] | None = None,
+    enforced_by: list[str] | None = None,
 ) -> Path:
     """Write a record beside the feature it governs. Refuses to overwrite an
     existing key: a decided fact is edited by a new record that supersedes
@@ -475,6 +488,9 @@ def write_record(
         lines.extend(f"  - {_scalar(e)}" for e in evidence)
     else:
         lines.append("evidence: []")
+    if enforced_by:
+        lines.append("enforced_by:")
+        lines.extend(f"  - {_scalar(e)}" for e in enforced_by)
     lines += [
         "---",
         "",
