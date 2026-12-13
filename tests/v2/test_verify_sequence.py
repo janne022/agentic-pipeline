@@ -53,3 +53,24 @@ def test_all_layers_pass_milestone_is_verified(tmp_path):
         "feat-a", "M1", **{**_verify_kwargs(repo, kw["command_argv"], released["revision"]),
                            "case_ids": kw["case_ids"], "layer": kw["layer"], "environment": kw["environment"]})
     assert _state(ctrl) == "VERIFIED"
+
+
+def test_layer_two_failing_ids_reach_the_real_controller_failure_record(tmp_path):
+    ctrl_mod, ctrl, repo, head = _setup(tmp_path)
+    released = _ready_to_verify(ctrl_mod, ctrl, repo, head)
+    ok = [sys.executable, "-c", "pass"]
+    bad = [sys.executable, "-c", "raise SystemExit(3)"]
+    strategy = {"checks": [
+        {"layer": "unit", "command_argv": ok, "environment": "python-unit", "case_ids": list(M1_CASE_IDS)},
+        {"layer": "integration", "command_argv": bad, "environment": "postgresql-rls", "case_ids": ["M1;integration"]}]}
+    kw = belt_claude.ClaudeVerifier().plan({}, {"id": "M1", "case_ids": list(M1_CASE_IDS)}, strategy)
+    with pytest.raises(ctrl_mod.ControllerError) as failed:
+        ctrl.run_independent_milestone_verification(
+            "feat-a", "M1", **{**_verify_kwargs(repo, kw["command_argv"], released["revision"]),
+                               "case_ids": kw["case_ids"], "layer": kw["layer"], "environment": kw["environment"]})
+    diag = belt_claude.ClaudeVerifier().diagnose(strategy, failed.value.exit_code)
+    assert diag == {"layer": "integration", "failing_ids": ["M1;integration"]}
+    row = ctrl.record_failed_attempt(
+        "feat-a", "M1", recorder="belt", idempotency_key="fail-646", failing_ids=diag["failing_ids"],
+        output="layer integration failed", infrastructure_error=False, oracle_invalid=False, spec_ambiguous=False)
+    assert "M1;integration" in str(row)
