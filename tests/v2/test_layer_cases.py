@@ -129,6 +129,18 @@ def test_spec_lint_reports_the_missing_layer_for_the_run2_shape():
     assert not [f for f in spec_lint.lint(low_risk()) if f["rule"] == "layer-without-cases"]
 
 
+def _own_contracts():
+    import yaml
+    return {p.name: yaml.safe_load(p.read_text(encoding="utf-8")) for p in sorted((ROOT / "contracts").glob("*.yaml"))}
+
+
+def test_pipeline_v2_p5_contract_approves_through_the_real_controller(tmp_path):
+    # P5 approves on main; p1-p4 and p6 are refused there for schema_version / ASVS reasons, not layers.
+    contract = _own_contracts()["pipeline-v2-p5.yaml"]
+    ctrl, _repo = _approve(tmp_path, contract)
+    assert "P5" in ctrl.get_feature("feat-a")["milestones"]
+
+
 def test_the_pipelines_own_contract_still_resolves_to_db_case_when_its_coverage_lists_it():
     import yaml
     raw = yaml.safe_load((ROOT / "contracts" / "pipeline-v2-p1.yaml").read_text(encoding="utf-8"))
