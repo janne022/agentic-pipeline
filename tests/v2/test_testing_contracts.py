@@ -106,7 +106,10 @@ def planned():
             'invariants': [{'id': 'INV-1', 'statement': 'tenants never read each other', 'verification': 'test',
                             'milestone_ids': ['M1'], 'case_ids': ['isolated']}],
             'requirements': [{'id': 'REQ-1', 'description': 'Persist safely', 'assurance': [{'kind': 'scenario', 'reference': 'persists'}]}],
-            'coverage': [{'requirement_id': 'REQ-1', 'case_ids': ['persists', 'isolated', 'rejects-bad-write'], 'layer': 'integration'}],
+            'coverage': [{'requirement_id': 'REQ-1', 'case_ids': ['persists', 'isolated', 'rejects-bad-write'], 'layer': 'integration'},
+                         # the layers risk high and the db surface demand each need a case (#676)
+                         {'requirement_id': 'REQ-1', 'case_ids': ['persists'], 'layer': 'unit'},
+                         {'requirement_id': 'REQ-1', 'case_ids': ['isolated'], 'layer': 'security'}],
             'milestones': [{'id': 'M1', 'depends_on': [], 'requirements': ['REQ-1'],
                             'case_ids': ['persists', 'isolated', 'rejects-bad-write'], 'failure_case_ids': ['rejects-bad-write'],
                             'surfaces': ['db'], 'risk': 'high', 'architecture': 'served-postgresql', 'visible_behavior': False}]}

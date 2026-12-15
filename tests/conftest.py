@@ -35,6 +35,7 @@ def pytest_configure(config):
     for layer in INVARIANT_LAYERS:
         config.addinivalue_line("markers", f"{layer}: invariant-driven test layer '{layer}' (testing_contracts.INVARIANT_LAYERS)")
     config.addinivalue_line("markers", "real_spec_verification: do not auto-record a spec-verification verdict")
+    config.addinivalue_line("markers", "real_layer_cases: do not add coverage for the layers a contract demands (#676)")
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +60,47 @@ def _auto_spec_verdict(request, monkeypatch):
     # keeps no second definition of approve_contract.
     owner = next(c for c in _controller.Controller.__mro__ if "approve_contract" in vars(c))
     monkeypatch.setattr(owner, "approve_contract", approve_and_verify)
+
+
+def _with_layer_cases(contract):
+    """The contract with every layer its milestones demand covered by one of the milestone's own cases (#676).
+
+    Approval refuses a demanded layer with no case. Most controller tests fix a milestone by the
+    default risk and surfaces and care about leases, receipts or verdicts, not layers, so by default
+    their contract gets the missing coverage rows. A test of the layer rule itself opts out with
+    ``@pytest.mark.real_layer_cases``.
+    """
+    from agentic_pipeline.testing_contracts import layer_gaps
+
+    if not isinstance(contract, dict):
+        return contract
+    gaps = layer_gaps(contract)
+    if not gaps:
+        return contract
+    out = copy.deepcopy(contract)
+    milestones = {m.get("id"): m for m in out["milestones"] if isinstance(m, dict)}
+    for mid, layer, _why in gaps:
+        m = milestones[mid]
+        cases = [c for c in m.get("case_ids") or [] if isinstance(c, str)]
+        reqs = m.get("requirements") or []
+        if cases and reqs:
+            out.setdefault("coverage", []).append({"requirement_id": reqs[0], "case_ids": [cases[0]], "layer": layer})
+    return out
+
+
+@pytest.fixture(autouse=True)
+def _auto_layer_cases(request, monkeypatch):
+    if request.node.get_closest_marker("real_layer_cases"):
+        return
+    from agentic_pipeline import controller as _controller
+
+    owner = next(c for c in _controller.Controller.__mro__ if "approve_contract" in vars(c))
+    original = owner.approve_contract
+
+    def approve_layered(self, feature_id, *, contract, **kwargs):
+        return original(self, feature_id, contract=_with_layer_cases(contract), **kwargs)
+
+    monkeypatch.setattr(owner, "approve_contract", approve_layered)
 
 
 @pytest.fixture

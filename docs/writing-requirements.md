@@ -80,4 +80,24 @@ The runner is Python pytest only; other runners are a follow-up. Tests run as
 `uv run --project <worktree> python -m pytest`, so the target repo needs pytest
 available in its own environment (a dependency or dev group).
 
+## Risk, surfaces and invariants choose the layers; each needs a case (#676)
+
+A milestone's `risk`, `surfaces`, `visible_behavior` and invariants decide which
+verification layers it must pass. `unit` is always required. `db`, `api`, `auth`
+or `controller` add `integration`; `bdd` adds `bdd-acceptance`; `ui` or
+`visible_behavior` add `browser-e2e`, `accessibility` and `visual-regression`;
+`risk: high` or a `db`/`auth` surface add `security`; an invariant adds the layer
+of its `verification` method. An omitted `risk` is `high` and omitted `surfaces`
+is `["controller"]`, so such a milestone needs `unit`, `integration` and `security`.
+
+Each demanded layer runs the milestone's own cases that a `coverage` row declares
+in that layer, nothing else. A case may appear in several coverage rows to cover
+several layers. The pipeline's default cases (the PostgreSQL case, the served
+harness case) run only when a contract's coverage lists them. `approve-contract`
+refuses a milestone with a demanded layer and no case of its own in it
+(`layer_without_cases`), naming the milestone, the layer and why it is demanded.
+`apipe spec lint` reports the same finding (`layer-without-cases`) before
+approval. Either add a case in that layer, or change `risk` or `surfaces` on
+purpose; do not add a layer's case only to silence the check.
+
 Source of truth for the rules: `src/agentic_pipeline/spec_lint.py`.

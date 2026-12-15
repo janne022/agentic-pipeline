@@ -91,6 +91,20 @@
         "p5-native-adapter-pytest-suite"
       ],
       "layer": "unit"
+    },
+    {
+      "requirement_id": "REQ-P5-SHADOW-ROLLBACK", # g0:allow:secrets docs/pipeline-v2/p5-testing.md public requirement identifier
+      "case_ids": [
+        "evidence-controlled-engineering-delivery;shadow-rollout-and-rollback-preserve-legacy-work"
+      ],
+      "layer": "bdd-acceptance"
+    },
+    {
+      "requirement_id": "REQ-P5-NATIVE",
+      "case_ids": [
+        "p5-native-adapter-pytest-suite"
+      ],
+      "layer": "security"
     }
   ],
   "milestones": [
