@@ -69,7 +69,7 @@ def test_the_limit_counts_utf8_bytes_not_characters(tmp_path):
 
 def test_the_limit_applies_to_the_text_with_the_retry_context(tmp_path):
     rig = _rig(tmp_path)
-    rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["x" * (belt.PROMPT_LIMIT_BYTES + 1)]}]
+    rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case", "x" * (belt.PROMPT_LIMIT_BYTES + 1)]}]  # one id is the milestone's own (#677)
     res = rig.run()
     assert res.outcome == "decision" and "worker prompt too large" in "\n".join(res.render())
     assert len(rig.implementer.starts) == 1  # the first, small prompt started; the retry did not
