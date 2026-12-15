@@ -11,7 +11,7 @@ import sys
 
 from agentic_pipeline import belt_claude
 from test_belt_real_e2e import FID, _Implementer, _rig
-from test_verify_slug_cases import REFUSED, SAVED
+from test_verify_slug_cases import REFUSED, SAVED, TESTS
 
 OUTSIDE = "DB_CASE"
 PASS = None
@@ -20,12 +20,15 @@ PASS = None
 class _Verifier(belt_claude.ClaudeVerifier):
     """Scripted outcomes, one per verification: None runs the real checks, (layer, ids) fails that layer."""
 
-    def __init__(self, project, script) -> None:
+    def __init__(self, project, script, bind=True) -> None:
         super().__init__(project)
-        self.script, self.current = list(script), None
+        self.script, self.current, self.bind = list(script), None, bind
 
     def plan(self, feature, milestone, strategy):
-        real = super().plan(feature, milestone, strategy)
+        # bind=False: a milestone with no cases is refused by the real plan (#676 layer_without_cases), so the
+        # scripted run starts from the plan shape the controller still wants (the contract's cases submitted)
+        real = (super().plan(feature, milestone, strategy) if self.bind
+                else {"command_argv": [], "case_ids": [SAVED, REFUSED], "layer": "", "environment": ""})
         self.current = self.script.pop(0) if self.script else None
         if self.current is None:
             return real
@@ -84,10 +87,7 @@ def test_a_milestone_without_case_ids_never_classifies_a_failure_as_outside(tmp_
         return f
 
     monkeypatch.setattr(ctrl, "get_feature", stripped)
-    run.verifier = _Verifier(run.verifier.project, [("unit", [OUTSIDE])] * 3)
-    plan = run.verifier.plan
-    # the controller still holds the real contract and wants its cases submitted
-    run.verifier.plan = lambda *a: dict(plan(*a), case_ids=[SAVED, REFUSED])
+    run.verifier = _Verifier(run.verifier.project, [("unit", [OUTSIDE])] * 3, bind=False)
     result = run.run(FID)
     assert result.decision.reason == "budget_exhausted", result.render()
     assert len(run.implementer.starts) == 3
@@ -124,6 +124,16 @@ def test_the_same_contract_case_on_the_same_head_stops_with_no_change(tmp_path):
     assert "no change since attempt 1: same head, same failing checks" in summary and SAVED in summary, summary
     assert len(run.implementer.starts) == 2  # not the full budget
     assert len(ctrl.failure_attempts(FID, "M1")) == 2
+
+
+def test_a_real_run_with_the_real_bound_plan_stops_naming_the_layer_and_the_ids(tmp_path):
+    """The real ClaudeVerifier.plan (cases bound, layer sets) and diagnose: nothing scripted, a real failing check."""
+    _, ctrl, run = _rig(tmp_path, TESTS.replace(f"@pytest.mark.case({REFUSED!r})\n", ""))
+    assert type(run.verifier) is belt_claude.ClaudeVerifier
+    result = run.run(FID)
+    assert result.decision.reason == "budget_exhausted", result.render()
+    summary = result.decision.evidence["summary"]
+    assert "integration" in summary and REFUSED in summary and "not part of" not in summary, summary
 
 
 def test_budget_exhausted_names_the_layer_and_the_check_ids(tmp_path):
