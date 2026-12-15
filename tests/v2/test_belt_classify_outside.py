@@ -69,6 +69,47 @@ def test_a_failure_outside_the_milestone_stops_after_one_worker_naming_the_check
     assert [(r["classification"], r["consumed_budget"]) for r in rows] == [("oracle", 0)]
 
 
+def test_a_milestone_without_case_ids_never_classifies_a_failure_as_outside(tmp_path, monkeypatch):
+    """F1: nothing to compare with (no milestone cases, no invariant cases), so a failure stays a product failure."""
+    import copy
+    _, ctrl, run = _rig(tmp_path)  # the controller refuses a contract without case ids, so strip them from the state
+    real = ctrl.get_feature
+
+    def stripped(fid):
+        f = copy.deepcopy(real(fid))
+        for m in f["milestones"].values() if isinstance(f["milestones"], dict) else f["milestones"]:
+            m["case_ids"] = []
+        if f.get("contract"):
+            f["contract"]["invariants"] = []
+        return f
+
+    monkeypatch.setattr(ctrl, "get_feature", stripped)
+    run.verifier = _Verifier(run.verifier.project, [("unit", [OUTSIDE])] * 3)
+    plan = run.verifier.plan
+    # the controller still holds the real contract and wants its cases submitted
+    run.verifier.plan = lambda *a: dict(plan(*a), case_ids=[SAVED, REFUSED])
+    result = run.run(FID)
+    assert result.decision.reason == "budget_exhausted", result.render()
+    assert len(run.implementer.starts) == 3
+    monkeypatch.undo()
+    summary = result.decision.evidence["summary"]
+    assert "unit" in summary and OUTSIDE in summary and "not part of" not in summary, summary
+    assert all(r["classification"] == "product" for r in ctrl.failure_attempts(FID, "M1"))
+
+
+def test_the_failing_ids_of_the_bound_plan_are_compared_with_the_milestone(tmp_path):
+    """F2: no hand-fed ids: diagnose after the plan bound the milestone cases reports ids inside the milestone."""
+    _, ctrl, run = _rig(tmp_path)
+    verifier = run.verifier
+    f = ctrl.get_feature(FID)
+    m = f["milestones"]["M1"]
+    strategy = run._strategy(f, m)
+    verifier.plan(f, m, strategy)
+    got = verifier.diagnose(strategy, belt_claude.verify_sequence.FAIL_BASE)
+    assert got and set(got["failing_ids"]) <= {SAVED, REFUSED}, got
+    assert run._outside_milestone(f, m, got) is None
+
+
 def test_a_contract_case_failing_then_fixed_still_retries_and_succeeds(tmp_path):
     ctrl, run, result = _run(tmp_path, [("unit", [SAVED]), PASS])
     assert result.outcome == "merge_decision", result.render()

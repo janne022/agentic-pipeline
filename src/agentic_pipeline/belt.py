@@ -401,7 +401,7 @@ class Belt:
         for inv in (f.get("contract") or {}).get("invariants", []):
             if m["id"] in inv.get("milestone_ids", []):
                 own |= set(inv.get("case_ids") or ())
-        if ids & own:
+        if not own or ids & own:  # nothing to compare with: not classified, the product path stays
             return None
         return (f"failing check(s) {', '.join(sorted(ids))} (layer {failure.get('layer') or 'unknown'}, environment "
                 f"{failure.get('environment') or 'unknown'}) are not part of milestone {m['id']}; no worker change can fix them")
