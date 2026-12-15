@@ -195,6 +195,7 @@ def test_stop_oracle_correction(tmp_path):
 def test_stop_budget_exhausted_by_repeated_product_failures(tmp_path):
     rig = Rig(tmp_path)
     rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"]}] * 3
+    rig.implementer.outcomes = [{"head_sha": c * 40} for c in "abc"]  # each attempt changes the head (#677)
     res = rig.run()
     _assert_stop(res, "budget_exhausted", "M1")
     assert len(rig.implementer.starts) == 3  # retry, strong retry, then blocked

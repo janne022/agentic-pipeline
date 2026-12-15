@@ -370,6 +370,10 @@ class Belt:
             plan = self.ctl.plan_retry(self.fid, mid)
             action = plan.get("action")
             if plan.get("retry"):
+                same = self._unchanged_retry(mid, plan)
+                if same:
+                    return self._stop("budget_exhausted", mid, same,
+                                      f"change the approach for {mid}: another worker run would repeat the same failure", plan)
                 self.st.setdefault("retry", {})[mid] = {"context": plan.get("context"),
                                                         "tier": "strong" if action == "retry_strong" else None}
                 self._save()
@@ -377,9 +381,44 @@ class Belt:
                 return self._failure_stop(mid, plan)
         return None
 
+    def _unchanged_retry(self, mid: str, plan: dict) -> str | None:
+        """#677: a product failure on the same head with the same failing checks as the attempt before it."""
+        sigs = self.st.get("failure_sigs", {}).get(mid, [])
+        if plan.get("classification") != "product" or len(sigs) < 2:
+            return None
+        prev, last = sigs[-2], sigs[-1]
+        if not last["head"] or not last["ids"] or (prev["head"], prev["ids"]) != (last["head"], last["ids"]):
+            return None
+        return (f"no change since attempt {len(sigs) - 1}: same head, same failing checks "
+                f"({', '.join(last['ids'])} on {last['head'][:12]})")
+
+    def _outside_milestone(self, f: dict, m: dict, failure: dict) -> str | None:
+        """#677: the reason when every failing id lies outside the milestone's cases and its invariants' cases."""
+        ids = {str(i).strip() for i in failure.get("failing_ids") or () if str(i).strip()}
+        if not ids or failure.get("infrastructure_error") or failure.get("spec_ambiguous"):
+            return None
+        own = set(m.get("case_ids") or ())
+        for inv in (f.get("contract") or {}).get("invariants", []):
+            if m["id"] in inv.get("milestone_ids", []):
+                own |= set(inv.get("case_ids") or ())
+        if ids & own:
+            return None
+        return (f"failing check(s) {', '.join(sorted(ids))} (layer {failure.get('layer') or 'unknown'}, environment "
+                f"{failure.get('environment') or 'unknown'}) are not part of milestone {m['id']}; no worker change can fix them")
+
+    def _failure_detail(self, mid: str) -> str:
+        d = self.st.get("dispatch") or {}
+        fl = d.get("failure") if d.get("milestone_id") == mid else None
+        if not fl or not fl.get("failing_ids"):
+            return ""
+        if fl.get("outside"):
+            return "; " + fl["outside"]
+        return (f"; failing layer {fl.get('layer') or 'unknown'}, environment {fl.get('environment') or 'unknown'}, "
+                f"checks {', '.join(map(str, fl['failing_ids']))}")
+
     def _failure_stop(self, mid: str, plan: dict) -> RunResult:
         action, cls = plan.get("action"), plan.get("classification")
-        why = f"{action} after attempt {plan.get('attempt')} ({cls})"
+        why = f"{action} after attempt {plan.get('attempt')} ({cls}){self._failure_detail(mid)}"
         if action == "decision_required" and cls == "spec-ambiguity":
             return self._stop("spec_ambiguity", mid, why,
                               f"answer the open specification question for {mid} and update the contract", plan)
@@ -567,6 +606,11 @@ class Belt:
             fl["refused"] = "oracle_failure_without_cases"  # handled: waits on the owner, never re-filed
             fl["refused_state"] = next(x for x in _milestones(self.ctl.get_feature(self.fid)) if x["id"] == mid)["state"]
             fl["refused_attempts"] = len(self.ctl.failure_attempts(self.fid, mid))
+        else:
+            sigs = self.st.setdefault("failure_sigs", {}).setdefault(mid, [])
+            if all(s["run_id"] != d["run_id"] for s in sigs):  # a re-filed failure is one attempt
+                sigs.append({"run_id": d["run_id"], "head": fl.get("head_sha") or f["head_sha"],
+                             "ids": sorted(set(map(str, fl["failing_ids"])))})
         fl["recorded"] = True
         self._save()
 
@@ -595,7 +639,8 @@ class Belt:
             diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
             hit = diagnose(strategy, code) if diagnose and exc.code == "verification_command_failed" and code else None
             if hit:  # a multi-check plan: name the layer that failed and its case ids
-                failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}"}
+                failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}",
+                           "layer": hit["layer"]}
         else:
             v = res.get("verification") or {}
             if v.get("passed") is False:
@@ -605,6 +650,12 @@ class Belt:
             self.st.get("retry", {}).pop(mid, None)
             self._save()
             return None
+        failure.setdefault("layer", plan.get("layer") or "")
+        failure["environment"] = plan.get("environment") or ""
+        outside = self._outside_milestone(f, m, failure)
+        if outside:  # #677: no worker change can fix a check that is not part of this milestone
+            failure["oracle_invalid"], failure["outside"] = True, outside
+            failure["output"] = f"{outside}; {failure.get('output', '')}"
         d = self.st.get("dispatch")
         if not d or d["milestone_id"] != mid or d.get("failure"):
             d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
