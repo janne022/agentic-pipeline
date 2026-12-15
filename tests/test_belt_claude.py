@@ -203,6 +203,57 @@ def test_report_following_the_prompt_is_approved():
     assert belt_claude.parse_review(report, HEAD_2)["verdict"] == "APPROVED"
 
 
+_PLAIN = f"VERDICT: APPROVE\nHEAD: {HEAD_2}"
+_DIS = "fenced VERDICT/HEAD disagrees with the plain"
+
+
+def _disagrees(report: str) -> None:
+    r = belt_claude.parse_review(report, HEAD_2)
+    assert r["verdict"] == "DEFECTS_FOUND" and _DIS in r["defects"][0]
+
+
+def test_fenced_request_changes_with_plain_approve_is_not_approved():
+    _disagrees(f"```\nVERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}\n```\n{_PLAIN}")
+
+
+def test_fenced_head_different_from_plain_head_is_not_approved():
+    _disagrees(f"```\nVERDICT: APPROVE\nHEAD: {'3' * 40}\n```\n{_PLAIN}")
+
+
+def test_unfilled_fenced_template_with_plain_approve_is_approved():
+    fenced = "```\nVERDICT: APPROVE | REQUEST_CHANGES | CANNOT_JUDGE\nHEAD: <sha you judged>\nHEAD: <40-hex sha>\n```\n"
+    assert belt_claude.parse_review(fenced + _PLAIN, HEAD_2)["verdict"] == "APPROVED"
+
+
+def test_fenced_placeholder_does_not_mask_a_filled_disagreement():
+    _disagrees("```\nVERDICT: APPROVE | REQUEST_CHANGES | CANNOT_JUDGE\nVERDICT: REQUEST_CHANGES\n```\n" + _PLAIN)
+
+
+def test_tilde_fenced_disagreement_is_not_approved():
+    _disagrees("~~~\nVERDICT: REQUEST_CHANGES\n~~~\n" + _PLAIN)
+
+
+def test_unclosed_fence_disagreement_is_not_approved():
+    _disagrees(_PLAIN + "\n```\nVERDICT: REQUEST_CHANGES\n")
+
+
+def test_fenced_non_strict_value_is_not_approved():
+    _disagrees("```\nverdict: approve\n```\n" + _PLAIN)
+
+
+def test_fenced_cannot_judge_with_plain_approve_is_not_approved():
+    _disagrees("```\nVERDICT: CANNOT_JUDGE\n```\n" + _PLAIN)
+
+
+def test_fenced_bracketed_sha_is_not_a_placeholder():
+    _disagrees(f"```\nHEAD: <{HEAD_2}>\n```\n" + _PLAIN)
+
+
+def test_crlf_report_following_the_prompt_is_approved():
+    report = ("```\n  VERDICT: APPROVE\nHEAD: " + HEAD_2 + "\n```\n" + _PLAIN).replace("\n", "\r\n")
+    assert belt_claude.parse_review(report, HEAD_2)["verdict"] == "APPROVED"
+
+
 def test_ci_failure_returns_the_work_to_the_implementer(tmp_path):
     rig = Rig(tmp_path, ci=["failed", "passed"])
     res = rig.belt().run("feat")

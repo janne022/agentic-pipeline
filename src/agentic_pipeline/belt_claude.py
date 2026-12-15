@@ -69,6 +69,36 @@ def _outside_fences(text: str) -> str:
             kept.append(line.rstrip("\r"))
     return "\n".join(kept)
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_PLACEHOLDER_LINES = frozenset({"VERDICT: APPROVE | REQUEST_CHANGES | CANNOT_JUDGE", "HEAD: <sha you judged>",
+                                "HEAD: <40-hex sha>"})
+
+
+def _fenced_lines(text: str) -> list[str]:
+    """The lines inside fences (not the delimiters), stripped; an unclosed fence runs to the end."""
+    kept: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if _FENCE_RE.match(line):
+            fenced = not fenced
+        elif fenced:
+            kept.append(line.strip())
+    return kept
+
+
+def _fenced_disagreement(text: str, head_sha: str) -> str | None:
+    """The first filled fenced VERDICT/HEAD line that is not APPROVE / the plain HEAD, else None."""
+    for line in _fenced_lines(text):
+        if not (_LOOSE_VERDICT_RE.fullmatch(line) or _LOOSE_HEAD_RE.fullmatch(line)):
+            continue
+        if line in _PLACEHOLDER_LINES:
+            continue
+        if line == "VERDICT: APPROVE":
+            continue
+        m = _HEAD_RE.fullmatch(line)
+        if m and m.group(1).lower() == head_sha.lower():
+            continue
+        return line
+    return None
 
 
 def default_run(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
@@ -359,6 +389,10 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
                       f"not an approval. Report: {excerpt}")
     if verdicts == {"REQUEST_CHANGES"}:
         return result("DEFECTS_FOUND", f"qa-judge requested changes: {excerpt}")
+    bad = _fenced_disagreement(text, head_sha)
+    if bad is not None:
+        return result("DEFECTS_FOUND", f"qa-judge report: fenced VERDICT/HEAD disagrees with the plain VERDICT/HEAD "
+                      f"({bad[:80]!r}); not an approval. Report: {excerpt}")
     return result("APPROVED", None)
 
 
