@@ -73,6 +73,11 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
         "coverage": [
             {"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders", "public-page;renders;fails"], "layer": "browser-e2e"},
             {"requirement_id": "REQ-THEME-1", "case_ids": ["themes;tenant-isolated", "themes;tenant-isolated;fails"], "layer": "security"},
+            # every other layer the milestones' risk, surfaces and visible behaviour demand needs a case (#676)
+            *({"requirement_id": "REQ-PUB-1", "case_ids": ["public-page;renders"], "layer": layer}
+              for layer in ("unit", "integration", "accessibility", "visual-regression")),
+            *({"requirement_id": "REQ-THEME-1", "case_ids": ["themes;tenant-isolated"], "layer": layer}
+              for layer in ("unit", "integration", "browser-e2e", "accessibility", "visual-regression")),
         ],
         "milestones": [
             {
@@ -970,7 +975,7 @@ def test_session_package_carries_only_the_milestones_part_of_the_approved_contra
     assert part["problem"] is None
     assert [r["id"] for r in part["requirements"]] == ["REQ-PUB-1"]
     assert part["requirements"][0]["description"] == "Public signup page renders and persists"
-    assert [row["requirement_id"] for row in part["coverage"]] == ["REQ-PUB-1"]
+    assert {row["requirement_id"] for row in part["coverage"]} == {"REQ-PUB-1"}  # plus its per-layer rows (#676)
     assert part["case_layers"] == {"public-page;renders": "browser-e2e", "public-page;renders;fails": "browser-e2e"}
     assert part["failure_case_ids"] == ["public-page;renders;fails"]
     assert [i["id"] for i in part["invariants"]] == ["INV-THEME-1"]

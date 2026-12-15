@@ -24,6 +24,9 @@ TESTS = (
 def _contract(layers=("unit", "integration")) -> dict:
     text = json.dumps(_sample_contract()).replace("public-page;renders;fails", REFUSED).replace("public-page;renders", SAVED)
     contract = json.loads(text)
+    contract["coverage"] = [c for c in contract["coverage"] if c["requirement_id"] != "REQ-PUB-1"] \
+        + [dict(contract["coverage"][0])]  # M1's rows are these two alone; the layer fixture covers its other layers (#676)
+    contract["coverage"].insert(0, contract["coverage"].pop())
     contract["coverage"][0]["case_ids"] = [SAVED]
     contract["coverage"][0]["layer"] = layers[0]
     contract["coverage"].insert(1, {"requirement_id": "REQ-PUB-1", "case_ids": [REFUSED], "layer": layers[1]})

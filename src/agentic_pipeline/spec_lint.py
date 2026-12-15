@@ -29,6 +29,9 @@ signal. Rules and their signals:
   `METHOD_LAYERS` (validation also refuses this; lint says it in plain words).
 - orphan-acceptance-case: a milestone case (or failure case) that no coverage
   row links to a requirement.
+- layer-without-cases (#676): a layer the milestone's risk, surfaces, visible behaviour or invariants
+  demand, in which none of the milestone's cases is declared. approve-contract refuses it
+  (`layer_without_cases`); lint says it before approval.
 - case-no-tagged-test (`run(..., root)` / ``--repo`` only; best effort text grep): a milestone
   slug case that no ``@pytest.mark.case("<slug>")`` under the repo names (#659).
 """
@@ -38,10 +41,10 @@ import json
 import re
 from pathlib import Path
 
-from .testing_contracts import METHOD_LAYERS, WRITE_SURFACES
+from .testing_contracts import METHOD_LAYERS, WRITE_SURFACES, layer_gap_message, layer_gaps
 
 RULES = ('acceptance-not-checkable', 'requirement-no-negative-case', 'transition-no-failure-mode',
-         'vague-term', 'invariant-no-method', 'orphan-acceptance-case')
+         'vague-term', 'invariant-no-method', 'orphan-acceptance-case', 'layer-without-cases')
 NEGATIVE_WORD = re.compile(r'reject|den(y|ied|ies)|forbid|refus|invalid|unauthori[sz]ed|fail|error|negative|cross-tenant', re.I)
 MUTATION_WORD = re.compile(r'\b(create[sd]?|updat\w*|delet\w*|persist\w*|approv\w*|submit\w*|transition\w*|writ(e|es|ten)|merg\w*|remov\w*)\b', re.I)
 VAGUE_WORD = re.compile(r'\b(should|fast|quick(ly)?|user-friendly|robust|easy|easily|simple|secure|scalable|efficient(ly)?|'
@@ -139,6 +142,12 @@ def lint(contract: dict) -> list[dict]:
                     out.append(_finding('orphan-acceptance-case', 'info', f'$.milestones[{i}].{field}[{j}]',
                                         f'{c}: case is linked to no requirement',
                                         'add it to a coverage row for the requirement it proves, or drop it'))
+    for mid, layer, why in layer_gaps(contract):
+        index = next((i for i, m in enumerate(milestones) if m.get('id') == mid), 0)
+        out.append(_finding('layer-without-cases', 'warn', f'$.milestones[{index}].case_ids',
+                            layer_gap_message(mid, layer, why),
+                            f'add a case to {mid}.case_ids and to a coverage row with layer "{layer}", '
+                            f'or change risk/surfaces on purpose (approve-contract refuses this contract)'))
     return sorted(out, key=lambda f: (f['path'], f['rule'], f['message']))
 
 

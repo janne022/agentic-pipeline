@@ -183,6 +183,16 @@ also checks milestones at their effective defaults: an omitted `risk` is `high`
 and omitted `surfaces` is `["controller"]`, so such a milestone needs an
 invariant and a failure-path case.
 
+Risk, surfaces, visible behaviour and invariants also choose the verification
+layers (`unit` always; `integration` for db/api/auth/controller; `security` for
+`risk: high` or db/auth; and so on, see `docs/writing-requirements.md`). Each
+demanded layer needs a case of that milestone in a `coverage` row of that layer;
+verification runs exactly those cases, never the pipeline's own PostgreSQL or
+harness case. `approve-contract` refuses a missing one with `layer_without_cases`
+(it names the milestone, layer and reason); `apipe spec lint <contract.json>`
+reports it first. Fix it by adding a case in that layer, or by changing
+`risk`/`surfaces` on purpose.
+
 Record independent spec verification. Run the `spec-verifier` subagent against
 the contract, then record its verdict. The verifier must differ from the
 planner, from whoever approved the contract and from every worker. The contract

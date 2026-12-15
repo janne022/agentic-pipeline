@@ -345,20 +345,29 @@ def test_merge_is_read_only_and_flags_a_moved_head(tmp_path):
     assert moved["decision"] != "mergeable" and moved["conditions"][-1]["met"] is False
 
 
-def test_verifier_plan_covers_every_check_and_empty_strategy_gives_empty_argv():
+def test_verifier_plan_covers_every_check_and_empty_strategy_gives_empty_argv(tmp_path):
     v = belt_claude.ClaudeVerifier()
-    m = {"id": "M1"}  # no milestone cases: the strategy's own case ids are submitted (#656 binds cases when present)
-    one = {"layer": "integration", "command_argv": ["pytest", "x"], "environment": "served", "case_ids": ["M1;d"]}
-    assert v.plan({}, m, {"checks": [one]}) == {"command_argv": ["pytest", "x"], "case_ids": ["M1;d"],
-                                                "layer": "integration", "environment": "served"}
-    two = {"layer": "unit", "command_argv": ["pytest", "y"], "environment": "local", "case_ids": ["M1;e"]}
-    plan = v.plan({}, m, {"checks": [two, one]})
+    m = {"id": "M1", "case_ids": ["M1;e", "M1;d"]}  # the milestone's own cases run in the check of their layer (#676)
+    feature = {"canonical_worktree": str(tmp_path), "contract": {"coverage": [
+        {"requirement_id": "R", "case_ids": ["M1;e"], "layer": "unit"},
+        {"requirement_id": "R", "case_ids": ["M1;d"], "layer": "integration"}]}}
+    one = {"layer": "integration", "command_argv": ["pytest", "x"], "environment": "served", "case_ids": ["M1;x"]}
+    single = v.plan(feature, {**m, "case_ids": ["M1;d"]}, {"checks": [one]})
+    assert single["case_ids"] == ["M1;d"] and single["layer"] == "integration" and single["environment"] == "served"
+    assert single["command_argv"][-2:] == ["--case", "M1;d"] and "x" not in single["command_argv"]
+    two = {"layer": "unit", "command_argv": ["pytest", "y"], "environment": "local", "case_ids": ["M1;z"]}
+    plan = v.plan(feature, m, {"checks": [two, one]})
     assert plan["command_argv"][1:3] == ["-m", "agentic_pipeline.verify_sequence"]
-    assert json.loads(plan["command_argv"][3]) == [["pytest", "y"], ["pytest", "x"]]
+    argvs = json.loads(plan["command_argv"][3])
+    assert [a[-2:] for a in argvs] == [["--case", "M1;e"], ["--case", "M1;d"]]
     assert plan["case_ids"] == ["M1;e", "M1;d"] and plan["layer"] == "unit"
     assert v.diagnose({"checks": [two, one]}, 101) == {"layer": "integration", "failing_ids": ["M1;d"]}
     assert v.diagnose({"checks": [two, one]}, 1) is None and v.diagnose({"checks": [one]}, 100) is None
     assert v.plan({}, m, {})["command_argv"] == []
+    with pytest.raises(testing_contracts.ContractError) as bare:  # a check no case reaches never runs a default
+        belt_claude.ClaudeVerifier().plan({}, {"id": "M1"}, {"checks": [
+            {**one, "command_argv": testing_contracts.default_layer_argv("integration")}]})
+    assert bare.value.code == "layer_without_cases"
 
 
 def test_belt_files_the_failing_layer_with_its_ids(tmp_path):
@@ -380,6 +389,9 @@ def test_belt_files_the_failing_layer_with_its_ids(tmp_path):
     rig = Rig(tmp_path)
     rig.ctrl = Failing()
     map_cases(rig.ctrl, tmp_path)
+    for m in rig.ctrl.feature["milestones"]:
+        m["case_ids"] = [*m["case_ids"], "M1;i"]  # the integration layer needs a case of its own (#676)
+    rig.ctrl.feature["contract"] = {"coverage": [{"requirement_id": "R", "case_ids": ["M1;i"], "layer": "integration"}]}
     rig.verifier = belt_claude.ClaudeVerifier(tmp_path)
     checks = [{"layer": "unit", "command_argv": ["a"], "environment": "e", "case_ids": ["M1;u"]},
               {"layer": "integration", "command_argv": ["b"], "environment": "e", "case_ids": ["M1;i"]}]

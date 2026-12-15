@@ -451,11 +451,11 @@ class ClaudeVerifier:
         (``invalid_command_argv``); the belt records that as a failed attempt.
         """
         own = list(milestone.get("case_ids") or [])
-        if own and strategy.get("checks"):
+        if strategy.get("checks"):
             # #656: run and submit the milestone's own cases; an unmappable case raises ContractError
             worktree = Path(feature.get("canonical_worktree") or self.project or ".")
             strategy = testing_contracts.bind_milestone_cases(
-                strategy, own, worktree, testing_contracts.case_layers(feature.get("contract")))
+                strategy, own, worktree, testing_contracts.case_layer_sets(feature.get("contract")))
             self._bound = strategy
         checks = strategy.get("checks") or []
         first = checks[0] if checks else {}
