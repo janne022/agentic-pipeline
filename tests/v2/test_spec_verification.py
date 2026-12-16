@@ -201,7 +201,7 @@ def _approve(tmp_path, feature, contract, key):
 
 def test_contract_hash_pins_the_canonical_form():
     doc = {"id": "x", "version": 1, "requirements": [{"id": "R", "description": "é"}], "contract_sha256": "f" * 64}
-    assert _contract_hash(doc) == "b0e94c4c6afa0eaf687e67e87635f294d11f924af01be1d38d3be9c31a8f403a"
+    assert _contract_hash(doc) == "b0e94c4c6afa0eaf687e67e87635f294d11f924af01be1d38d3be9c31a8f403a"  # g0:allow:secrets #674 pinned sha256 of a fixture dict, not a credential
 
 
 def test_zero_placeholder_is_replaced_by_the_computed_hash_everywhere(tmp_path):
