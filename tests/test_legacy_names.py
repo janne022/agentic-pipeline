@@ -10,7 +10,27 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
-SCAN = ("src", "docs", "skills", "scripts", "AGENTS.md", "CLAUDE.md", "README*", "NORTH-STAR.md")
+SCAN = (
+    "src",
+    "docs",
+    "skills",
+    "scripts",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README*",
+    "NORTH-STAR.md",
+    "tests",
+    ".apipe",
+    "plugins",
+    ".github",
+)
+
+# Tracked under SCAN but not config: run output and tickets (which quote old names).
+EXCLUDE_PREFIXES = (".apipe/artifacts/", ".apipe/tickets/")
+
+BINARY_EXTENSIONS = frozenset(
+    {"png", "jpg", "gif", "ico", "pdf", "woff", "woff2", "ttf", "zip", "gz", "db", "sqlite", "duckdb"}
+)
 
 LEGACY = re.compile(r"hpipe|hermes_pipeline|hermes-pipeline", re.IGNORECASE)
 
@@ -20,16 +40,27 @@ ALLOW: dict[str, str] = {
     "src/agentic_pipeline/install_claude.py": (
         "recognises pre-rename guard hook entries in existing settings so they can be replaced"
     ),
+    "tests/test_legacy_names.py": "this test names the legacy patterns it searches for",
+    "tests/test_install_claude.py": (
+        "fixture of pre-rename guard hook entries that install must recognise and replace"
+    ),
 }
 
 
-def find_hits(root: Path, files: list[str]) -> dict[str, list[int]]:
+def find_hits(
+    root: Path, files: list[str], undecodable: list[str] | None = None
+) -> dict[str, list[int]]:
+    """Lines with a legacy name per file; files that cannot be read go to `undecodable`."""
     hits: dict[str, list[int]] = {}
     for rel in files:
         path = root / rel
+        if path.suffix.lower().lstrip(".") in BINARY_EXTENSIONS:
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
+            if undecodable is not None:
+                undecodable.append(rel)
             continue
         lines = [i for i, line in enumerate(text.splitlines(), 1) if LEGACY.search(line)]
         if lines:
@@ -51,11 +82,22 @@ def tracked_files() -> list[str]:
         text=True,
         check=True,
     ).stdout
-    return [f for f in out.split("\0") if f]
+    return [f for f in out.split("\0") if f and not f.startswith(EXCLUDE_PREFIXES)]
 
 
 def test_no_legacy_names_in_tracked_files() -> None:
-    assert check(find_hits(REPO, tracked_files()), ALLOW) == []
+    undecodable: list[str] = []
+    hits = find_hits(REPO, tracked_files(), undecodable)
+    assert undecodable == [], f"cannot decode as UTF-8 (add to BINARY_EXTENSIONS?): {undecodable}"
+    assert check(hits, ALLOW) == []
+
+
+def test_undecodable_non_binary_file_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "bad.txt").write_bytes(b"\xff\xfe\x00 not utf-8 \x80")
+    (tmp_path / "img.png").write_bytes(b"\x89PNG\xff\xff")
+    undecodable: list[str] = []
+    find_hits(tmp_path, ["bad.txt", "img.png"], undecodable)
+    assert undecodable == ["bad.txt"]
 
 
 def test_inserted_legacy_name_is_found(tmp_path: Path) -> None:
