@@ -411,8 +411,8 @@ def read_edges(
 
     ``edges`` maps ``(importing file, imported file)`` to the first import line.
     Python files are read with ``ast`` (plain ``import``, ``from pkg import mod``);
-    the extractor supplies the TypeScript edges and the Python fallback when a
-    file does not parse. ``dynamic`` lists ``<file>:<line> (<what>)`` of the
+    the extractor supplies the TypeScript edges; a Python file that does not parse
+    gives no edges and is listed as unparsable. ``dynamic`` lists ``<file>:<line> (<what>)`` of the
     imports no static reading resolves.
     """
     files = extract.discover_files(repo)
@@ -442,8 +442,10 @@ def read_edges(
                     put(rel, dst, line)
                 dynamic += [f"{rel}:{line} (dynamic import)" for line, _what in sorted(dyn)]
                 continue
-            # Does not parse at head: say so, then fall back to the extractor's edges.
+            # Does not parse at head: listed as not checked, and no edges are
+            # guessed from the extractor's error-tolerant reading of it.
             dynamic.append(f"{rel} (unparsable)")
+            continue
         else:
             text = (repo / rel).read_text(encoding="utf-8", errors="replace")
             for rx, what in _TS_DYNAMIC:
