@@ -1817,7 +1817,11 @@ def _push_gate_failures(cwd: str, source: str, private_wheels: list[Path]) -> li
         message = (f"[push-gates] the pushed ref '{source}' does not exist yet; create it in a "
                    "separate command first (the guard checks before the command runs), then push")
         return [message]
-    base = _push_base(cwd)
+    try:
+        base = _push_base(cwd)
+    except ValueError as exc:  # a base ref name that is not UTF-8: refuse (#613)
+        return [f"[push-gates] cannot decide the push's diff base: {exc}. Push refused "
+                "(fail-closed); set APIPE_PUSH_BASE to the base branch."]
     subprocess.run(
         ["git", "fetch", "--quiet", "--no-tags", "origin",
          f"+refs/heads/{base}:refs/remotes/origin/{base}"],

@@ -1505,6 +1505,52 @@ class TestPushBase:
         assert no_pr.push_base(str(repo)) == "trunk"
 
 
+class TestPushBaseNonUtf8:
+    """A ref or branch name that is not UTF-8 refuses the push (#613)."""
+
+    @staticmethod
+    def _fake_run(stdout: bytes):
+        def run(argv, *args, **kwargs):
+            assert kwargs.get("encoding") == "utf-8"
+            assert kwargs.get("errors") in (None, "strict")
+            stdout.decode(kwargs["encoding"])  # what text mode does: raises on bad bytes
+            return subprocess.CompletedProcess(argv, 0, stdout.decode("utf-8"), "")
+        return run
+
+    @pytest.mark.parametrize("helper", ["_origin_head_branch", "_pr_base_branch"])
+    def test_helpers_raise_on_non_utf8(self, guard, repo, monkeypatch, helper):
+        monkeypatch.setattr(subprocess, "run", self._fake_run(b"origin/caf\xe9\n"))
+        with pytest.raises(guard.PushBaseDecodeError):
+            getattr(guard, helper)(repo)
+
+    def test_helpers_decode_utf8(self, guard, repo, monkeypatch):
+        monkeypatch.setattr(subprocess, "run", self._fake_run("origin/main\n".encode()))
+        assert guard._origin_head_branch(repo) == "main"
+
+    def test_push_gates_refuse_when_the_base_is_not_utf8(self, guard, repo, monkeypatch):
+        from agentic_pipeline import guard_adapter
+
+        (repo / "scripts").mkdir(exist_ok=True)
+        runner = repo / guard_adapter.RUN_GATE
+        runner.parent.mkdir(parents=True, exist_ok=True)
+        runner.write_text("", encoding="utf-8")
+        _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+             "--allow-empty", "-m", "x")
+        monkeypatch.setattr(guard, "_pr_base_branch", lambda _r: (_ for _ in ()).throw(
+            guard.PushBaseDecodeError("gh printed a base name that is not UTF-8")))
+        calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def spy(argv, *args, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", spy)
+        out = guard_adapter._push_gate_failures(str(repo), "master", [])
+        assert len(out) == 1 and "refused" in out[0] and "not UTF-8" in out[0]
+        assert not any(c[:2] == ["git", "fetch"] for c in calls)
+
+
 class TestKillSwitchAndFailClosed:
     @pytest.mark.parametrize(
         "tool_name,args",

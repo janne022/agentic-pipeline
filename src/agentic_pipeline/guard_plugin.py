@@ -270,6 +270,10 @@ def _manifest_default_branch(repo: Path) -> str:
     return ""
 
 
+class PushBaseDecodeError(ValueError):
+    """A ref or branch name behind the push base is not UTF-8 (#613): refuse the push."""
+
+
 def _origin_head_branch(repo: Path) -> str:
     """The branch ``refs/remotes/origin/HEAD`` points at, or ``""``."""
     import subprocess  # push_base only; no rule reaches this
@@ -278,7 +282,10 @@ def _origin_head_branch(repo: Path) -> str:
         out = subprocess.run(
             ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
             cwd=str(repo), capture_output=True, text=True, timeout=20,
+            encoding="utf-8",  # strict: the branch name picks the push's diff base
         )
+    except UnicodeDecodeError as exc:  # fail closed: the caller refuses the push
+        raise PushBaseDecodeError(f"git printed a ref name that is not UTF-8: {exc}") from exc
     except (OSError, subprocess.SubprocessError):
         return ""
     ref = out.stdout.strip()
@@ -296,7 +303,10 @@ def _pr_base_branch(repo: Path) -> str:
         out = subprocess.run(
             ["gh", "pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"],
             cwd=str(repo), capture_output=True, text=True, timeout=20,
+            encoding="utf-8",  # strict: the base name picks the push's diff base
         )
+    except UnicodeDecodeError as exc:  # fail closed: the caller refuses the push
+        raise PushBaseDecodeError(f"gh printed a base name that is not UTF-8: {exc}") from exc
     except (OSError, subprocess.SubprocessError):
         return ""
     base = out.stdout.strip()
