@@ -134,6 +134,11 @@ class FakeController:
             out = {"exceeded": False, "action": "CONTINUE", "completion_allowed": True}
         return self._leave("check_quota_ceilings", out)
 
+    def record_telemetry(self, feature_id: str, **kw: Any) -> dict[str, Any]:
+        self._enter("record_telemetry", kw, feature_id)
+        seen = {c[1]["dedup_key"] for c in self.calls[:-1] if c[0] == "record_telemetry"}
+        return self._leave("record_telemetry", {"deduplicated": kw["dedup_key"] in seen})
+
     def failure_attempts(self, feature_id: str, milestone_id: str | None = None) -> list[dict[str, Any]]:
         self._enter("failure_attempts", {"milestone_id": milestone_id}, feature_id)
         rows = [r for r in self.failure_rows if milestone_id is None or r["milestone_id"] == milestone_id]

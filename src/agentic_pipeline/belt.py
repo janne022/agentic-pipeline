@@ -243,6 +243,33 @@ def check_preflight(preflight: Callable[[str, Path], dict], harness: str, projec
     return tuple(f"unknown agent role {r!r} (not a pipeline role)" for r in report.get("unknown") or [])
 
 
+DEFAULT_QUOTA = {"max_calls": 400, "max_wall_time_seconds": 14400.0, "max_tokens": 2_000_000}
+_QUOTA_CAST = {"max_calls": int, "max_wall_time_seconds": float, "max_tokens": int}  # env: APIPE_BELT_ + upper
+FINAL_QA_KEY = "__final_qa__"  # the milestone key of reviewer rows: the per-milestone check never sees it
+
+
+def quota_from_env(env: Any = None) -> dict[str, Any]:
+    """#670: the belt's per-milestone ceilings (summed over retries): the defaults, or ``APIPE_BELT_MAX_*``.
+
+    Tokens are input+output; cache tokens are not counted. A value that is not a positive number is a config error.
+    """
+    env = os.environ if env is None else env
+    out: dict[str, Any] = dict(DEFAULT_QUOTA)
+    for key, cast in _QUOTA_CAST.items():
+        name = "APIPE_BELT_" + key.upper()
+        raw = env.get(name)
+        if raw in (None, ""):
+            continue
+        try:
+            val = cast(raw)
+        except ValueError:
+            val = 0
+        if val <= 0:
+            raise BeltConfigError("quota_invalid", f"{name}={raw!r} is not a positive number")
+        out[key] = val
+    return out
+
+
 class Belt:
     def __init__(self, controller: Any, implementer: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
                  harness: str, project: Path, state_dir: Path,
@@ -250,8 +277,9 @@ class Belt:
                  strategy: Callable[..., tuple[dict, dict]] = testing_contracts.resolve_strategy,
                  sleep: Callable[[float], None] = time.sleep,
                  max_observe_polls: int = 60, max_ci_polls: int = 60, max_qa_rounds: int = 3,
-                 hold_note: str = "") -> None:
-        self.hold_note = hold_note  # said whenever the belt exits while a supervised worker may still run
+                 hold_note: str = "", quota: dict[str, Any] | None = None) -> None:
+        self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
+        self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
         self.ctl = controller
         self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
         self.harness, self.project, self.state_dir = harness, Path(project), Path(state_dir)
@@ -514,7 +542,7 @@ class Belt:
         run_id = d["run_id"]
         leased = m["state"] in _WORKING_STATES
         if not leased:
-            quota = self.ctl.check_quota_ceilings(fid, mid)
+            quota = self.ctl.check_quota_ceilings(fid, mid, ceilings=self.quota)
             if quota.get("exceeded"):
                 return self._stop("budget_exhausted", mid, quota.get("reason", "quota ceiling exceeded"),
                                   f"raise the quota ceiling or change the approach for {mid}", quota)
@@ -568,6 +596,7 @@ class Belt:
             if self.hold_note and self.hold_note not in why:
                 why = f"{why}; {self.hold_note}"
             return RunResult("waiting", waiting_on=why)
+        self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
             self._save()
@@ -592,6 +621,23 @@ class Belt:
             summary=str(obs.get("output") or "worker completed"),
             expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("verify-request", run_id))
         return None
+
+    def _record_usage(self, usage: Any, key: str, milestone_id: str | None) -> None:
+        """#670: record what the harness reported so the quota ceilings see it; idempotent per run (dedup key).
+
+        A run that reported nothing records nothing. The telemetry columns cannot hold "not measured" for a
+        number, so a field the harness left out takes the column's neutral default and the cost says NOT_MEASURED.
+        """
+        if not isinstance(usage, dict) or not usage:
+            return
+        tin, tout = usage.get("input_tokens"), usage.get("output_tokens")
+        self.ctl.record_telemetry(
+            self.fid, dedup_key=f"belt-usage:{self.fid}:{key}", milestone_id=milestone_id,
+            model=str(usage.get("model") or self.harness), provider=self.harness,
+            calls=int(usage["turns"]) if usage.get("turns") is not None else 1,
+            prompt_tokens=int(tin or 0), completion_tokens=int(tout or 0),
+            wall_time_seconds=float(usage.get("wall_time_seconds") or 0.0),
+            known_cost_dollars=usage.get("cost_usd"))
 
     def _poll_worker(self, run: dict) -> dict | None:
         self._worker_note = None
@@ -832,6 +878,7 @@ class Belt:
             return self._no_pr()
         head = f["head_sha"]
         r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
+        self._record_usage(r.get("usage"), f"review:{r.get('run_id') or head}", FINAL_QA_KEY)
         self.ctl.record_review_verdict(
             self.fid, head_sha=head, verdict=r["verdict"], reviewer=r.get("reviewer", "qa-judge"),
             defects=r.get("defects") or None, review_content=r.get("review_content", ""),
@@ -896,7 +943,7 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir,
                     preflight=lambda *_: report, max_observe_polls=_polls(worker_hours),
-                    max_ci_polls=_polls(ci_hours), hold_note=HOLD_LIMIT)
+                    max_ci_polls=_polls(ci_hours), hold_note=HOLD_LIMIT, quota=quota_from_env())
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)
