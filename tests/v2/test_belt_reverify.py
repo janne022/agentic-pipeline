@@ -196,6 +196,41 @@ def test_an_oracle_failure_of_an_earlier_milestone_stops_without_burning_the_cur
     assert len(run.implementer.starts) == 2  # no worker was scheduled for it
 
 
+def _flag_second_verification(ctrl, **flags):
+    """M1's re-run on M2's head (the second verification) returns a failure carrying ``flags``."""
+    real, calls = ctrl.run_independent_milestone_verification, []
+
+    def verify(fid, mid, **kw):
+        calls.append(mid)
+        if len(calls) == 2:
+            return {"verification": {"passed": False, "failing_ids": [SAVED], "output": "flagged", **flags}}
+        return real(fid, mid, **kw)
+
+    ctrl.run_independent_milestone_verification = verify
+
+
+def test_an_infrastructure_error_of_an_earlier_milestone_burns_no_product_budget(tmp_path):
+    ctrl, run, _ = _rig(tmp_path, stop_worker_at=3)
+    _flag_second_verification(ctrl, infrastructure_error=True)
+    try:
+        run.run(FID)
+    except _Stop:  # the retry may schedule a worker: the attempt is already filed
+        pass
+    attempts = ctrl.failure_attempts(FID, "M2")
+    assert [(a["classification"], a["consumed_budget"]) for a in attempts] == [("infrastructure", 0)], attempts
+
+
+def test_a_spec_ambiguity_of_an_earlier_milestone_stops_with_the_spec_decision(tmp_path):
+    ctrl, run, _ = _rig(tmp_path, stop_worker_at=3)
+    _flag_second_verification(ctrl, spec_ambiguous=True)
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.reason == "spec_ambiguity", result.render()
+    assert "M1" in result.decision.evidence["summary"], result.decision.evidence
+    attempts = ctrl.failure_attempts(FID, "M2")
+    assert [a["consumed_budget"] for a in attempts] == [0], attempts
+    assert len(run.implementer.starts) == 2
+
+
 def test_a_product_failure_of_an_earlier_milestone_still_consumes_the_current_budget(tmp_path):
     ctrl, run, _ = _rig(tmp_path, fail={2: ("unit", [SAVED])}, stop_worker_at=3)
     with pytest.raises(_Stop):
