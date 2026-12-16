@@ -29,7 +29,7 @@ from ._controller_base import (
 )
 from ._controller_approvals import require_signed_approval
 from .acceptance_executor import digest
-from .testing_contracts import ID, SHA, ContractError, validate_planning_outputs
+from .testing_contracts import ID, SHA, ZERO_HASH, ContractError, contract_hash, validate_planning_outputs
 
 
 class _FeaturesMixin:
@@ -285,8 +285,30 @@ class _FeaturesMixin:
         approver: str,
         idempotency_key: str,
     ) -> dict[str, Any]:
+        """Approve a contract; the stored, journaled and returned hash is computed from its text (#674).
+
+        An absent, empty or all-zero ``contract_sha256`` is replaced; a different stated value is refused as
+        ``contract_hash_mismatch``. Features approved before this change keep their stored hash; no row is rewritten.
+        """
         if not isinstance(approver, str) or not approver.strip():
             raise ControllerError("invalid_approver", "$.approver", "nonempty approver string", approver)
+        if not isinstance(contract, dict):
+            raise ControllerError("invalid_contract", "$", "contract object", contract)
+        # The stored hash is computed from the text (#674); the file's own claim is checked, never trusted.
+        # Features approved before this change keep their stored hash: nothing rewrites rows.
+        computed_hash = contract_hash(contract)
+        stated = contract.get("contract_sha256")
+        if stated in (None, "", ZERO_HASH):
+            stated = ZERO_HASH
+        elif stated != computed_hash:
+            raise ControllerError(
+                "contract_hash_mismatch", "$.contract_sha256", computed_hash, stated,
+                category="TOOL_SCHEMA_ERROR", retryable=True,
+                required_action=f"set contract_sha256 to the computed value {computed_hash} (the file states {stated}) "
+                                "or to the all-zero placeholder",
+            )
+        original_contract = contract
+        contract = {**contract, "contract_sha256": computed_hash}
         topo_order = validate_milestone_dag(contract)
         try:
             validate_planning_outputs(contract)
@@ -298,7 +320,7 @@ class _FeaturesMixin:
         idem_payload = {
             "op": "approve_contract",
             "feature_id": feature_id,
-            "contract": contract,
+            "contract": original_contract,
             "approver": approver.strip(),
         }
         with self._connect() as conn:

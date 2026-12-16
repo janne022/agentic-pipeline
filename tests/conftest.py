@@ -51,7 +51,7 @@ def _auto_spec_verdict(request, monkeypatch):
         try:
             self.record_spec_verification(
                 feature_id, verifier="auto-spec-verifier", planner="auto-planner",
-                contract_hash=contract["contract_sha256"], verdict="ACCEPTED", findings=[])
+                contract_hash=state["contract_sha256"], verdict="ACCEPTED", findings=[])
         except _controller.ControllerError:
             pass
         return state

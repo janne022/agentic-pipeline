@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from agentic_pipeline.testing_contracts import contract_hash as _contract_hash
 
 from agentic_pipeline import failure_policy as fp
 from agentic_pipeline import model_routing as mr
@@ -49,7 +50,7 @@ def env(tmp_path):
         pass
     e = E()
     e.mod, e.ctrl, e.repo, e.base, e.rev = mod, ctrl, repo, base, state["revision"]
-    e.contract_hash = contract["contract_sha256"]
+    e.contract_hash = _contract_hash(contract)
     e.n = 0
 
     def fail(**kw):

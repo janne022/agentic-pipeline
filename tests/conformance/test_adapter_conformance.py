@@ -205,7 +205,7 @@ def driver(request, monkeypatch):
 # --- shared controller fixture ---
 
 CONTRACT = {
-    "id": "feature-a", "version": 1, "schema_version": 2, "invariants": [{"id": "INV-1", "statement": "fixture invariant", "verification": "test", "milestone_ids": ["M1"], "case_ids": ["c1"]}], "contract_sha256": "b" * 64,
+    "id": "feature-a", "version": 1, "schema_version": 2, "invariants": [{"id": "INV-1", "statement": "fixture invariant", "verification": "test", "milestone_ids": ["M1"], "case_ids": ["c1"]}], "contract_sha256": "0" * 64,
     "coverage": [{"requirement_id": "R1", "case_ids": ["c1", "c1;fails"], "layer": "unit"}],
     "requirements": [{"id": "R1", "description": "Bounded task",
                       "assurance": [{"kind": "scenario", "reference": "c1"}]}],

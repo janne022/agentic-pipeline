@@ -11,6 +11,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from agentic_pipeline.testing_contracts import contract_hash as _contract_hash
 
 from agentic_pipeline import asvs
 from agentic_pipeline import controller as ctl
@@ -175,7 +176,7 @@ def test_verification_evidence_lists_in_scope_categories(tmp_path):
     c.create_feature("f1", repository=_helpers.TEST_REPO, worktree_path=str(repo), branch="b", base_sha=head, idempotency_key="k1")
     contract = _contract()
     c.approve_contract("f1", contract=contract, expected_revision=1, approver="owner", idempotency_key="k2")
-    out = c.record_spec_verification("f1", verifier="v1", planner="p1", contract_hash=contract["contract_sha256"],
+    out = c.record_spec_verification("f1", verifier="v1", planner="p1", contract_hash=_contract_hash(contract),
                                      verdict="ACCEPTED", findings=[])
     assert out["asvs"]["in_scope"] == ["V8.2"]
     assert out["asvs"]["case_ids"] == ["themes;tenant-isolated", "themes;tenant-isolated;fails"]

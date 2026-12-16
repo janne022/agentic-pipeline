@@ -227,7 +227,7 @@ def test_history_endpoint_is_read_only_loopback_only_and_omits_private_fields(bo
 
 def _contract():
     return {
-        "id": "board", "version": 1, "schema_version": 2, "contract_sha256": "a" * 64,
+        "id": "board", "version": 1, "schema_version": 2, "contract_sha256": "0" * 64,
         "requirements": [{"id": "REQ-1", "description": "one", "assurance": [{"kind": "scenario", "reference": "s;one"}]}],
         "coverage": [{"requirement_id": "REQ-1", "case_ids": ["s;one", "s;fails"], "layer": "unit"}],
         "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["s;one", "s;fails"],
