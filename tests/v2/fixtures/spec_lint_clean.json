@@ -2,7 +2,7 @@
   "id": "notes",
   "version": 1,
   "schema_version": 2,
-  "contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contract_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "architecture_notes": ["notes live in one PostgreSQL table keyed by tenant"],
   "requirements": [
     {

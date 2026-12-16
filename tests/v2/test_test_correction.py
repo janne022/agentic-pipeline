@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from agentic_pipeline.testing_contracts import contract_hash as _contract_hash
 
 from agentic_pipeline import test_correction as tc
 from test_controller import ATTESTING, M1_CASE_IDS, TEST_REPO, _controller, _init_git_repo, _sample_contract
@@ -43,7 +44,7 @@ def env(tmp_path):
         pass
     e = E()
     e.mod, e.ctrl, e.repo, e.base, e.db = mod, ctrl, repo, base, tmp_path / "c.db"
-    e.contract_hash = contract["contract_sha256"]
+    e.contract_hash = _contract_hash(contract)
     e.n = 0
     requested = []
 

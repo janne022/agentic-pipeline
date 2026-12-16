@@ -33,6 +33,7 @@ FROZEN_REFUSAL_CODES = [
     "approval_signer_mismatch",
     "approval_signers_modified",
     "artifact_verification_failed",
+    "contract_hash_mismatch",
     "contract_not_approved",
     "correction_not_pending",
     "demotion_refused",

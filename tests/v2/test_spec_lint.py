@@ -177,3 +177,20 @@ def test_keyword_path_fires_without_a_write_surface_and_not_with_a_failure_case(
     d['invariants'][0]['case_ids'] = ['note-is-saved-and-read-back']
     found = [f for f in spec_lint.lint(d) if f['rule'] == 'transition-no-failure-mode']
     assert found and all('keyword' in f['message'] for f in found)
+
+
+def test_stated_hash_that_differs_from_the_computed_one_is_reported():
+    from agentic_pipeline.testing_contracts import contract_hash
+    doc = clean()
+    doc['contract_sha256'] = 'b' * 64
+    found = [f for f in spec_lint.lint(doc) if f['rule'] == 'contract-hash-mismatch']
+    assert len(found) == 1 and contract_hash(doc) in found[0]['message']
+    doc['contract_sha256'] = contract_hash(doc)
+    assert 'contract-hash-mismatch' not in rules(doc)
+
+
+def test_zero_or_absent_hash_is_not_a_finding():
+    doc = clean()
+    assert doc['contract_sha256'] == '0' * 64 and 'contract-hash-mismatch' not in rules(doc)
+    del doc['contract_sha256']
+    assert 'contract-hash-mismatch' not in rules(doc)

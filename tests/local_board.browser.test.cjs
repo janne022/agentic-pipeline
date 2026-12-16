@@ -58,6 +58,7 @@ test('board creates and edits cards, handles stale edits, and works at mobile wi
     await page.getByRole('heading', { name: 'browser-parent', exact: true }).waitFor();
     execFileSync(python, ['-c', `import sys
 from agentic_pipeline.controller import Controller
+from agentic_pipeline.testing_contracts import contract_hash
 Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_review_handoff', target_id='task', payload={}, idempotency_key='fixture-outbox')`, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
     await page.evaluate(() => refreshRecordedState());
     await page.getByText(/Existing actions prevent adding dependencies/).waitFor();
@@ -125,9 +126,10 @@ Controller(sys.argv[1]).enqueue_outbox('browser-parent', action_type='native_rev
     const fixture = `
 import sys
 from agentic_pipeline.controller import Controller
+from agentic_pipeline.testing_contracts import contract_hash
 c = Controller(sys.argv[1])
 s = c.get_feature('browser-test')
-contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
+contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'0'*64,
  'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'first'}]},
                  {'id':'REQ-2','description':'Second','assurance':[{'kind':'scenario','reference':'second'}]}],
  'coverage':[{'requirement_id':'REQ-1','case_ids':['first'],'layer':'unit'},
@@ -137,7 +139,7 @@ contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*
  'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['first'],'failure_case_ids':['first'],'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False},
                {'id':'M2','depends_on':['M1'],'requirements':['REQ-2'],'case_ids':['second'],'failure_case_ids':['second'],'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False}]}
 s = c.approve_contract('browser-test', contract=contract, expected_revision=s['revision'], approver='planner', idempotency_key='fixture-contract')
-c.record_spec_verification('browser-test', verifier='spec-verifier', planner='fixture-planner', contract_hash=contract['contract_sha256'], verdict='ACCEPTED', findings=[])
+c.record_spec_verification('browser-test', verifier='spec-verifier', planner='fixture-planner', contract_hash=contract_hash(contract), verdict='ACCEPTED', findings=[])
 c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expected_revision=s['revision'],idempotency_key='fixture-lease')
 `;
     execFileSync(python, ['-c', fixture, join(scratch, 'board.db')], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });
@@ -163,6 +165,7 @@ c.acquire_lease('browser-test','M1',worker_id='<img src=x>',run_id='run-1',expec
     const checkpoint = `
 import sys
 from agentic_pipeline.controller import Controller
+from agentic_pipeline.testing_contracts import contract_hash
 c = Controller(sys.argv[1])
 s = c.get_feature('browser-test')
 c.record_checkpoint('browser-test','M1',lease_id=s['active_leases'][0]['lease_id'],head_sha=s['head_sha'],changed_paths=[],tests_run=[],open_criteria=[],owned_resources=[],next_command=[],expected_revision=s['revision'],idempotency_key='fixture-checkpoint')
@@ -242,8 +245,9 @@ test('checkpoint, block and request-verification buttons are journaled as human-
     const fixture = `
 import os, sys
 from agentic_pipeline.controller import Controller
+from agentic_pipeline.testing_contracts import contract_hash
 c = Controller(sys.argv[1])
-contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
+contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'0'*64,
  'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'s;one'}]}],
  'coverage':[{'requirement_id':'REQ-1','case_ids':['s;one'],'layer':'unit'},
              {'requirement_id':'REQ-1','case_ids':['s;one'],'layer':'integration'}],
@@ -254,7 +258,7 @@ for fid in ('btn-checkpoint', 'btn-block', 'btn-verify'):
     os.makedirs(wt)
     s = c.create_feature(fid, repository='owner/repo', worktree_path=wt, branch='main', base_sha='a'*40, idempotency_key='create-'+fid)
     s = c.approve_contract(fid, contract=contract, expected_revision=s['revision'], approver='planner', idempotency_key='approve-'+fid)
-    c.record_spec_verification(fid, verifier='spec-verifier', planner='fixture-planner', contract_hash=contract['contract_sha256'], verdict='ACCEPTED', findings=[])
+    c.record_spec_verification(fid, verifier='spec-verifier', planner='fixture-planner', contract_hash=contract_hash(contract), verdict='ACCEPTED', findings=[])
     c.acquire_lease(fid, 'M1', worker_id='w', run_id='run-'+fid, expected_revision=s['revision'], idempotency_key='lease-'+fid)
 `;
     execFileSync(python, ['-c', fixture, join(scratch, 'board.db'), scratch], { cwd: repo, env: { ...process.env, TEMP: scratch, TMP: scratch } });

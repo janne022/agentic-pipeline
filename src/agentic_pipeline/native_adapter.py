@@ -415,7 +415,7 @@ def create_disposable_native_board(db_path: Path) -> NativeBoardAdapter:
 def _record_sim_spec_verdict(ctrl: Any, feature_id: str, contract: dict[str, Any], contract_hash: str | None = None) -> None:
     """Simulated runs dispatch v2 contracts, so each needs an independent ACCEPTED verdict (#148)."""
     ctrl.record_spec_verification(feature_id, verifier="sim-spec-verifier", planner="sim-planner",
-                                  contract_hash=contract_hash or contract["contract_sha256"], verdict="ACCEPTED", findings=[])
+                                  contract_hash=contract_hash or ctrl.get_feature(feature_id)["contract_sha256"], verdict="ACCEPTED", findings=[])
 
 
 def run_shadow_comparison(board: NativeBoardAdapter, controller: Any) -> dict[str, Any]:
@@ -781,7 +781,7 @@ def run_fault_matrix_simulation(work_dir: Path) -> dict[str, Any]:
     contract = {
         "id": "participant-appearance",
         "version": 1,
-        "schema_version": 2, "contract_sha256": "a" * 64,
+        "schema_version": 2, "contract_sha256": "0" * 64,
         "invariants": [{"id": "INV-THEME-1", "statement": "Saved themes stay tenant isolated", "verification": "test", "milestone_ids": ["M2"], "case_ids": ["themes;tenant-isolated"]}],
         "requirements": [
             {"id": "REQ-PUB-1", "description": "Public signup", "assurance": [{"kind": "scenario", "reference": "public-page;renders"}]},
@@ -1100,7 +1100,7 @@ def run_chaos_recovery_suite(work_dir: Path, *, iterations: int = 3) -> dict[str
     contract = {
         "id": "chaos-feature",
         "version": 1,
-        "schema_version": 2, "contract_sha256": "a" * 64,
+        "schema_version": 2, "contract_sha256": "0" * 64,
         "invariants": [{"id": "INV-C1", "statement": "Chaos milestones keep their ordering guarantees", "verification": "test", "milestone_ids": ["M1", "M2"], "case_ids": ["c1;pass", "c2;pass"]}],
         "requirements": [
             {"id": "REQ-C1", "description": "Milestone 1", "assurance": [{"kind": "scenario", "reference": "c1;pass"}]},
