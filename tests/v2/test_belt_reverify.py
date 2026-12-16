@@ -128,7 +128,8 @@ def test_the_new_head_invalidation_is_journaled(tmp_path):
     run.run(FID)
     with ctrl._connect() as conn:
         rows = conn.execute("SELECT milestone_id, details_json FROM journal_events WHERE feature_id = ? "
-                            "AND event_type = 'REQUEST_MILESTONE_VERIFICATION' ORDER BY seq", (FID,)).fetchall()
+                            "AND event_type = 'REQUEST_MILESTONE_VERIFICATION' ORDER BY seq",  # g0:allow:secrets public event enum name, not a credential
+                            (FID,)).fetchall()
     details = [json.loads(r["details_json"]) for r in rows]
     assert [r["milestone_id"] for r in rows] == ["M1", "M2"]
     assert "invalidated_milestones" not in details[0] and details[1]["invalidated_milestones"] == ["M1"]
