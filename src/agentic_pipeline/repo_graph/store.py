@@ -55,6 +55,12 @@ _SQLITE_PARAMS = 900
 DERIVED_EDGE_TYPES = (TESTED_BY, STEP_DEFINED_BY)
 _NOT_DERIVED = "type NOT IN (" + ", ".join(f"'{t}'" for t in DERIVED_EDGE_TYPES) + ")"
 
+# The endpoint pass (#422) writes `endpoint` nodes and EXPOSES / CALLS edges. The
+# queries below were written before it and keep their answer: `references`,
+# `neighbors` and `orphans` leave them out. `neighbors` of a `route:` id still
+# shows them, since that node did not exist before.
+_NOT_ENDPOINT_EDGE = f"pass_name <> '{ENDPOINT_PASS}'"
+
 # The three edge types the markdown pass owns as one set (card t_52d5b97c D2.1).
 DOC_EDGE_TYPES = ("DOCUMENTED_BY", "RATIONALE_FOR", "SUPERSEDES")
 
@@ -700,7 +706,7 @@ class GraphStore:
             placeholders = ", ".join("?" for _ in targets)
             return self._query_edges(
                 f"SELECT * FROM edges WHERE (src IN ({placeholders}) OR dst IN ({placeholders})) "
-                "AND type IN ('CALLS', 'DEPENDS_ON') "
+                f"AND type IN ('CALLS', 'DEPENDS_ON') AND {_NOT_ENDPOINT_EDGE} "
                 "ORDER BY src, dst, pass_name",
                 [*sorted(targets), *sorted(targets)],
             )
@@ -712,9 +718,10 @@ class GraphStore:
         if kind == "neighbors":
             # A derived edge shows on the node it starts at, not on the one it
             # points to: that node's neighbors are as they were.
+            endpoint_clause = "" if value.startswith("route:") else f" AND {_NOT_ENDPOINT_EDGE}"
             return self._query_edges(
                 f"SELECT * FROM edges WHERE (src = ? OR dst = ?) "
-                f"AND ({_NOT_DERIVED} OR src = ?) ORDER BY src, dst, type",
+                f"AND ({_NOT_DERIVED} OR src = ?){endpoint_clause} ORDER BY src, dst, type",
                 [value, value, value],
             )
         if kind == "cochange":
@@ -800,8 +807,12 @@ class GraphStore:
     def _orphans(self) -> list[dict[str, Any]]:
         changes, pairs = self._history_rows()
         return adjudication_queue(
-            nodes=self._query_nodes("SELECT * FROM nodes WHERE type <> 'step'", []),
-            edges=self._query_edges(f"SELECT * FROM edges WHERE {_NOT_DERIVED}", []),
+            nodes=self._query_nodes(
+                f"SELECT * FROM nodes WHERE type NOT IN ('step', '{ENDPOINT}')", []
+            ),
+            edges=self._query_edges(
+                f"SELECT * FROM edges WHERE {_NOT_DERIVED} AND {_NOT_ENDPOINT_EDGE}", []
+            ),
             last_changed={path: (sha, date) for path, sha, date in changes},
             pairs=((src, dst) for src, dst, _ in pairs),
         )

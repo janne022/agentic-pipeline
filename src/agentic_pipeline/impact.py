@@ -76,7 +76,6 @@ from .repo_graph.endpoints import (  # noqa: E402  one reader, shared with the g
     ENDPOINT as _ENDPOINT,
     EXPOSES as _EXPOSES,
     PASS_NAME as _ROUTE_PASS,
-    ROUTE_VERB as _ROUTE_VERB,
     client_path as _client_path,
     member_names as _member_names,
     norm as _norm,

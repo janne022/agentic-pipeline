@@ -68,7 +68,6 @@ def client_path(line: str) -> str | None:
     match = CLIENT_START.search(line)
     if not match:
         return None
-    delimiter = line[match.start()]
     out: list[str] = []
     depth, i = 0, match.start() + 1
     closed = False

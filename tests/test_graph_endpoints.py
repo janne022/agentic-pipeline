@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 
 from agentic_pipeline.impact import impact_closure
-from agentic_pipeline.repo_graph import build_graph, graph_facts, active_graph_store_path
+from agentic_pipeline.repo_graph import build_graph, graph_facts, active_graph_store_path, query_graph
 from agentic_pipeline.repo_graph import extract as extraction
 
 from test_impact import _fixture_repo, _write
@@ -90,3 +90,44 @@ def test_impact_output_is_unchanged_by_the_endpoint_pass(tmp_path: Path, monkeyp
         left = impact_closure(with_nodes, [target])
         right = impact_closure(without, [target])
         assert left == right
+
+
+def _twin_repos(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    """The same repo built with and without the endpoint pass."""
+    client = "export const listItems = () => request(`/items`)\n"
+    with_nodes = _repo(tmp_path / "a", client)
+    assert any(n["type"] == "endpoint" for n in _facts(with_nodes)["nodes"])
+    monkeypatch.setattr(extraction, "derive_endpoints", lambda *a, **k: ((), ()))
+    without = _repo(tmp_path / "b", client)
+    assert not any(n["type"] == "endpoint" for n in _facts(without)["nodes"])
+    return with_nodes, without
+
+
+def _query(repo: Path, kind: str, value: str = ""):
+    return query_graph(active_graph_store_path(repo), kind, value)
+
+
+def test_references_and_neighbors_ignore_the_endpoint_pass(tmp_path: Path, monkeypatch) -> None:
+    with_nodes, without = _twin_repos(tmp_path, monkeypatch)
+    holders = {e["src"] for e in _route_edges(_facts(with_nodes), "EXPOSES")}
+    holders |= {e["src"] for e in _route_edges(_facts(with_nodes), "CALLS")}
+    assert holders
+    for node in sorted(holders):
+        for kind in ("references", "neighbors"):
+            assert _query(with_nodes, kind, node) == _query(without, kind, node)
+            assert not any(
+                str(e["dst"]).startswith("route:") for e in _query(with_nodes, kind, node)
+            )
+
+
+def test_neighbors_of_a_route_id_show_its_edges(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "export const listItems = () => request(`/items`)\n")
+    kinds = sorted(e["type"] for e in _query(repo, "neighbors", "route:GET /items"))
+    assert kinds == ["CALLS", "EXPOSES"]
+
+
+def test_orphans_ignore_the_endpoint_pass(tmp_path: Path, monkeypatch) -> None:
+    with_nodes, without = _twin_repos(tmp_path, monkeypatch)
+    left, right = _query(with_nodes, "orphans"), _query(without, "orphans")
+    assert left == right
+    assert not any(str(item).count("route:") for item in left)
