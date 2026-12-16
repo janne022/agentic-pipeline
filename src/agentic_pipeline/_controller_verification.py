@@ -258,7 +258,7 @@ class _VerificationMixin:
                     "UPDATE features SET head_sha = ?, revision = ?, updated_at = ? WHERE feature_id = ?",
                     (head_sha, new_rev, _now_iso(), feature_id),
                 )
-                _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
+                invalidated = _invalidate_stale_milestones(conn, feature_id, head_sha, f_row["contract_sha256"])
                 state = self._serialize_feature(conn, feature_id)
                 self._append_journal(
                     conn,
@@ -279,6 +279,7 @@ class _VerificationMixin:
                         "summary": summary.strip(),
                         "worker_claim_trusted": False,
                         "worker_claim_ignored": bool(worker_claim),
+                        **({"invalidated_milestones": invalidated} if invalidated else {}),  # #669
                     },
                     result_snapshot=state,
                 )

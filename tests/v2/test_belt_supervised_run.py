@@ -168,8 +168,7 @@ def test_the_reviewer_runs_in_the_belts_session_and_leaves_no_worktree_hold(rig)
 
 
 def test_two_dependent_milestones_reach_a_merge_decision(rig):
-    # The controller verifies M2 only while M1's evidence is for the current head, so M2's worker adds no commit:
-    # a second commit would make M1 stale and M2 unverifiable (not part of this change; see the PR).
+    # M2's worker adds no commit here; a second commit is covered by test_belt_reverify.py (#669).
     r = rig(_two_milestones(), [{**FIRST, "files": {**FIRST["files"], **SECOND["files"]}}, {"mode": "nocommit"}])
     done = r.run()
     assert done.returncode == 0, done.stdout + done.stderr

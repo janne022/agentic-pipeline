@@ -326,6 +326,11 @@ class Belt:
             return self._stop("owner_decision", None, f"QA found defects in {self.st['qa_rounds']} rounds",
                               "review the QA defects and decide: fix the contract, accept, or cancel",
                               {"qa_rounds": self.st["qa_rounds"]})
+        seen = self.st.setdefault("verified_ids", [])  # #669: what to re-verify when a later commit moves the head
+        fresh = [x["id"] for x in _milestones(f) if x["state"] == "VERIFIED" and x["id"] not in seen]
+        if fresh:
+            seen.extend(fresh)
+            self._save()
         for wanted, action in ((_WORKING_STATES, self._work), (("VERIFYING",), self._verify)):
             m = next((m for m in _milestones(f) if m["state"] in wanted), None)
             if m is not None:
@@ -662,25 +667,13 @@ class Belt:
         self._save()
 
     # -- verification -----------------------------------------------------------
-    def _verify(self, f: dict, m: dict) -> RunResult | None:
-        mid, failure = m["id"], None
-        strategy = self._strategy(f, m)
-        try:
-            plan = self.verifier.plan(f, m, strategy)
-        except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
-            d = self.st.get("dispatch")
-            if not d or d["milestone_id"] != mid or d.get("failure"):
-                d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
-            d["failure"] = {"head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
-                            "infrastructure_error": False, "oracle_invalid": False, "spec_ambiguous": False,
-                            "failing_ids": [], "output": f"verification refused: {exc}"}
-            self._save()
-            self._file_failure(d)
-            return self._refused_wait(self.ctl.get_feature(self.fid))
+    def _execute(self, f: dict, m: dict, strategy: dict, plan: dict) -> dict | None:
+        """Run one milestone's independent verification; the failure it reports, or None when it passed."""
+        failure = None
         try:
             res = self.ctl.run_independent_milestone_verification(
-                self.fid, mid, **plan, expected_revision=f["revision"],
-                idempotency_key=self._key("verify", mid, f["revision"]))
+                self.fid, m["id"], **plan, expected_revision=f["revision"],
+                idempotency_key=self._key("verify", m["id"], f["revision"]))
         except ControllerError as exc:
             failure = {"failing_ids": [], "output": str(exc)}
             diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
@@ -699,6 +692,74 @@ class Belt:
             if v.get("passed") is False:
                 failure = {"failing_ids": list(v.get("failing_ids") or []), "output": str(v.get("output", "")),
                            **{k: bool(v.get(k)) for k in ("oracle_invalid", "infrastructure_error", "spec_ambiguous")}}
+        return failure
+
+    def _stale_earlier(self, f: dict, m: dict) -> list[dict]:
+        """#669: milestones the belt saw VERIFIED whose evidence a later head invalidated (the controller sends them
+        back to QUEUED with no verified head), in dependency order. Never the milestone being verified."""
+        seen = set(self.st.get("verified_ids", ()))
+        stale = {x["id"]: x for x in _milestones(f) if x["state"] == "QUEUED" and x["id"] in seen and x["id"] != m["id"]}
+        ordered: list[dict] = []
+        while stale:
+            ready = [x for x in stale.values() if not any(d in stale for d in x.get("depends_on") or ())]
+            if not ready:  # a cycle cannot be ordered: the controller refuses it later, keep the listed order
+                ready = list(stale.values())[:1]
+            for x in ready:
+                ordered.append(stale.pop(x["id"]))
+        return ordered
+
+    def _reverify_earlier(self, f: dict, m: dict) -> tuple[dict, bool, RunResult | None]:
+        """Run the independent verification of every earlier milestone on the new head before ``m``. A failure
+        names the milestone, its failing case ids and the new commit, and is filed as a failed attempt of ``m``."""
+        for earlier in self._stale_earlier(f, m):
+            strategy = self._strategy(f, earlier)
+            try:
+                plan = self.verifier.plan(f, earlier, strategy)
+                failure = self._execute(f, earlier, strategy, plan)
+            except testing_contracts.ContractError as exc:
+                plan, failure = {}, {"failing_ids": [], "output": f"verification refused: {exc}"}
+            if failure is not None:
+                head = f["head_sha"]
+                ids = ", ".join(map(str, failure.get("failing_ids") or ())) or "none named"
+                d = self.st.get("dispatch")
+                if not d or d["milestone_id"] != m["id"] or d.get("failure"):
+                    d = self.st["dispatch"] = {"milestone_id": m["id"], "run_id": f"recovered-{m['id']}-r{f['revision']}",
+                                               "lease_id": None}
+                d["failure"] = {
+                    "head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
+                    "infrastructure_error": bool(failure.get("infrastructure_error")), "oracle_invalid": False,
+                    "spec_ambiguous": bool(failure.get("spec_ambiguous")),
+                    "failing_ids": list(failure.get("failing_ids") or []),
+                    "output": (f"earlier milestone {earlier['id']} fails on the new commit {head}; failing case ids: "
+                               f"{ids}; layer {failure.get('layer') or plan.get('layer') or 'unknown'}; "
+                               f"{failure.get('output', '')}")}
+                self._save()
+                self._file_failure(d)
+                return f, True, self._refused_wait(self.ctl.get_feature(self.fid))
+            f = self.ctl.get_feature(self.fid)  # the revision moved
+        return f, False, None
+
+    def _verify(self, f: dict, m: dict) -> RunResult | None:
+        mid, failure = m["id"], None
+        if self._stale_earlier(f, m):
+            f, failed, stopped = self._reverify_earlier(f, m)
+            if failed:  # m is not verified: the failure is its attempt, the loop plans the retry
+                return stopped
+            m = next(x for x in _milestones(f) if x["id"] == mid)
+        strategy = self._strategy(f, m)
+        try:
+            plan = self.verifier.plan(f, m, strategy)
+        except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
+            d = self.st.get("dispatch")
+            if not d or d["milestone_id"] != mid or d.get("failure"):
+                d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
+            d["failure"] = {"head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
+                            "infrastructure_error": False, "oracle_invalid": False, "spec_ambiguous": False,
+                            "failing_ids": [], "output": f"verification refused: {exc}"}
+            self._save()
+            self._file_failure(d)
+            return self._refused_wait(self.ctl.get_feature(self.fid))
+        failure = self._execute(f, m, strategy, plan)
         if failure is None:
             self.st.get("retry", {}).pop(mid, None)
             self._save()
