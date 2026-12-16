@@ -190,6 +190,21 @@ def _scale_ratio(func, make_text) -> float:
             / max(_best_of(func, make_text(SCALE_SMALL)), 1e-6))
 
 
+def _min_scale_ratio(func, make_text, attempts: int = 3) -> float:
+    """Smallest ratio of up to ``attempts`` measurements (#680).
+
+    Stops at the first attempt below SCALE_MAX_RATIO, so a passing run costs
+    one measurement. A quadratic scanner is above the bound on every attempt;
+    a linear one hit by a load spike passes one of them.
+    """
+    best = float("inf")
+    for _ in range(attempts):
+        best = min(best, _scale_ratio(func, make_text))
+        if best < SCALE_MAX_RATIO:
+            break
+    return best
+
+
 @pytest.mark.parametrize("escapes", [True, False])
 def test_fallback_tokenizers_scale_linearly(escapes):
     def command(n):
@@ -199,7 +214,7 @@ def test_fallback_tokenizers_scale_linearly(escapes):
         lambda text: plugin._quotes_balance(text, escapes),
         lambda text: plugin._shell_tokens(text, escapes),
     ):
-        ratio = _scale_ratio(func, command)
+        ratio = _min_scale_ratio(func, command)
         assert ratio < SCALE_MAX_RATIO, ratio
 
 
@@ -229,7 +244,7 @@ def scaling_ratios_unbalanced(mod, escapes: bool) -> dict[str, float]:
         "_git_targets": lambda text: mod._git_targets(text),
     }
     return {
-        name: _scale_ratio(func, command)
+        name: _min_scale_ratio(func, command)
         for name, func in funcs.items()
     }
 
