@@ -132,10 +132,12 @@ def _is_template(path, fm):
     return any("<" in c for c in _covers(fm))
 
 
-def _is_decision_record(path):
-    """Is this file under a `decisions` directory (docs/decisions/*.md)?"""
-    parts = os.path.normpath(path).replace("\\", "/").split("/")
-    return "decisions" in parts[:-1]
+def _is_decision_record(path, root="."):
+    """Is this file directly under <root>/docs/decisions/ (or <root>/decisions/
+    when root is the docs directory itself)?"""
+    rel = os.path.relpath(path, root)
+    parts = os.path.normpath(rel).replace("\\", "/").split("/")
+    return parts[:-1] in (["docs", "decisions"], ["decisions"])
 
 
 def _read(path):
@@ -151,7 +153,7 @@ def check_doc(path, root="."):
     if _is_template(path, fm):
         return {"doc": rel, "state": "template", "why": "template, not a doc"}
 
-    if _is_decision_record(path) and not _covers(fm):
+    if _is_decision_record(path, root) and not _covers(fm):
         return {"doc": rel, "state": "exempt", "why": "decision record, no `covers:`"}
 
     covers = _covers(fm)

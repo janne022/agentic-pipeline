@@ -219,6 +219,14 @@ def test_decision_record_without_covers_is_exempt(tmp_path):
     assert _run(["docs"], tmp_path).returncode == 0
 
 
+def test_decisions_dir_elsewhere_is_not_exempt(tmp_path):
+    for sub in ("guide", "other"):
+        d = tmp_path / "docs" / sub / "decisions" / "x.md"
+        d.parent.mkdir(parents=True)
+        d.write_text("---\ndoc_id: x\n---\n\n# X\n")
+        assert ds.check_doc(d, str(tmp_path))["state"] == "NOFILES"
+
+
 def test_cli_drift_fails_and_restamp_passes(tmp_path):
     d = _write(tmp_path)
     assert _run(["docs", "--stamp"], tmp_path).returncode == 0
