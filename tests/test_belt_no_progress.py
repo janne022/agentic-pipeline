@@ -39,6 +39,8 @@ class HeadsRig(Rig):
 class LimitClaude(ScriptedClaude):
     def __call__(self) -> FakeClaudeTransport:
         class T(FakeClaudeTransport):
+            pid = 4194000  # a process that is gone by the time the next `apipe run` starts
+
             def launch(self, argv, cwd):
                 super().launch(argv, cwd)
                 self.init()
@@ -69,6 +71,94 @@ def test_a_different_head_between_no_change_failures_still_retries(tmp_path):
     assert res.outcome == "decision", res.render()
     assert "no change since attempt 2" in res.decision.evidence["summary"], res.decision.evidence["summary"]
     assert rig.claude.launches == 3  # the changed head earned a retry; the repeat of it stopped
+
+
+class NoResultThenDoneClaude(ScriptedClaude):
+    """The first ``bad`` launches exit 0 without any result event; later ones complete."""
+
+    def __init__(self, bad: int) -> None:
+        super().__init__()
+        self.bad = bad
+
+    def __call__(self) -> FakeClaudeTransport:
+        outer = self
+
+        class T(FakeClaudeTransport):
+            def launch(self, argv, cwd):
+                super().launch(argv, cwd)
+                if "qa-judge" not in " ".join(argv) and outer.bad > 0:
+                    outer.bad -= 1
+                    self.code = 0  # exited cleanly, nothing read
+                else:
+                    self.complete("implemented" if "qa-judge" not in " ".join(argv) else outer.qa[0])
+
+        transport = T()
+        self.transports.append(transport)
+        return transport
+
+
+def test_runs_without_a_final_result_never_count_toward_no_progress(tmp_path):
+    rig = Rig(tmp_path)
+    rig.claude = NoResultThenDoneClaude(bad=2)
+    res = rig.belt().run("feat")
+    assert res.outcome == "merge_decision", res.render()
+    assert rig.events(EV_FAILED_ATTEMPT) == 2  # both recorded, neither stopped the belt
+
+
+class LateResultTransport(FakeClaudeTransport):
+    """The process has exited but its reader has not yet delivered the result line (the race)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.late: list[dict] = []
+
+    def wait_eof(self, timeout: float) -> bool:
+        self.queue.extend(self.late)
+        self.late = []
+        return True
+
+
+def test_a_result_line_arriving_after_the_exit_is_not_reported_unknown(tmp_path):
+    from agentic_pipeline import claude_adapter as ca
+    made = []
+
+    def factory():
+        t = LateResultTransport()
+        made.append(t)
+        return t
+
+    adapter = ca.ClaudeAdapter(project_dir=tmp_path, transport_factory=factory, executable="claude")
+    adapter.start({"feature_id": "f", "milestone_id": "M1"}, "backend-worker", "do it",
+                  {"run_id": "r1", "lease_id": "l1", "head_sha": "a" * 40, "generation": 1})
+    t = made[0]
+    t.late = [{"type": "result", "subtype": "success", "is_error": False, "session_id": t.session_id,
+               "result": "done", "permission_denials": []}]
+    t.code = 0
+    obs = adapter.observe("r1")
+    assert obs["state"] == "completed", obs
+
+
+def test_a_real_subprocess_transport_delivers_the_result_written_before_exit(tmp_path):
+    import sys as _sys
+    from agentic_pipeline import claude_adapter as ca
+    line = ('{"type":"result","subtype":"success","is_error":false,"result":"ok","permission_denials":[]}')
+    for _ in range(20):
+        t = ca.SubprocessTransport()
+        t.launch([_sys.executable, "-c", f"print({line!r})"], tmp_path)
+        t._process.wait()  # exited; the reader thread may still be behind
+        assert t.wait_eof(5.0)
+        assert [e.get("type") for e in t.drain(10)] == ["result"]
+
+
+def test_a_later_run_after_the_limit_reset_resumes_the_same_feature(tmp_path):
+    rig = Rig(tmp_path)
+    rig.claude = LimitClaude()
+    first = rig.belt().run("feat")
+    assert first.outcome == "decision" and rig.claude.launches == 1
+    rig.claude = ScriptedClaude()  # the limit has reset: the next worker completes
+    second = rig.belt().run("feat")
+    assert second.outcome == "merge_decision", second.render()
+    assert rig.claude.launches >= 2
 
 
 def test_the_run3_usage_limit_stops_at_once_naming_the_limit(tmp_path):

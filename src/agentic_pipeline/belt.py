@@ -406,6 +406,8 @@ class Belt:
         prev, last = sigs[-2], sigs[-1]
         if not last["head"] or (prev["head"], prev["ids"]) != (last["head"], last["ids"]):
             return None
+        if not (prev.get("result", True) and last.get("result", True)):  # an unknown/no-result run proves nothing
+            return None
         d = self.st.get("dispatch") or {}
         output = str((d.get("failure") or {}).get("output", "")) if d.get("milestone_id") == mid else ""
         return (f"worker made no change since attempt {len(sigs) - 1} (same head {last['head'][:8]}, same failing "
@@ -555,6 +557,7 @@ class Belt:
                             "infrastructure_error": bool(obs.get("infrastructure_error")),
                             "oracle_invalid": bool(obs.get("oracle_invalid")),
                             "spec_ambiguous": bool(obs.get("spec_ambiguous")), "recorded": False,
+                            "no_result": bool(obs.get("no_result")),
                             "head_sha": obs.get("head_sha"), "changed_paths": list(obs.get("changed_paths") or []),
                             "tests_run": list(obs.get("tests_run") or [])}
             self._save()
@@ -634,7 +637,8 @@ class Belt:
             sigs = self.st.setdefault("failure_sigs", {}).setdefault(mid, [])
             if all(s["run_id"] != d["run_id"] for s in sigs):  # a re-filed failure is one attempt
                 sigs.append({"run_id": d["run_id"], "head": fl.get("head_sha") or f["head_sha"],
-                             "ids": sorted(set(map(str, fl["failing_ids"])))})
+                             "ids": sorted(set(map(str, fl["failing_ids"]))),
+                             "result": not fl.get("no_result")})  # #684: only a run that ended in a real result counts
         fl["recorded"] = True
         self._save()
 

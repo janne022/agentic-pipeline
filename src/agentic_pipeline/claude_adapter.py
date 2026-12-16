@@ -45,6 +45,7 @@ DEFAULT_MAX_TURNS = 50
 DEFAULT_TIMEOUT_SECONDS = 3600.0
 
 MAX_EVENTS_PER_OBSERVE = 500
+EOF_WAIT_SECONDS = 2.0  # how long observe waits for a reader to reach EOF once the process has exited
 MAX_TOOL_CALLS = 200
 MAX_FILES_TOUCHED = 100
 MAX_EXCERPT_CHARS = 2000
@@ -120,6 +121,7 @@ class _EventQueue:
     def __init__(self) -> None:
         self._events: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=MAX_QUEUED_EVENTS)
         self.dropped = 0
+        self.eof = threading.Event()  # set by the reader when it has read the stream to its end
 
     def put(self, event: dict[str, Any]) -> None:
         try:
@@ -171,10 +173,17 @@ class SubprocessTransport:
 
         def read_lines() -> None:
             assert process.stdout is not None
-            for raw in iter(lambda: process.stdout.readline(MAX_LINE_BYTES + 1), b""):
-                self._queue.put(_parse_event(raw))
+            try:
+                for raw in iter(lambda: process.stdout.readline(MAX_LINE_BYTES + 1), b""):
+                    self._queue.put(_parse_event(raw))
+            finally:
+                self._queue.eof.set()
 
         threading.Thread(target=read_lines, daemon=True).start()
+
+    def wait_eof(self, timeout: float) -> bool:
+        """Wait, bounded, until the reader has read the stream to its end (the process has exited)."""
+        return self._queue.eof.wait(timeout)
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
         return self._queue.drain(limit)
@@ -260,6 +269,16 @@ class SupervisedTransport:
 
     def _tail(self, path: Path) -> None:
         handle, buf, skipping = self._handle, b"", False
+        try:
+            self._tail_stream(path, handle, buf, skipping)
+        finally:
+            self._queue.eof.set()
+
+    def wait_eof(self, timeout: float) -> bool:
+        """Wait, bounded, until the tail has read the file to its end after the exit."""
+        return self._queue.eof.wait(timeout)
+
+    def _tail_stream(self, path: Path, handle: Any, buf: bytes, skipping: bool) -> None:
         with path.open("rb") as stream:
             while True:
                 exited = handle.exit_status() is not None  # asked first: what was written before the exit is then in the file
@@ -329,6 +348,9 @@ class RoleTransport:
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
         return self._need().drain(limit)
+
+    def wait_eof(self, timeout: float) -> bool:
+        return self._need().wait_eof(timeout)
 
     def returncode(self) -> int | None:
         return self._need().returncode()
@@ -689,6 +711,15 @@ class ClaudeAdapter:
             if isinstance(event, Mapping):
                 self._ingest(record, event)
         code = transport.returncode()
+        if code is not None and record["result"] is None:
+            # The race behind "exited 0, no result" (#680): the process exited after the drain above but its reader
+            # had not yet queued the last lines. Let the reader reach EOF (bounded), then drain again.
+            wait_eof = getattr(transport, "wait_eof", None)
+            if wait_eof is not None:
+                wait_eof(EOF_WAIT_SECONDS)
+            for event in transport.drain(MAX_EVENTS_PER_OBSERVE):
+                if isinstance(event, Mapping):
+                    self._ingest(record, event)
         result = record["result"]
         if code is None and result is None and not record["timed_out"]:
             reason = None
