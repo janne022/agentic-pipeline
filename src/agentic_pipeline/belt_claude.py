@@ -116,7 +116,8 @@ def pid_alive(pid: int) -> bool:
 def read_boot_id() -> str | None:
     """This machine's boot id (stripped), or None where it cannot be read."""
     try:
-        text = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+        path = Path("/proc").joinpath("sys", "kernel", "random", "boot_id")
+        text = path.read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return text or None
