@@ -52,6 +52,24 @@ def test_main_write_inside_repo_refused(repo):
     assert msg and "main session orchestrates" in msg
 
 
+def test_worker_role_main_session_may_write(repo):
+    p = write(repo / "src" / "a.py", agent_type="backend-worker")
+    assert main_thread_fence(p) is None
+    p["tool_name"] = "Edit"
+    p["agent_type"] = "frontend-worker"
+    assert main_thread_fence(p) is None
+
+
+@pytest.mark.parametrize("extra", [{"agent_type": "planner"}, {}])
+def test_non_worker_main_session_still_fenced(repo, extra):
+    p = {"tool_name": "Edit", "tool_input": {"file_path": str(repo / "a.py")}, **extra}
+    assert main_thread_fence(p) == guard_hook.WRITE_REFUSAL
+
+
+def test_worker_role_main_session_spawn_still_refused(repo):
+    assert main_thread_fence(spawn("general-purpose", agent_type="backend-worker"))
+
+
 def test_main_write_inside_worktree_refused(repo):
     assert main_thread_fence(write(repo / ".worktrees" / "x" / "a.py"))
 
@@ -91,9 +109,11 @@ def test_orchestrator_agent_type_without_agent_id_is_main(repo):
 def test_main_session_agent_without_agent_id_is_main(repo, agent_type):
     """A session started with `--agent <name>` or the `agent` setting carries that
     name as `agent_type` but no `agent_id` (Claude Code hooks reference): it is
-    still the main thread and stays fenced, whatever the name."""
+    still the main thread; writes are fenced unless it is a worker role (#683),
+    spawns are fenced whatever the name."""
     assert guard_hook.is_main_thread({"agent_type": agent_type})
-    assert main_thread_fence(write(repo / "a.py", agent_type=agent_type))
+    if agent_type not in guard_hook.WORKER_ROLES:
+        assert main_thread_fence(write(repo / "a.py", agent_type=agent_type))
     assert main_thread_fence(spawn("general-purpose", agent_type=agent_type))
 
 

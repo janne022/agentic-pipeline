@@ -226,8 +226,12 @@ and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
 `Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
 `general-purpose` spawn is refused). The main session is a call without
 `agent_id`; a session started with `--agent` or the `agent` setting carries that
-agent's name as `agent_type` and is still the main session. Subagent calls are
-never affected. Writes outside the repository (a scratchpad) are allowed. The
+agent's name as `agent_type` and is still the main session. A session started
+as a worker role (`--agent backend-worker` or `frontend-worker`, as the belt
+starts its write worker) is a worker and may edit; the planner (the `agent`
+setting) is still fenced, and the spawn rule is unchanged. Accepted gap: an
+owner who starts `claude --agent backend-worker` by hand can edit, by choice.
+Subagent calls are never affected. Writes outside the repository (a scratchpad) are allowed. The
 spawn rule only fires once the installed hook matcher includes `Agent`.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
