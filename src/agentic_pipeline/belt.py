@@ -39,7 +39,8 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        a ``decision_required`` that is not a spec ambiguity, an unknown
                        feature state, or ``max_qa_rounds`` review rounds with defects
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
-budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded
+budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
+                       repeats with no change (#684), or the harness reports a usage limit (#684)
 oracle_correction      ``plan_retry`` says ``test_correction_required``
 =====================  =====================================================================
 
@@ -370,6 +371,11 @@ class Belt:
             plan = self.ctl.plan_retry(self.fid, mid)
             action = plan.get("action")
             if plan.get("retry"):
+                idle = self._no_progress(mid, plan)
+                if idle:  # #684: a no-budget failure repeated without any change
+                    return self._stop("budget_exhausted", mid, idle,
+                                      f"read the worker output for {mid} and fix why the worker makes no change; "
+                                      f"raising the budget will not help", plan)
                 same = self._unchanged_retry(mid, plan)
                 if same:
                     return self._stop("budget_exhausted", mid, same,
@@ -391,6 +397,21 @@ class Belt:
             return None
         return (f"no change since attempt {len(sigs) - 1}: same head, same failing checks "
                 f"({', '.join(last['ids'])} on {last['head'][:12]})")
+
+    def _no_progress(self, mid: str, plan: dict) -> str | None:
+        """#684: a failure that consumed no budget, twice on the same head with the same failing ids."""
+        sigs = self.st.get("failure_sigs", {}).get(mid, [])
+        if plan.get("classification") == "product" or len(sigs) < 2:
+            return None
+        prev, last = sigs[-2], sigs[-1]
+        if not last["head"] or (prev["head"], prev["ids"]) != (last["head"], last["ids"]):
+            return None
+        if not (prev.get("result", True) and last.get("result", True)):  # an unknown/no-result run proves nothing
+            return None
+        d = self.st.get("dispatch") or {}
+        output = str((d.get("failure") or {}).get("output", "")) if d.get("milestone_id") == mid else ""
+        return (f"worker made no change since attempt {len(sigs) - 1} (same head {last['head'][:8]}, same failing "
+                f"checks); last worker output: {output[:300]}")
 
     def _outside_milestone(self, f: dict, m: dict, failure: dict) -> str | None:
         """#677: the reason when every failing id lies outside the milestone's cases and its invariants' cases."""
@@ -526,11 +547,17 @@ class Belt:
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
             self._save()
+        if obs.get("harness_limit"):  # #684: the harness refuses further work; no attempt, no second worker
+            limit = str(obs["harness_limit"])
+            return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
+                              f"wait for the harness limit to reset ({limit}), then run apipe run again",
+                              {"harness_limit": limit})
         if obs.get("state") != "completed":
             d["failure"] = {"failing_ids": list(obs.get("failing_ids") or []), "output": str(obs.get("output", ""))[:4000],
                             "infrastructure_error": bool(obs.get("infrastructure_error")),
                             "oracle_invalid": bool(obs.get("oracle_invalid")),
                             "spec_ambiguous": bool(obs.get("spec_ambiguous")), "recorded": False,
+                            "no_result": bool(obs.get("no_result")),
                             "head_sha": obs.get("head_sha"), "changed_paths": list(obs.get("changed_paths") or []),
                             "tests_run": list(obs.get("tests_run") or [])}
             self._save()
@@ -610,7 +637,8 @@ class Belt:
             sigs = self.st.setdefault("failure_sigs", {}).setdefault(mid, [])
             if all(s["run_id"] != d["run_id"] for s in sigs):  # a re-filed failure is one attempt
                 sigs.append({"run_id": d["run_id"], "head": fl.get("head_sha") or f["head_sha"],
-                             "ids": sorted(set(map(str, fl["failing_ids"])))})
+                             "ids": sorted(set(map(str, fl["failing_ids"]))),
+                             "result": not fl.get("no_result")})  # #684: only a run that ended in a real result counts
         fl["recorded"] = True
         self._save()
 

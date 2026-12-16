@@ -255,7 +255,7 @@ class ClaudeImplementer:
 
     def observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
         if run.get("start_error"):
-            return _failed(f"claude run did not start: {run['start_error']}", infrastructure=True)
+            return {**_failed(f"claude run did not start: {run['start_error']}", infrastructure=True), "no_result": True}
         if run.get("orphan_wait"):
             return {"state": "running", "waiting_on": run["orphan_wait"]}
         stored = run.get("terminal") or (self.store.get(str(run.get("run_id"))) or {}).get("terminal")
@@ -273,14 +273,20 @@ class ClaudeImplementer:
         try:
             obs = self.adapter.observe(run)
         except ClaudeAdapterError as exc:
-            return _failed(f"claude adapter refused the run: {exc}", infrastructure=True)
+            return {**_failed(f"claude adapter refused the run: {exc}", infrastructure=True), "no_result": True}
         state = obs.get("state")
         if state == "running":
             return {"state": "running"}
+        if obs.get("harness_limit"):  # #684: a usage limit stops the belt at once
+            return {**_failed(f"claude hit a usage limit: {obs['harness_limit']}", infrastructure=True),
+                    "harness_limit": str(obs["harness_limit"])}
         if state != "completed":
             reason = obs.get("failure_reason") or obs.get("native_status") or state
-            return _failed(f"claude run ended {state} ({reason}); exit status {obs.get('exit_status')}",
-                           infrastructure=state != "failed" or bool(obs.get("failure_reason")))
+            failed = _failed(f"claude run ended {state} ({reason}); exit status {obs.get('exit_status')}",
+                             infrastructure=state != "failed" or bool(obs.get("failure_reason")))
+            if obs.get("native_status") is None:  # no final result event was read: not evidence of "no change" (#684)
+                failed["no_result"] = True
+            return failed
         return self._completed(run, obs)
 
     def _completed(self, run: Mapping[str, Any], obs: dict[str, Any]) -> dict[str, Any]:
