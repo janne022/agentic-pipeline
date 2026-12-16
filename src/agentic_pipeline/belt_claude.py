@@ -277,6 +277,9 @@ class ClaudeImplementer:
         state = obs.get("state")
         if state == "running":
             return {"state": "running"}
+        if obs.get("harness_limit"):  # #684: a usage limit stops the belt at once
+            return {**_failed(f"claude hit a usage limit: {obs['harness_limit']}", infrastructure=True),
+                    "harness_limit": str(obs["harness_limit"])}
         if state != "completed":
             reason = obs.get("failure_reason") or obs.get("native_status") or state
             return _failed(f"claude run ended {state} ({reason}); exit status {obs.get('exit_status')}",

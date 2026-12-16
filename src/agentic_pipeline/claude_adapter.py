@@ -650,6 +650,7 @@ class ClaudeAdapter:
             record["result"] = {
                 "subtype": _bounded(event.get("subtype"), 100), "is_error": event.get("is_error"),
                 "session_id": event.get("session_id"), "text": self._result_text(event),
+                "harness_limit": self._harness_limit(event),
             }
             denials = event.get("permission_denials")
             for denial in denials[:50] if isinstance(denials, list) else ():
@@ -657,6 +658,15 @@ class ClaudeAdapter:
                     record["denied_requests"].append({"tool": _bounded(denial.get("tool_name"), 100)})
         elif kind == "_malformed":
             record["malformed"] += 1
+
+    @staticmethod
+    def _harness_limit(event: Mapping[str, Any]) -> str | None:
+        """#684: the result text of a usage/rate limit (429, usage_limit_reached, rate_limit_error), else None."""
+        if (event.get("api_error_status") == 429
+                or event.get("api_error") in ("usage_limit_reached", "rate_limit_error")
+                or event.get("api_error_type") == "rate_limit_error"):
+            return _bounded(event.get("result")) or "harness usage limit reached"
+        return None
 
     @staticmethod
     def _result_text(event: Mapping[str, Any]) -> str:
@@ -714,6 +724,8 @@ class ClaudeAdapter:
             "denied_requests": [dict(d) for d in record["denied_requests"]],
             "malformed_events": record["malformed"], "authenticated": False,
         }
+        if result and result.get("harness_limit"):
+            observation["harness_limit"] = result["harness_limit"]
         self._observed[record["run_id"]] = observation
         return observation
 
