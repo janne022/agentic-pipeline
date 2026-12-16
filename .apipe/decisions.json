@@ -3,7 +3,7 @@
     "agentic-pipeline-rename": {
       "decided_at": "2026-11-20",
       "enforced_by": [
-        "none:#622"
+        "test:tests/test_legacy_names.py::test_no_legacy_names_in_tracked_files"
       ],
       "path": "docs/decisions/agentic-pipeline-rename.md",
       "scope": "pyproject.toml",
