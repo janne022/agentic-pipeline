@@ -42,11 +42,12 @@ class PidClaude(FakeClaude):
         return transport
 
 
-def _ports(rig: Rig, claude: PidClaude, state_dir: Path, alive) -> belt.Ports:
+def _ports(rig: Rig, claude: PidClaude, state_dir: Path, alive, boot: str | None = "A") -> belt.Ports:
     ports = belt_claude.claude_ports(rig.tmp_path, transport_factory=claude, run=rig.run_cmd,
                                      ci_observe=rig.ci_observe, merge_decide=rig.merge_decide, repo="owner/repo",
                                      sleep=rig.sleeps.append, exit_wait=2.0, state_dir=state_dir)
     ports.implementer.alive = alive
+    ports.implementer.boot_id = lambda: boot  # injected: the tests never read /proc
     return ports
 
 
@@ -215,3 +216,84 @@ def test_pid_recorded_on_another_host_is_liveness_unknown_so_it_waits(tmp_path):
     second = PidClaude()
     run = _start(_ports(rig, second, state, lambda pid: False))
     assert second.launches == 0 and "liveness unknown" in run["orphan_wait"]
+
+
+def test_stored_run_from_another_boot_is_resumed_even_if_the_pid_reads_alive(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True, boot="A"))
+    assert belt_claude.RunStore(state).get("r1")["boot_id"] == "A"
+    second = PidClaude(pid=777, finish="resumed work")
+    run = _start(_ports(rig, second, state, lambda pid: True, boot="B"))
+    assert second.launches == 1 and "orphan_wait" not in run
+    assert "--resume" in second.last.argv
+
+
+def test_resume_after_a_reboot_records_the_new_boot_so_a_later_process_does_not_resume_twice(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True, boot="A"))
+    second = PidClaude(pid=777)  # keeps running
+    _start(_ports(rig, second, state, lambda pid: True, boot="B"))
+    assert second.launches == 1
+    assert belt_claude.RunStore(state).get("r1")["boot_id"] == "B"
+    third = PidClaude(pid=888)  # a new belt process on the same boot; the resumed worker is alive
+    run = _start(_ports(rig, third, state, lambda pid: True, boot="B"))
+    assert third.launches == 0 and "still alive" in run["orphan_wait"]
+
+
+def test_reevaluate_adapter_error_text_is_in_the_wait(tmp_path, monkeypatch):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True))
+    p2 = _ports(rig, PidClaude(pid=777), state, lambda pid: True)
+    run = _start(p2)
+    p2.implementer.alive = lambda pid: False
+
+    def boom(*a, **k):
+        raise belt_claude.ClaudeAdapterError("resume_refused", "no session on disk")
+
+    monkeypatch.setattr(p2.implementer.adapter, "recover", boom)
+    obs = p2.implementer.observe(run)
+    assert obs["state"] == "running" and "no session on disk" in obs["waiting_on"]
+
+
+def test_orphan_wait_is_re_evaluated_and_resumed_once_the_pid_is_dead(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True))
+    second = PidClaude(pid=777, finish="resumed work")
+    p2 = _ports(rig, second, state, lambda pid: True)
+    run = _start(p2)
+    assert "orphan_wait" in run and p2.implementer.observe(run)["state"] == "running"
+    assert second.launches == 0
+    p2.implementer.alive = lambda pid: False
+    assert p2.implementer.observe(run)["state"] == "completed"
+    assert second.launches == 1 and "--resume" in second.last.argv
+    assert "do it" in second.last.argv[-1]  # the resume context is passed through
+
+
+def test_orphan_wait_after_a_reboot_is_resumed_by_observe(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True, boot="A"))
+    second = PidClaude(pid=777, finish="resumed work")
+    p2 = _ports(rig, second, state, lambda pid: True, boot="A")
+    run = _start(p2)
+    assert "orphan_wait" in run
+    p2.implementer.boot_id = lambda: "B"
+    assert p2.implementer.observe(run)["state"] == "completed" and second.launches == 1
+
+
+def test_same_boot_alive_pid_other_host_and_missing_boot_id_still_wait(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True, boot="A"))
+    same = PidClaude()
+    assert "still alive" in _start(_ports(rig, same, state, lambda pid: True, boot="A"))["orphan_wait"]
+    store = belt_claude.RunStore(state)
+    rec = store.get("r1")
+    store.put("r1", {**rec, "host": "elsewhere"})
+    other = PidClaude()
+    assert "liveness unknown" in _start(_ports(rig, other, state, lambda pid: False, boot="B"))["orphan_wait"]
+    store.put("r1", {k: v for k, v in rec.items() if k != "boot_id"})
+    old = PidClaude()
+    assert "still alive" in _start(_ports(rig, old, state, lambda pid: True, boot="B"))["orphan_wait"]
+    unknown = PidClaude()
+    store.put("r1", rec)
+    assert "still alive" in _start(_ports(rig, unknown, state, lambda pid: True, boot=None))["orphan_wait"]
+    assert same.launches == other.launches == old.launches == unknown.launches == 0
