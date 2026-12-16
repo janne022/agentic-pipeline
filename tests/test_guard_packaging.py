@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+import agentic_pipeline as _REAL_PACKAGE
+
 ROOT = Path(__file__).resolve().parents[1]
 SHIM = ROOT / "plugins" / "pipeline-guard" / "__init__.py"
 PUSH_MAIN = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}}
@@ -82,6 +84,21 @@ def test_adapter_loads_canonical_module():
 
     assert guard_adapter._load_plugin() is guard_plugin
     assert guard_adapter._load_plugin() is guard_adapter._load_plugin()
+
+
+def _is_pkg_key(name: str) -> bool:
+    return name == "agentic_pipeline" or name.startswith("agentic_pipeline.") or name.startswith("hermes_plugins")
+
+
+@pytest.fixture(autouse=True)
+def _restore_sys_modules():
+    """Put the agentic_pipeline entries of sys.modules back exactly, dropping any a test added."""
+    saved = {n: m for n, m in sys.modules.items() if _is_pkg_key(n)}
+    yield
+    for name in [n for n in sys.modules if _is_pkg_key(n) and n not in saved]:
+        del sys.modules[name]
+    sys.modules.update(saved)
+    assert sys.modules["agentic_pipeline"] is _REAL_PACKAGE
 
 
 def _load_shim_without_src(monkeypatch):
@@ -149,3 +166,7 @@ def test_shim_exposes_the_canonical_public_names(monkeypatch):
     for name in ("register", "RULE_IDS", "push_base", "_on_pre_tool_call", "_push_invocations",
                  "_msys_drive_path", "_EXTENSION_DIRS"):
         assert getattr(shim, name) is getattr(guard_plugin, name), name
+
+
+def test_real_package_is_in_sys_modules_after_shim_tests():
+    assert sys.modules.get("agentic_pipeline") is _REAL_PACKAGE

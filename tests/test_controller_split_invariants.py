@@ -396,6 +396,16 @@ mock.patch("os.path.exists")
     assert _patched_globals_in_source(source) == set()
 
 
+def test_patched_globals_scanner_ignores_a_local_named_controller():
+    source = '''
+def t(tmp):
+    controller = Controller(tmp)
+    controller.x = 1
+    del controller.y
+'''
+    assert _patched_globals_in_source(source) == set()
+
+
 def test_append_journal_scanner_accepts_and_refuses_forms():
     padding = "x=1, " * 200  # event_type sits more than 600 characters into the call
     ok = f'self._append_journal(conn, {padding} event_type="FEATURE_CREATED")\nself._append_journal(c, event_type=event_type)'
