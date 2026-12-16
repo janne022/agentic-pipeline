@@ -39,7 +39,8 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        a ``decision_required`` that is not a spec ambiguity, an unknown
                        feature state, or ``max_qa_rounds`` review rounds with defects
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
-budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded
+budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
+                       repeats with no change (#684), or the harness reports a usage limit (#684)
 oracle_correction      ``plan_retry`` says ``test_correction_required``
 =====================  =====================================================================
 
@@ -84,11 +85,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import agent_render, testing_contracts
+from . import agent_render, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
 from .controller import Controller, ControllerError
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
+WAIT_CATEGORIES = ("INFRA_WAIT", "CI_WAIT")  # controller error categories that mean "wait", not "refused" (#667)
 PARKED_STATES = ("PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED", "CANCELLED")
 WORK_STATES = ("READY", "ACTIVE", "QA_DEFECTS")
 POLL_SECONDS = 30
@@ -324,6 +326,11 @@ class Belt:
             return self._stop("owner_decision", None, f"QA found defects in {self.st['qa_rounds']} rounds",
                               "review the QA defects and decide: fix the contract, accept, or cancel",
                               {"qa_rounds": self.st["qa_rounds"]})
+        seen = self.st.setdefault("verified_ids", [])  # #669: what to re-verify when a later commit moves the head
+        fresh = [x["id"] for x in _milestones(f) if x["state"] == "VERIFIED" and x["id"] not in seen]
+        if fresh:
+            seen.extend(fresh)
+            self._save()
         for wanted, action in ((_WORKING_STATES, self._work), (("VERIFYING",), self._verify)):
             m = next((m for m in _milestones(f) if m["state"] in wanted), None)
             if m is not None:
@@ -370,6 +377,11 @@ class Belt:
             plan = self.ctl.plan_retry(self.fid, mid)
             action = plan.get("action")
             if plan.get("retry"):
+                idle = self._no_progress(mid, plan)
+                if idle:  # #684: a no-budget failure repeated without any change
+                    return self._stop("budget_exhausted", mid, idle,
+                                      f"read the worker output for {mid} and fix why the worker makes no change; "
+                                      f"raising the budget will not help", plan)
                 same = self._unchanged_retry(mid, plan)
                 if same:
                     return self._stop("budget_exhausted", mid, same,
@@ -392,6 +404,21 @@ class Belt:
         return (f"no change since attempt {len(sigs) - 1}: same head, same failing checks "
                 f"({', '.join(last['ids'])} on {last['head'][:12]})")
 
+    def _no_progress(self, mid: str, plan: dict) -> str | None:
+        """#684: a failure that consumed no budget, twice on the same head with the same failing ids."""
+        sigs = self.st.get("failure_sigs", {}).get(mid, [])
+        if plan.get("classification") == "product" or len(sigs) < 2:
+            return None
+        prev, last = sigs[-2], sigs[-1]
+        if not last["head"] or (prev["head"], prev["ids"]) != (last["head"], last["ids"]):
+            return None
+        if not (prev.get("result", True) and last.get("result", True)):  # an unknown/no-result run proves nothing
+            return None
+        d = self.st.get("dispatch") or {}
+        output = str((d.get("failure") or {}).get("output", "")) if d.get("milestone_id") == mid else ""
+        return (f"worker made no change since attempt {len(sigs) - 1} (same head {last['head'][:8]}, same failing "
+                f"checks); last worker output: {output[:300]}")
+
     def _outside_milestone(self, f: dict, m: dict, failure: dict) -> str | None:
         """#677: the reason when every failing id lies outside the milestone's cases and its invariants' cases."""
         ids = {str(i).strip() for i in failure.get("failing_ids") or () if str(i).strip()}
@@ -405,6 +432,24 @@ class Belt:
             return None
         return (f"failing check(s) {', '.join(sorted(ids))} (layer {failure.get('layer') or 'unknown'}, environment "
                 f"{failure.get('environment') or 'unknown'}) are not part of milestone {m['id']}; no worker change can fix them")
+
+    @staticmethod
+    def _empty_layer(f: dict, m: dict, strategy: dict, code: int | None) -> tuple[str, str, list[str]] | None:
+        """#667: (layer, message, case ids) when the failed check is an invariant layer run that collected no test (exit 5)."""
+        checks = strategy.get("checks") or []
+        if code == 5 and len(checks) == 1:
+            index = 0
+        elif code is not None and code >= verify_sequence.EMPTY_BASE:
+            index = code - verify_sequence.EMPTY_BASE
+        else:
+            return None
+        layer = checks[index].get("layer") if 0 <= index < len(checks) else None
+        if layer not in testing_contracts.INVARIANT_LAYERS:
+            return None
+        ids = testing_contracts.invariant_layers((f.get("contract") or {}).get("invariants"), m["id"]).get(layer) or []
+        text = "; ".join(f"invariant {i} demands layer {layer} but no test is marked {layer}" for i in ids) or (
+            f"layer {layer} is demanded but no test is marked {layer}")
+        return layer, text, list(checks[index].get("case_ids") or [])
 
     def _failure_detail(self, mid: str) -> str:
         d = self.st.get("dispatch") or {}
@@ -526,11 +571,17 @@ class Belt:
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
             self._save()
+        if obs.get("harness_limit"):  # #684: the harness refuses further work; no attempt, no second worker
+            limit = str(obs["harness_limit"])
+            return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
+                              f"wait for the harness limit to reset ({limit}), then run apipe run again",
+                              {"harness_limit": limit})
         if obs.get("state") != "completed":
             d["failure"] = {"failing_ids": list(obs.get("failing_ids") or []), "output": str(obs.get("output", ""))[:4000],
                             "infrastructure_error": bool(obs.get("infrastructure_error")),
                             "oracle_invalid": bool(obs.get("oracle_invalid")),
                             "spec_ambiguous": bool(obs.get("spec_ambiguous")), "recorded": False,
+                            "no_result": bool(obs.get("no_result")),
                             "head_sha": obs.get("head_sha"), "changed_paths": list(obs.get("changed_paths") or []),
                             "tests_run": list(obs.get("tests_run") or [])}
             self._save()
@@ -610,13 +661,91 @@ class Belt:
             sigs = self.st.setdefault("failure_sigs", {}).setdefault(mid, [])
             if all(s["run_id"] != d["run_id"] for s in sigs):  # a re-filed failure is one attempt
                 sigs.append({"run_id": d["run_id"], "head": fl.get("head_sha") or f["head_sha"],
-                             "ids": sorted(set(map(str, fl["failing_ids"])))})
+                             "ids": sorted(set(map(str, fl["failing_ids"]))),
+                             "result": not fl.get("no_result")})  # #684: only a run that ended in a real result counts
         fl["recorded"] = True
         self._save()
 
     # -- verification -----------------------------------------------------------
+    def _execute(self, f: dict, m: dict, strategy: dict, plan: dict) -> dict | None:
+        """Run one milestone's independent verification; the failure it reports, or None when it passed."""
+        failure = None
+        try:
+            res = self.ctl.run_independent_milestone_verification(
+                self.fid, m["id"], **plan, expected_revision=f["revision"],
+                idempotency_key=self._key("verify", m["id"], f["revision"]))
+        except ControllerError as exc:
+            failure = {"failing_ids": [], "output": str(exc)}
+            diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
+            empty = self._empty_layer(f, m, strategy, code) if exc.code == "verification_command_failed" else None
+            if code and code >= verify_sequence.EMPTY_BASE:  # a case check that exited 5: a plain failure of that check
+                code -= verify_sequence.EMPTY_BASE - verify_sequence.FAIL_BASE
+            hit = diagnose(strategy, code) if diagnose and exc.code == "verification_command_failed" and code else None
+            if empty:  # #667: the oracle lacks the test its invariant demands; no worker change can add it
+                failure = {"failing_ids": empty[2], "output": empty[1], "layer": empty[0], "oracle_invalid": True,
+                           "outside": empty[1]}  # `outside` is what the stop summary quotes
+            elif hit:  # a multi-check plan: name the layer that failed and its case ids
+                failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}",
+                           "layer": hit["layer"]}
+        else:
+            v = res.get("verification") or {}
+            if v.get("passed") is False:
+                failure = {"failing_ids": list(v.get("failing_ids") or []), "output": str(v.get("output", "")),
+                           **{k: bool(v.get(k)) for k in ("oracle_invalid", "infrastructure_error", "spec_ambiguous")}}
+        return failure
+
+    def _stale_earlier(self, f: dict, m: dict) -> list[dict]:
+        """#669: milestones the belt saw VERIFIED whose evidence a later head invalidated (the controller sends them
+        back to QUEUED with no verified head), in dependency order. Never the milestone being verified."""
+        seen = set(self.st.get("verified_ids", ()))
+        stale = {x["id"]: x for x in _milestones(f) if x["state"] == "QUEUED" and x["id"] in seen and x["id"] != m["id"]}
+        ordered: list[dict] = []
+        while stale:
+            ready = [x for x in stale.values() if not any(d in stale for d in x.get("depends_on") or ())]
+            if not ready:  # a cycle cannot be ordered: the controller refuses it later, keep the listed order
+                ready = list(stale.values())[:1]
+            for x in ready:
+                ordered.append(stale.pop(x["id"]))
+        return ordered
+
+    def _reverify_earlier(self, f: dict, m: dict) -> tuple[dict, bool, RunResult | None]:
+        """Run the independent verification of every earlier milestone on the new head before ``m``. A failure
+        names the milestone, its failing case ids and the new commit, and is filed as a failed attempt of ``m``."""
+        for earlier in self._stale_earlier(f, m):
+            strategy = self._strategy(f, earlier)
+            try:
+                plan = self.verifier.plan(f, earlier, strategy)
+                failure = self._execute(f, earlier, strategy, plan)
+            except testing_contracts.ContractError as exc:
+                plan, failure = {}, {"failing_ids": [], "output": f"verification refused: {exc}"}
+            if failure is not None:
+                head = f["head_sha"]
+                ids = ", ".join(map(str, failure.get("failing_ids") or ())) or "none named"
+                d = self.st.get("dispatch")
+                if not d or d["milestone_id"] != m["id"] or d.get("failure"):
+                    d = self.st["dispatch"] = {"milestone_id": m["id"], "run_id": f"recovered-{m['id']}-r{f['revision']}",
+                                               "lease_id": None}
+                d["failure"] = {
+                    "head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
+                    "infrastructure_error": bool(failure.get("infrastructure_error")), "oracle_invalid": False,
+                    "spec_ambiguous": bool(failure.get("spec_ambiguous")),
+                    "failing_ids": list(failure.get("failing_ids") or []),
+                    "output": (f"earlier milestone {earlier['id']} fails on the new commit {head}; failing case ids: "
+                               f"{ids}; layer {failure.get('layer') or plan.get('layer') or 'unknown'}; "
+                               f"{failure.get('output', '')}")}
+                self._save()
+                self._file_failure(d)
+                return f, True, self._refused_wait(self.ctl.get_feature(self.fid))
+            f = self.ctl.get_feature(self.fid)  # the revision moved
+        return f, False, None
+
     def _verify(self, f: dict, m: dict) -> RunResult | None:
         mid, failure = m["id"], None
+        if self._stale_earlier(f, m):
+            f, failed, stopped = self._reverify_earlier(f, m)
+            if failed:  # m is not verified: the failure is its attempt, the loop plans the retry
+                return stopped
+            m = next(x for x in _milestones(f) if x["id"] == mid)
         strategy = self._strategy(f, m)
         try:
             plan = self.verifier.plan(f, m, strategy)
@@ -630,22 +759,7 @@ class Belt:
             self._save()
             self._file_failure(d)
             return self._refused_wait(self.ctl.get_feature(self.fid))
-        try:
-            res = self.ctl.run_independent_milestone_verification(
-                self.fid, mid, **plan, expected_revision=f["revision"],
-                idempotency_key=self._key("verify", mid, f["revision"]))
-        except ControllerError as exc:
-            failure = {"failing_ids": [], "output": str(exc)}
-            diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
-            hit = diagnose(strategy, code) if diagnose and exc.code == "verification_command_failed" and code else None
-            if hit:  # a multi-check plan: name the layer that failed and its case ids
-                failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}",
-                           "layer": hit["layer"]}
-        else:
-            v = res.get("verification") or {}
-            if v.get("passed") is False:
-                failure = {"failing_ids": list(v.get("failing_ids") or []), "output": str(v.get("output", "")),
-                           **{k: bool(v.get(k)) for k in ("oracle_invalid", "infrastructure_error", "spec_ambiguous")}}
+        failure = self._execute(f, m, strategy, plan)
         if failure is None:
             self.st.get("retry", {}).pop(mid, None)
             self._save()
@@ -690,8 +804,26 @@ class Belt:
         pr = self._pr()
         if pr is None:
             return self._no_pr()
-        self.ctl.request_final_qa(self.fid, head_sha=f["head_sha"], pr_number=pr, expected_revision=f["revision"],
-                                  idempotency_key=self._key("qa-request", f["head_sha"], f["revision"]))
+        try:
+            res = self.ctl.request_final_qa(self.fid, head_sha=f["head_sha"], pr_number=pr,
+                                            expected_revision=f["revision"],
+                                            idempotency_key=self._key("qa-request", f["head_sha"], f["revision"]))
+        except ControllerError as exc:
+            if exc.category in WAIT_CATEGORIES:  # a wait the controller marks as such is not a refusal
+                raise
+            return self._stop("owner_decision", None, f"final QA was refused: {exc.code}: {exc}",
+                              exc.required_action, {"code": exc.code, "category": exc.category})
+        if isinstance(res, dict) and res.get("admitted") is False:
+            # A refusal can move the head (CI_HEAD_OR_PR_CHANGED) and the next request then passes. The same refusal
+            # on the same head twice cannot: each retry journals and bumps the revision under a new key, going nowhere.
+            reasons = [str(r) for r in res.get("reasons") or ()]
+            seen, self.st["qa_refused"] = self.st.get("qa_refused"), [f["head_sha"], reasons]
+            self._save()
+            if seen != [f["head_sha"], reasons]:
+                return None
+            return self._stop("owner_decision", None, f"final QA was refused: {', '.join(reasons) or 'not admitted'}",
+                              "resolve the refusal named here, then run apipe run again",
+                              {"code": reasons[0].split(":")[0] if reasons else "not_admitted", "reasons": reasons})
         return None
 
     def _review(self, f: dict) -> RunResult | None:

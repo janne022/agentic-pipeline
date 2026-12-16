@@ -24,7 +24,7 @@ CASE, SEC_CASE = "note-is-saved", "note-is-saved;tenant-isolated"
 
 def run2_contract() -> dict:
     return {
-        "id": "run-2", "version": 1, "schema_version": 2, "contract_sha256": "a" * 64,
+        "id": "run-2", "version": 1, "schema_version": 2, "contract_sha256": "0" * 64,
         "invariants": [{"id": "INV-1", "statement": "A note keeps its text.", "verification": "review",
                         "milestone_ids": ["M1"], "case_ids": [CASE]}],
         "requirements": [{"id": "REQ-1", "description": "A note is saved and read back.",
@@ -136,7 +136,8 @@ def _own_contracts():
 
 def test_pipeline_v2_p5_contract_approves_through_the_real_controller(tmp_path):
     # P5 approves on main; p1-p4 and p6 are refused there for schema_version / ASVS reasons, not layers.
-    contract = _own_contracts()["pipeline-v2-p5.yaml"]
+    # The file states the frozen delivery.feature digest, not its own hash; approval computes the real one (#674).
+    contract = {**_own_contracts()["pipeline-v2-p5.yaml"], "contract_sha256": "0" * 64}
     ctrl, _repo = _approve(tmp_path, contract)
     assert "P5" in ctrl.get_feature("feat-a")["milestones"]
 

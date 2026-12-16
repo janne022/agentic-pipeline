@@ -196,8 +196,15 @@ reports it first. Fix it by adding a case in that layer, or by changing
 Record independent spec verification. Run the `spec-verifier` subagent against
 the contract, then record its verdict. The verifier must differ from the
 planner, from whoever approved the contract and from every worker. The contract
-hash is in the `approve-contract` output. Any change to the contract makes the
-verdict stale.
+hash is computed by `approve-contract` from the contract text (sha256 of the
+contract without its `contract_sha256` field, as canonical JSON: sorted keys,
+separators `,` and `:`). Leave `contract_sha256` as the all-zero placeholder: it
+is replaced by the computed hash, which the `approve-contract` output and the
+`CONTRACT_APPROVED` journal event carry. A different non-zero value is refused
+as `contract_hash_mismatch`, and `apipe spec lint` reports it as
+`contract-hash-mismatch`. Do not hash the file by hand. Features approved before
+this change keep the hash they were approved with; nothing rewrites stored rows.
+Any change to the contract makes the verdict stale.
 
 ```bash
 apipe controller record-spec-verification --feature <f> --verifier spec-verifier --planner planner --contract-hash <hash> --verdict ACCEPTED --finding "<one finding per flag>"

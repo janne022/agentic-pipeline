@@ -101,7 +101,7 @@ class _Attesting:
 
 
 def planned():
-    return {'id': 'fixture', 'version': 1, 'schema_version': 2, 'contract_sha256': 'a' * 64,
+    return {'id': 'fixture', 'version': 1, 'schema_version': 2, 'contract_sha256': '0' * 64,
             'architecture_notes': ['single sqlite writer'],
             'invariants': [{'id': 'INV-1', 'statement': 'tenants never read each other', 'verification': 'test',
                             'milestone_ids': ['M1'], 'case_ids': ['isolated']}],

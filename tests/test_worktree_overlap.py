@@ -3,12 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from conftest import same_state
 
 from agentic_pipeline.controller import Controller, ControllerError, _worktree_paths_overlap
 
 
 CONTRACT = {
-    "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "c" * 64,
+    "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "0" * 64,
     "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
     "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
     "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"],
@@ -65,11 +66,11 @@ def test_active_writer_blocks_overlapping_paths_but_not_siblings(tmp_path, owner
             ctrl.acquire_lease(feature, "M1", worker_id="worker", run_id="run-" + feature,
                                expected_revision=states[feature]["revision"], idempotency_key="lease-" + feature)
         assert exc.value.code == "worktree_lease_busy"
-        assert ctrl.get_feature(feature) == {
+        assert same_state(ctrl.get_feature(feature), {
             **states[feature],
             "next_safe_action": "WAIT_FOR_WORKTREE_SUPERVISION",  # g0:allow:secrets public state label
             "worktree_hold": "An overlapping worktree has an active lease.",
-        }
+        })
     ctrl.acquire_lease("sibling", "M1", worker_id="worker", run_id="run-sibling",
                        expected_revision=states["sibling"]["revision"], idempotency_key="lease-sibling")
 

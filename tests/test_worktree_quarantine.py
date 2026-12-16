@@ -6,13 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from conftest import same_state
 
 from agentic_pipeline.controller import Controller, ControllerError
 from agentic_pipeline.local_board import board_feature
 
 
 CONTRACT = {
-    "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "c" * 64,
+    "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "0" * 64,
     "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
     "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
     "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"],
@@ -98,7 +99,7 @@ def test_verifier_is_not_launched_or_replayed_without_supervision(tmp_path, monk
                                                   case_ids=["case;one"], layer="unit", environment="test",
                                                   expected_revision=state["revision"], idempotency_key="verify")
     assert denied.value.code == "verification_supervision_unsupported"
-    assert ctrl.get_feature("a") == state
+    assert same_state(ctrl.get_feature("a"), state)
     assert not (tmp_path / ".apipe").exists()
 
 

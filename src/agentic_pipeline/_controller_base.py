@@ -956,7 +956,13 @@ def _traceability_reason(conn: sqlite3.Connection, feature_id: str) -> str | Non
 
 
 def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head_sha: str,
-                                 contract_sha256: str | None) -> None:
+                                 contract_sha256: str | None) -> list[str]:
+    """Invalidate evidence of another head or contract and return the VERIFIED milestones sent back to QUEUED, so a
+    caller can journal them (#669): QUEUED with no verified head is the explicit "re-verify on the new head" state."""
+    invalidated = [r[0] for r in conn.execute(
+        "SELECT milestone_id FROM milestones WHERE feature_id = ? AND state = 'VERIFIED' "
+        "AND (verified_head_sha IS NOT ? OR verified_contract_sha256 IS NOT ?) ORDER BY ordinal",
+        (feature_id, head_sha, contract_sha256))]
     conn.execute(
         "UPDATE evidence_records SET valid = 0 WHERE feature_id = ? AND (head_sha IS NOT ? OR contract_sha256 IS NOT ?)",
         (feature_id, head_sha, contract_sha256),
@@ -967,6 +973,7 @@ def _invalidate_stale_milestones(conn: sqlite3.Connection, feature_id: str, head
         "AND (verified_head_sha IS NOT ? OR verified_contract_sha256 IS NOT ?)",
         (feature_id, head_sha, contract_sha256),
     )
+    return invalidated
 
 
 def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked: set[str] | None = None) -> bool:

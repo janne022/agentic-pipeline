@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import hashlib
+import json
 from pathlib import Path
 
 from . import assets as _assets
@@ -62,6 +63,19 @@ ID = r'[A-Za-z][A-Za-z0-9_.:-]{0,127}'
 CASE_ID = r'[A-Za-z][A-Za-z0-9_.:;-]{0,511}'
 HASH = r'[0-9a-f]{64}'
 SHA = r'[0-9a-f]{40}'
+ZERO_HASH = '0' * 64
+
+
+def contract_hash(contract: dict) -> str:
+    """sha256 of the contract text without its ``contract_sha256`` field (#674).
+
+    Canonical form: ``json.dumps(..., sort_keys=True, separators=(",", ":"))`` as UTF-8
+    (``ensure_ascii`` default). ``approve-contract`` stores this value, never the file's own claim.
+    Features approved before this change keep the hash they were approved with; no row is rewritten.
+    """
+    body = {k: v for k, v in contract.items() if k != 'contract_sha256'}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+
 CORE_LAYERS = ('unit', 'integration', 'browser-e2e', 'bdd-acceptance', 'accessibility', 'visual-regression', 'security')
 # Layers only an invariant's verification method can demand (#147); each has a testing-<layer> skill.
 INVARIANT_LAYERS = ('property-based', 'concurrency', 'recovery', 'model-checking', 'infrastructure-experiment')
@@ -432,14 +446,29 @@ def case_layer_sets(contract: dict | None) -> dict[str, list[str]]:
     return out
 
 
+def case_run_layers(case: str, declared: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """The layers a case runs in, given the layers its coverage rows name (#682).
+
+    The one rule `layer_gaps` (approval) and `bind_milestone_cases` (verification) share. A slug runs in each
+    declared layer (none: no layer, the binder refuses it). A `dotted.module::test` node runs in each declared
+    layer, and in `unit` when no row names a layer for it.
+    """
+    names = [declared] if isinstance(declared, str) else list(declared or [])
+    if '::' in case and not names:
+        return ['unit']
+    return names
+
+
 def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
                          layers: dict[str, str | list[str]] | None = None) -> dict:
-    """The strategy with the milestone's own cases run, each in the check of its layer (#656, #659, #676).
+    """The strategy with the milestone's own cases run, each in the check of its layer (#656, #659, #676, #682).
 
-    A `dotted.module::test` id is a pytest node and runs in the unit check (first check if no unit).
-    A slug id runs in the check of each layer `layers` (see `case_layer_sets`; `case_layers` gives one) lists
-    for it, selected by the `apipe_cases` plugin (`--case`), which fails the run for a slug no test is tagged
+    A case runs in the check of each layer `layers` (see `case_layer_sets`; `case_layers` gives one) lists
+    for it (`case_run_layers`). A `dotted.module::test` id is a pytest node: with no declared layer it runs in
+    the unit check (first check if no unit); one whose declared layers have no check refuses with UNMAPPABLE_CASE.
+    A slug is selected by the `apipe_cases` plugin (`--case`), which fails the run for a slug no test is tagged
     with. A slug with no layer, or no layer with a check, refuses with UNMAPPABLE_CASE naming it.
+    A check given both nodes and slugs runs one pytest argv with both.
     A check no case reaches refuses with `layer_without_cases`: it would run a default case of the pipeline.
     A bound check keeps its layer and environment; its argv becomes one pytest run of its cases and
     its case ids those cases. Other checks keep their commands, so per-layer diagnosis is unchanged.
@@ -455,12 +484,17 @@ def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
     for case in case_ids:
         if isinstance(case, str) and '::' in case:
             case_pytest_node(case, worktree)  # refuses an unmappable node now, naming it
-            indexes = [unit]
+            declared = case_run_layers(case, layers.get(case))
+            if declared == ['unit'] and not layers.get(case):
+                indexes = [unit]
+            else:
+                indexes = [i for i, c in enumerate(checks) if c.get('layer') in declared]
+                if not indexes:
+                    raise ContractError('UNMAPPABLE_CASE', '$.checks', f'a {declared[0]!r} check for case {case!r}', case)
         else:
             if not isinstance(case, str) or not _CASE_SLUG.fullmatch(case):
                 raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case!r} as dotted.module::test_name or a case slug', case)
-            declared = layers.get(case)
-            declared = [declared] if isinstance(declared, str) else list(declared or [])
+            declared = case_run_layers(case, layers.get(case))
             if not declared:
                 raise ContractError('UNMAPPABLE_CASE', '$.coverage', f'case {case!r} with a coverage layer', case)
             indexes = [i for i, c in enumerate(checks) if c.get('layer') in declared]
@@ -526,8 +560,8 @@ def demanded_layers(surfaces: list[str], risk: str, visible_behavior: bool,
 def layer_gaps(contract: dict) -> list[tuple[str, str, list[str]]]:
     """(milestone id, layer, reasons) for each demanded layer in which the milestone has no case (#676).
 
-    A case is in a layer when its coverage row says so; a `module::test` id is a unit case (that is where
-    `bind_milestone_cases` runs it); an invariant-driven layer (a marker run) is met by the demanding
+    A case is in a layer when its coverage row says so; a `module::test` id with no coverage layer is a unit case
+    (`case_run_layers`, shared with `bind_milestone_cases`); an invariant-driven layer (a marker run) is met by the demanding
     invariant's cases. Tolerant of malformed input: what it cannot read is skipped, validation refuses it.
     """
     layers_of = case_layer_sets(contract)
@@ -546,7 +580,7 @@ def layer_gaps(contract: dict) -> list[tuple[str, str, list[str]]]:
         cases = [c for c in (m.get('case_ids') or []) if isinstance(c, str)]
         for layer, why in demanded_layers(surfaces, m.get('risk', 'high'), bool(m.get('visible_behavior', False)),
                                           inv_demand).items():
-            have = {c for c in cases if ('::' in c and layer == 'unit') or layer in layers_of.get(c, ())}
+            have = {c for c in cases if layer in case_run_layers(c, layers_of.get(c))}
             if layer in INVARIANT_LAYERS:
                 have |= {c for i in invariants if i.get('id') in inv_demand.get(layer, []) for c in i.get('case_ids') or []}
             if not have:

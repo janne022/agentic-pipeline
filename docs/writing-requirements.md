@@ -73,7 +73,8 @@ with `-p`, runs `--case <slug>` (repeatable) and registers the marker, so
 `--strict-markers` repos work. A case with no tagged test fails verification
 (exit code 40, naming the case); it never passes. A case with no `coverage`
 layer, or a layer the strategy has no check for, is refused. A
-`dotted.module::test` id still names a test directly and runs in the unit check.
+`dotted.module::test` id still names a test directly: it runs in the check of
+each layer its `coverage` rows name, and in the unit check when none does (#682).
 `apipe spec lint <contract.json> --repo .` advises (`case-no-tagged-test`,
 best effort grep for the marker) about milestone cases no test is tagged with.
 The runner is Python pytest only; other runners are a follow-up. Tests run as

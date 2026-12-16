@@ -270,6 +270,10 @@ def _manifest_default_branch(repo: Path) -> str:
     return ""
 
 
+class PushBaseDecodeError(ValueError):
+    """A ref or branch name behind the push base is not UTF-8 (#613): refuse the push."""
+
+
 def _origin_head_branch(repo: Path) -> str:
     """The branch ``refs/remotes/origin/HEAD`` points at, or ``""``."""
     import subprocess  # push_base only; no rule reaches this
@@ -278,7 +282,10 @@ def _origin_head_branch(repo: Path) -> str:
         out = subprocess.run(
             ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
             cwd=str(repo), capture_output=True, text=True, timeout=20,
+            encoding="utf-8",  # strict: the branch name picks the push's diff base
         )
+    except UnicodeDecodeError as exc:  # fail closed: the caller refuses the push
+        raise PushBaseDecodeError(f"git printed a ref name that is not UTF-8: {exc}") from exc
     except (OSError, subprocess.SubprocessError):
         return ""
     ref = out.stdout.strip()
@@ -296,7 +303,10 @@ def _pr_base_branch(repo: Path) -> str:
         out = subprocess.run(
             ["gh", "pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"],
             cwd=str(repo), capture_output=True, text=True, timeout=20,
+            encoding="utf-8",  # strict: the base name picks the push's diff base
         )
+    except UnicodeDecodeError as exc:  # fail closed: the caller refuses the push
+        raise PushBaseDecodeError(f"gh printed a base name that is not UTF-8: {exc}") from exc
     except (OSError, subprocess.SubprocessError):
         return ""
     base = out.stdout.strip()
@@ -648,7 +658,8 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
 # the original `\bgit\s+push\b` rule refused it.
 _RAW_SEPARATORS_RE = re.compile(r"[\n;&|]")
 # Substitution syntax separates words (`"$(git push ...)"`, backticks).
-_RAW_WORD_BREAKS_RE = re.compile(r"[`()$]")
+# A `(` right after `@` is kept (PowerShell `@(...)` must reach the push check).
+_RAW_WORD_BREAKS_RE = re.compile(r"[`)$]|(?<!@)\(")
 # Quotes and backslashes join: the shell reads `m""ain`, `m'a'in`, `ma\in`
 # and `o"rig"in` as `main` and `origin`, so they are deleted, not split on.
 _RAW_JOINERS_RE = re.compile(r"""["'\\]""")
@@ -743,8 +754,33 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
     return repos + positional, all_refs
 
 
+# A word that is not literal text: a backquote, `$( )`, `<( )`, `>( )`, or a
+# `$VAR`/`${VAR}`/`$env:X` expansion (a bare `$` is what `$(` leaves in a word).
+# #691 adds what the shell expands before git sees the word: a bash brace list
+# `{a,b}` or sequence `{a..b}`, a PowerShell `@(`, a glob (`*`, `?`, `[`) and a
+# leading `~`. Words are matched after quote removal, so a quoted one is refused
+# too (erring toward blocking). `HEAD~1` and `HEAD@{upstream}` stay literal.
+_NON_LITERAL_WORD_RE = re.compile(
+    r"[`$*?\[]|<\(|>\(|@\(|^~|\{[^{}]*(?:,|\.\.)[^{}]*\}")
+
+
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
     """Refuse a push that can update ``origin``'s default branch.
+
+    Threat model (#591): an agent, not a hostile human, that writes
+    ``git push origin $(...)`` or ``git push origin "$B"`` and so pushes to a
+    protected branch without the guard seeing the name. A push whose remote or
+    refspec contains a substitution or a variable is therefore refused outright
+    (only in the structural reading: message text that merely mentions such a
+    push is not widened). Accepted gaps: aliases and git config (``push.default``,
+    ``remote.*.push``) set earlier in the session; a script file that runs a push.
+
+    #691 extends the same refusal to brace expansion (``{main,x}``, ``{a..b}``),
+    PowerShell ``@(...)``, globs (``*``, ``?``, ``[``) and a leading ``~``: no
+    valid ref name contains them and no literal push in the repo uses them.
+    Accepted gaps: expansions the guard's word splitter does not surface (an
+    ``eval`` or a string built in another command) and a glob hidden by an
+    escape the splitter already removed.
 
     Each ``git push`` in the line is parsed the way git reads it: git's own
     global options (``-C dir``, ``-c k=v``) come before ``push``, push options
@@ -762,6 +798,14 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
                  "in a separate command."
                  if isinstance(arguments, _FromUnsplittable) else "")
         positional, all_refs = _push_positionals(arguments)
+        if any(_NON_LITERAL_WORD_RE.search(word) for word in positional):
+            return _block(
+                _RULE_DEFAULT_BRANCH,
+                "refused a git push whose remote or refspec is not literal text (a "
+                "substitution or variable can expand to main, HEAD:main or --all without "
+                "the guard seeing it); write both literally, for example "
+                "`git push origin HEAD:refs/heads/<branch>`." + cause,
+            )
         if "origin" in positional:
             refspecs = positional[positional.index("origin") + 1 :]
         elif not positional:

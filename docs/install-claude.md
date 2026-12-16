@@ -61,6 +61,17 @@ run through `uv run` (`uvx` in release mode): with `uv` missing from `PATH` the
 push is blocked (the guard raises and exits 2, or reports a fail-closed finding
 in release mode).
 
+A push whose remote or any refspec is not literal text is refused (#591): a
+backquote, `$( )`, `<( )`, `$VAR`/`${VAR}` (bash) or `$var`/`$env:X`
+(PowerShell) can expand to `main`, `HEAD:main` or `--all` without the guard
+seeing the name. Write them literally (`git push origin
+HEAD:refs/heads/<branch>`). The same holds for what the shell expands before
+git runs (#691): brace lists and sequences (`{main,x}`, `{a..b}`), PowerShell
+`@(...)`, globs (`*`, `?`, `[`) and a leading `~`; no valid ref name contains
+them. `HEAD~1` and `HEAD@{upstream}` stay literal. Message text that only
+mentions such a push is treated as today. Accepted gaps: aliases and git config (`push.default`,
+`remote.*.push`) set earlier in the session, and a script file that runs a push.
+
 The gates run in the repository that is pushed, which the hook reads from the
 command (`push_directory`): `cd` and `git -C` are followed in order, so the last
 directory counts (`cd a && cd b && git push`, `git -C a -C b push`, `cd a && git
@@ -226,8 +237,12 @@ and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
 `Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
 `general-purpose` spawn is refused). The main session is a call without
 `agent_id`; a session started with `--agent` or the `agent` setting carries that
-agent's name as `agent_type` and is still the main session. Subagent calls are
-never affected. Writes outside the repository (a scratchpad) are allowed. The
+agent's name as `agent_type` and is still the main session. A session started
+as a worker role (`--agent backend-worker` or `frontend-worker`, as the belt
+starts its write worker) is a worker and may edit; the planner (the `agent`
+setting) is still fenced, and the spawn rule is unchanged. Accepted gap: an
+owner who starts `claude --agent backend-worker` by hand can edit, by choice.
+Subagent calls are never affected. Writes outside the repository (a scratchpad) are allowed. The
 spawn rule only fires once the installed hook matcher includes `Agent`.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,

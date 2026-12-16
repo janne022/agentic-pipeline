@@ -14,6 +14,19 @@ from agentic_pipeline import graph_view as _graph_view
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
+_SLIM_KEYS = ("coverage", "invariants", "coverage_count", "invariants_count")
+
+
+def same_state(full: dict, receipt: dict) -> bool:
+    """Compare get_feature with a receipt/snapshot state (#667).
+
+    get_feature carries the contract's full coverage and invariants lists; receipts and
+    journal snapshots carry only their counts. Ignore exactly those four contract keys.
+    """
+    def strip(s: dict) -> dict:
+        return {**s, "contract": {k: v for k, v in s["contract"].items() if k not in _SLIM_KEYS}}
+    return strip(full) == strip(receipt)
+
 
 # --- Spec verification (#148) -------------------------------------------------
 #
@@ -51,7 +64,7 @@ def _auto_spec_verdict(request, monkeypatch):
         try:
             self.record_spec_verification(
                 feature_id, verifier="auto-spec-verifier", planner="auto-planner",
-                contract_hash=contract["contract_sha256"], verdict="ACCEPTED", findings=[])
+                contract_hash=state["contract_sha256"], verdict="ACCEPTED", findings=[])
         except _controller.ControllerError:
             pass
         return state
