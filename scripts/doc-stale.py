@@ -28,6 +28,8 @@ Statuses:
     UNPINNED no fingerprint yet -- run --stamp
     BROKEN   a covered file does not exist (renamed or deleted)
     NOFILES  declares no `covers:` -- nothing to check, which is a doc bug
+    exempt   a decision record (docs/decisions/*.md): it records a choice, not code, so
+             it has no `covers:` and nothing to go stale.
     template not a doc: the template itself, or a doc whose `covers:` are still
              placeholders. Never checked, never stamped -- see _is_template.
 
@@ -130,6 +132,12 @@ def _is_template(path, fm):
     return any("<" in c for c in _covers(fm))
 
 
+def _is_decision_record(path):
+    """Is this file under a `decisions` directory (docs/decisions/*.md)?"""
+    parts = os.path.normpath(path).replace("\\", "/").split("/")
+    return "decisions" in parts[:-1]
+
+
 def _read(path):
     """(frontmatter, body) with undecodable bytes tolerated."""
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -142,6 +150,9 @@ def check_doc(path, root="."):
 
     if _is_template(path, fm):
         return {"doc": rel, "state": "template", "why": "template, not a doc"}
+
+    if _is_decision_record(path) and not _covers(fm):
+        return {"doc": rel, "state": "exempt", "why": "decision record, no `covers:`"}
 
     covers = _covers(fm)
     if not covers:
@@ -232,7 +243,7 @@ def main():
         # `template` is neither ok nor a problem: it is not a doc. Counting it would make
         # the gate permanently red, and a check that always fails is a check that gets
         # ignored.
-        if r["state"] not in ("ok", "template"):
+        if r["state"] not in ("ok", "template", "exempt"):
             bad += 1
 
     if a.json:

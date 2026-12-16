@@ -7,7 +7,7 @@ covers:
   - scripts/doc-stale.py
   - tests/test_doc_stale.py
   - docs/_template.md
-fingerprint: sha256:3e71dbb976c08fb9592e1a3101a4ee1c3160ff230f9b9a212b7b2a487c25ee98
+fingerprint: sha256:bb2e1fdbdd110b9e09bb21ee534e7fb3b01033611ee7098855444201e8dd278a
 ---
 
 # Feature documentation standard

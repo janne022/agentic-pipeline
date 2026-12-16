@@ -56,7 +56,7 @@ covers:
   - scripts/stuck-card-monitor.py
   - scripts/sync-skills.sh
   - scripts/probe_opencode_integration.py
-fingerprint: sha256:ddfc41a52bb474105d59ceef1951587de57fe2789e967b52be8326e1d13728e1
+fingerprint: sha256:1afc66104aa195136cd07332b6a28e4331984472137ce192e21d29b5a96532b7
 ---
 
 # agentic-pipeline software test description
@@ -157,7 +157,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 
 | ID | Test case | Test reference | Expected result |
 | --- | --- | --- | --- |
-| TC-EVD-01 | Graph builds from committed history and refuses missing history | `tests/test_repo_graph_history.py`, `tests/test_graph_projection_real_repo.py` | Missing history is an explicit error, not an empty graph. |
+| TC-EVD-01 | Graph builds from committed history and refuses missing history | `tests/graph_fixture/test_repo_graph_history.py`, `tests/test_graph_projection_real_repo.py` | Missing history is an explicit error, not an empty graph. |
 | TC-EVD-02 | Graph citations, boundaries and consumer evidence are classified | `tests/test_graph_*.py` | Unresolved edges are named; no fabricated relationships. |
 | TC-EVD-03 | Decision records validate and citations resolve | `tests/test_decisions_cli.py`, `tests/test_decision_citation_gate.py`, `tests/test_jev_decide.py` | Unknown citation fails the gate. |
 | TC-EVD-04 | Impact output names unresolved reads | `tests/test_impact.py` | Advisory output, no silent drops. |

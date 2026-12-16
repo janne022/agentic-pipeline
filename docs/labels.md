@@ -8,7 +8,7 @@ covers:
   - .apipe/labels.yaml
   - tests/test_labels.py
   - tests/test_labels_propose.py
-fingerprint: sha256:93606f4fcd5fd66b2bfd003edc6403805d9b82086bef5c018f5b8b804cdfeaf7
+fingerprint: sha256:2e093c03df5b0ed9daeec5e4956880ef07ec1c51a21f104f65887532226a18be
 ---
 
 `apipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
