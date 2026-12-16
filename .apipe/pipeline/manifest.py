@@ -544,6 +544,11 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
     frontend = raw.get("frontend") or {}
     journeys_dir = frontend.get("journeys_dir", ".apipe/journeys")
     axe = frontend.get("axe")
+    if axe is not None:
+        warnings.append(
+            "frontend.axe: reserved, not used yet (no accessibility check reads it); "
+            "the value is parsed and kept"
+        )
     if axe is None:
         axe = "node" in [s for s in (raw.get("stacks") or []) if isinstance(s, str)]
 
