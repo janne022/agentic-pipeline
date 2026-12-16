@@ -508,7 +508,10 @@ def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
     for index, check in enumerate(checks):
         layer = check.get('layer')
         if (index not in per_check and layer not in INVARIANT_LAYERS and isinstance(layer, str)
-                and layer in LAYERS and check.get('command_argv') == default_layer_argv(layer)):
+                and layer in LAYERS
+                and (check.get('command_argv') == default_layer_argv(layer)
+                     or (layer == 'bdd-acceptance'
+                         and check.get('command_argv') in [list(a) for a in BDD_RUNNER_ARGV.values()]))):
             raise ContractError('layer_without_cases', '$.checks',
                                 f"a case of this milestone in layer {check.get('layer')!r}; the strategy demands "
                                 f"that layer and the contract gives it none", None)
