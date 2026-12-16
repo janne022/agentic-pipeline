@@ -37,9 +37,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "agentic_pipeline"
 
 # Left for the guard's own PR (issue #613): security-sensitive, not changed with #558.
-EXCEPTIONS = {
-    "guard_plugin.py": "issue #613 (waits for PR #590)",
-}
+EXCEPTIONS: dict[str, str] = {}  # none left: guard_adapter.py (#638) and guard_plugin.py (#613) are done
 
 # Variable command, and every caller passes git or gh: keeps encoding="utf-8".
 GIT_GH_VARIABLE = {
@@ -227,7 +225,8 @@ def test_rule_catches_a_removed_encoding() -> None:
     # classified as git/gh: needs the encoding
     assert len(find_problems({"a.py": dynamic}, {("a.py", "f"): "x"}, {})[0]) == 1
     assert find_problems({"a.py": forced}, {("a.py", "f"): "x"}, {})[0] == []
-    assert find_problems({"guard_plugin.py": bad}, {}, {})[1] == {"guard_plugin.py"}
+    # no file is exempt any more: guard_plugin.py is checked like any module (#613)
+    assert len(find_problems({"guard_plugin.py": bad}, {}, {})[0]) == 1
     # named as holding non-UTF-8 bytes: not checked
     named = "import subprocess\ndef f():\n    subprocess.run(['git', 'x'], text=True)\n"
     assert find_problems({"a.py": named}, {}, {}, {("a.py", "f"): "x"})[0] == []
@@ -300,6 +299,5 @@ def test_merge_exec_decodes_gh_pr_merge_and_not_the_contents_call() -> None:
 
 def test_only_the_guard_modules_are_named_exceptions() -> None:
     """manifest.py, repo_graph/** and mergedecide.py are checked like any module (#558)."""
-    assert set(EXCEPTIONS) == {"guard_plugin.py"}
-    assert all("#613" in reason for reason in EXCEPTIONS.values())
+    assert not EXCEPTIONS
     assert not NOT_UTF8
