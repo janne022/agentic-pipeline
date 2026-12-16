@@ -648,7 +648,8 @@ def _push_invocations(command: str, depth: int = 0) -> list[list[str]]:
 # the original `\bgit\s+push\b` rule refused it.
 _RAW_SEPARATORS_RE = re.compile(r"[\n;&|]")
 # Substitution syntax separates words (`"$(git push ...)"`, backticks).
-_RAW_WORD_BREAKS_RE = re.compile(r"[`()$]")
+# A `(` right after `@` is kept (PowerShell `@(...)` must reach the push check).
+_RAW_WORD_BREAKS_RE = re.compile(r"[`)$]|(?<!@)\(")
 # Quotes and backslashes join: the shell reads `m""ain`, `m'a'in`, `ma\in`
 # and `o"rig"in` as `main` and `origin`, so they are deleted, not split on.
 _RAW_JOINERS_RE = re.compile(r"""["'\\]""")
@@ -745,7 +746,12 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
 
 # A word that is not literal text: a backquote, `$( )`, `<( )`, `>( )`, or a
 # `$VAR`/`${VAR}`/`$env:X` expansion (a bare `$` is what `$(` leaves in a word).
-_NON_LITERAL_WORD_RE = re.compile(r"[`$]|<\(|>\(")
+# #691 adds what the shell expands before git sees the word: a bash brace list
+# `{a,b}` or sequence `{a..b}`, a PowerShell `@(`, a glob (`*`, `?`, `[`) and a
+# leading `~`. Words are matched after quote removal, so a quoted one is refused
+# too (erring toward blocking). `HEAD~1` and `HEAD@{upstream}` stay literal.
+_NON_LITERAL_WORD_RE = re.compile(
+    r"[`$*?\[]|<\(|>\(|@\(|^~|\{[^{}]*(?:,|\.\.)[^{}]*\}")
 
 
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
@@ -758,6 +764,13 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
     (only in the structural reading: message text that merely mentions such a
     push is not widened). Accepted gaps: aliases and git config (``push.default``,
     ``remote.*.push``) set earlier in the session; a script file that runs a push.
+
+    #691 extends the same refusal to brace expansion (``{main,x}``, ``{a..b}``),
+    PowerShell ``@(...)``, globs (``*``, ``?``, ``[``) and a leading ``~``: no
+    valid ref name contains them and no literal push in the repo uses them.
+    Accepted gaps: expansions the guard's word splitter does not surface (an
+    ``eval`` or a string built in another command) and a glob hidden by an
+    escape the splitter already removed.
 
     Each ``git push`` in the line is parsed the way git reads it: git's own
     global options (``-C dir``, ``-c k=v``) come before ``push``, push options
