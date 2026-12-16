@@ -773,12 +773,17 @@ class Belt:
                                                "lease_id": None}
                 d["failure"] = {
                     "head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
-                    "infrastructure_error": bool(failure.get("infrastructure_error")), "oracle_invalid": False,
+                    "infrastructure_error": bool(failure.get("infrastructure_error")),
+                    "oracle_invalid": bool(failure.get("oracle_invalid")),  # #699: no worker can fix an oracle failure
                     "spec_ambiguous": bool(failure.get("spec_ambiguous")),
                     "failing_ids": list(failure.get("failing_ids") or []),
                     "output": (f"earlier milestone {earlier['id']} fails on the new commit {head}; failing case ids: "
                                f"{ids}; layer {failure.get('layer') or plan.get('layer') or 'unknown'}; "
                                f"{failure.get('output', '')}")}
+                if failure.get("oracle_invalid"):  # the stop summary quotes `outside`: name the milestone, cases, head
+                    d["failure"]["outside"] = (
+                        f"earlier milestone {earlier['id']} fails on the new commit {head} (failing case ids: {ids}): "
+                        f"{failure.get('outside') or 'the oracle is invalid'}; no worker change can fix it")
                 self._save()
                 self._file_failure(d)
                 return f, True, self._refused_wait(self.ctl.get_feature(self.fid))
