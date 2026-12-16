@@ -228,6 +228,33 @@ def test_stored_run_from_another_boot_is_resumed_even_if_the_pid_reads_alive(tmp
     assert "--resume" in second.last.argv
 
 
+def test_resume_after_a_reboot_records_the_new_boot_so_a_later_process_does_not_resume_twice(tmp_path):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True, boot="A"))
+    second = PidClaude(pid=777)  # keeps running
+    _start(_ports(rig, second, state, lambda pid: True, boot="B"))
+    assert second.launches == 1
+    assert belt_claude.RunStore(state).get("r1")["boot_id"] == "B"
+    third = PidClaude(pid=888)  # a new belt process on the same boot; the resumed worker is alive
+    run = _start(_ports(rig, third, state, lambda pid: True, boot="B"))
+    assert third.launches == 0 and "still alive" in run["orphan_wait"]
+
+
+def test_reevaluate_adapter_error_text_is_in_the_wait(tmp_path, monkeypatch):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    _start(_ports(rig, PidClaude(), state, lambda pid: True))
+    p2 = _ports(rig, PidClaude(pid=777), state, lambda pid: True)
+    run = _start(p2)
+    p2.implementer.alive = lambda pid: False
+
+    def boom(*a, **k):
+        raise belt_claude.ClaudeAdapterError("resume_refused", "no session on disk")
+
+    monkeypatch.setattr(p2.implementer.adapter, "recover", boom)
+    obs = p2.implementer.observe(run)
+    assert obs["state"] == "running" and "no session on disk" in obs["waiting_on"]
+
+
 def test_orphan_wait_is_re_evaluated_and_resumed_once_the_pid_is_dead(tmp_path):
     rig, state = Rig(tmp_path), tmp_path / "state"
     _start(_ports(rig, PidClaude(), state, lambda pid: True))

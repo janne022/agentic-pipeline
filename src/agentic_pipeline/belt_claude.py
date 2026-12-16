@@ -113,10 +113,13 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
-def read_boot_id() -> str | None:
+CONTEXT_CAP = 20_000  # chars of resume context kept per run in the run store
+
+
+def read_boot_id()-> str | None:
     """This machine's boot id (stripped), or None where it cannot be read."""
     try:
-        path = Path("/proc").joinpath("sys", "kernel", "random", "boot_id")
+        path = Path("/proc/sys/kernel/random/boot_id")  # g0:allow:secrets #686 boot_id path, not a credential
         text = path.read_text(encoding="utf-8").strip()
     except OSError:
         return None
@@ -227,7 +230,7 @@ class ClaudeImplementer:
         stored["pid"] = self.adapter.process_id(record)
         stored["host"] = host
         stored["boot_id"] = boot
-        stored["context"] = context  # kept in the run store so a later observe can resume with it
+        stored["context"] = context[-CONTEXT_CAP:]  # kept in the run store so a later observe can resume with it
         try:
             self.store.put(run_id, stored)
         except (ClaudeAdapterError, OSError) as exc:  # the launching entry stays: restarts will wait, not relaunch
@@ -269,7 +272,9 @@ class ClaudeImplementer:
         except ClaudeAdapterError as exc:
             return {**public, **self._wait_record(run_id, f"run {run_id} could not be resumed ({exc})")}
         if rec.get("resumed"):
-            self.store.put(run_id, {**stored, "pid": self.adapter.process_id(run_id), "resumed": True})
+            # the new pid belongs to this boot: record it, or a later process would see the old boot id again
+            self.store.put(run_id, {**stored, "pid": self.adapter.process_id(run_id), "resumed": True,
+                                    "boot_id": now})
         return public
 
     def observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
@@ -302,8 +307,8 @@ class ClaudeImplementer:
             if not stored or not stored.get("session_id"):
                 return None
             return self._known(run_id, stored, str(stored.get("context") or ""))
-        except ClaudeAdapterError:
-            return None
+        except ClaudeAdapterError as exc:  # fail closed, but say why
+            return self._wait_record(run_id, f"run {run_id} could not be re-checked ({exc})")
 
     def _observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
         try:
