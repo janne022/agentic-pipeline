@@ -517,6 +517,12 @@ and nothing comes from the target. A missing `apipe-guard` blocks the call
 user runs the install themselves (the committed files differ per machine, so
 use `apipe install claude --force` after a pull, or keep the files uncommitted).
 
+The `apipe-dev` `wsl_pytest` tool runs in a WSL distro. By default that is
+distro `hermes-runner`, user `dev`; set `APIPE_DEV_WSL_DISTRO` and
+`APIPE_DEV_WSL_USER` in the MCP server's environment to use your own. A value
+must match `[A-Za-z0-9._-]+` (not start with `-`); anything else makes
+`wsl_pytest` fail with a clear error.
+
 `apipe update` with no station checkout reads the latest `vX.Y.Z` release of
 `janne022/agentic-pipeline` from the GitHub REST API (`GITHUB_TOKEN` is used if
 set), downloads `SHA256SUMS` and the wheel, checks the wheel's sha256 against
