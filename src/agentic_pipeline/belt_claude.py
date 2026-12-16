@@ -113,6 +113,15 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
+def read_boot_id() -> str | None:
+    """This machine's boot id (stripped), or None where it cannot be read."""
+    try:
+        text = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
+
+
 class RunStore:
     """``{run_id: record}`` in one JSON file under the belt state dir, replaced atomically.
 
@@ -171,16 +180,19 @@ class ClaudeImplementer:
     A run id is launched at most once across processes: the run record (session id, worktree,
     start time, pid, and the terminal observation once seen) is persisted in ``store``. A
     recorded run id is never started again; it is reported from the store, resumed with
-    ``--resume`` only when nothing says it ended and its process is gone, and otherwise the
-    belt gets a typed wait that asks the owner to look for an orphan process.
+    ``--resume`` only when nothing says it ended and its process is gone (or the machine rebooted:
+    a different boot id on the same host proves the process ended), and otherwise the belt gets a
+    typed wait that asks the owner to look for an orphan process. ``observe`` looks at such a wait
+    again each time, so a reboot or a dead pid is noticed without a new ``start``.
     """
 
     def __init__(self, adapter: ClaudeAdapter, project: Path, run: Runner, *, sleep: Callable[[float], None],
                  clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS, store: RunStore,
-                 alive: Callable[[int], bool] = pid_alive, supervised: bool = False) -> None:
+                 alive: Callable[[int], bool] = pid_alive, supervised: bool = False,
+                 boot_id: Callable[[], str | None] = read_boot_id) -> None:
         self.adapter, self.project, self.run = adapter, Path(project), run
         self.sleep, self.clock, self.exit_wait = sleep, clock, exit_wait
-        self.store, self.alive = store, alive
+        self.store, self.alive, self.boot_id = store, alive, boot_id
         # Workers run under the controller's process supervisor (#666). Only the process that started one can
         # verify that it ended, so a run an earlier belt process started is never resumed or relaunched here.
         self.supervised = supervised
@@ -194,9 +206,10 @@ class ClaudeImplementer:
         except ClaudeAdapterError as exc:
             return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
         owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id, "worktree": str(self.project)}
-        host = socket.gethostname()
+        host, boot = socket.gethostname(), self.boot_id()
         try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
-            self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host})
+            self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host,
+                                       "boot_id": boot})
         except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
             return self._wait_record(run_id, f"run {run_id} was not launched: the run store could not be written "
                                              f"({type(exc).__name__})")
@@ -212,6 +225,8 @@ class ClaudeImplementer:
                                              "feature_id", "milestone_id", "lease_id")}
         stored["pid"] = self.adapter.process_id(record)
         stored["host"] = host
+        stored["boot_id"] = boot
+        stored["context"] = context  # kept in the run store so a later observe can resume with it
         try:
             self.store.put(run_id, stored)
         except (ClaudeAdapterError, OSError) as exc:  # the launching entry stays: restarts will wait, not relaunch
@@ -226,7 +241,7 @@ class ClaudeImplementer:
                                                   f"before running `apipe run` again"}
 
     def _known(self, run_id: str, stored: dict[str, Any], context: str) -> dict[str, Any]:
-        public = {k: v for k, v in stored.items() if k not in ("pid", "terminal")}
+        public = {k: v for k, v in stored.items() if k not in ("pid", "terminal", "context")}
         if stored.get("terminal"):
             return {**public, "terminal": stored["terminal"]}
         if self.adapter.knows(run_id):  # same process: the adapter holds the live record
@@ -238,7 +253,10 @@ class ClaudeImplementer:
             return {**public, **self._wait_record(
                 run_id, f"run {run_id} has a launch record but no session or pid; claude may have been started")}
         other_host = bool(stored.get("host")) and stored["host"] != socket.gethostname()
-        if type(pid) is not int or other_host or self.alive(pid):
+        now, then = self.boot_id(), stored.get("boot_id")
+        # A different boot id on the same host proves the recorded process ended, whatever its pid reads now.
+        rebooted = not other_host and bool(now) and bool(then) and now != then
+        if not rebooted and (type(pid) is not int or other_host or self.alive(pid)):
             why = ("pid unknown" if type(pid) is not int else
                    f"pid {pid} was recorded on host {stored['host']}; liveness unknown" if other_host else
                    f"pid {pid} is still alive")
@@ -257,7 +275,13 @@ class ClaudeImplementer:
         if run.get("start_error"):
             return {**_failed(f"claude run did not start: {run['start_error']}", infrastructure=True), "no_result": True}
         if run.get("orphan_wait"):
-            return {"state": "running", "waiting_on": run["orphan_wait"]}
+            again = self._reevaluate(run)
+            if again is None:
+                return {"state": "running", "waiting_on": run["orphan_wait"]}
+            if again.get("orphan_wait"):
+                return {"state": "running", "waiting_on": again["orphan_wait"]}
+            run = {**run, **again}
+            run.pop("orphan_wait", None)
         stored = run.get("terminal") or (self.store.get(str(run.get("run_id"))) or {}).get("terminal")
         if stored:
             return dict(stored)
@@ -268,6 +292,17 @@ class ClaudeImplementer:
             if rec is not None:
                 self.store.put(rec["run_id"], {**rec, "terminal": result})
         return result
+
+    def _reevaluate(self, run: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Look at a waiting run again (#686): resumed, still waiting, or None when nothing is recorded."""
+        run_id = str(run.get("run_id"))
+        try:
+            stored = self.store.get(run_id)
+            if not stored or not stored.get("session_id"):
+                return None
+            return self._known(run_id, stored, str(stored.get("context") or ""))
+        except ClaudeAdapterError:
+            return None
 
     def _observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
         try:

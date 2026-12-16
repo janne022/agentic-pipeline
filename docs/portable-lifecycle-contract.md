@@ -225,6 +225,12 @@ default). A belt that exits while a worker may still run, or is started again af
 ran, reports that the hold cannot be released by a new process, starts no second
 worker, and does not go on.
 
+One addition that changes none of the above (#686): the run store records the machine's
+boot id next to the pid and host. A different boot id on the same host is proof that a
+recorded worker ended, so the belt resumes it through the existing resume path instead of
+waiting on a pid that may have been reused. Unknown boot ids, other hosts and unknown pids
+still wait.
+
 A hold refuses the operation with a `ControllerError`. `to_dict()` returns its
 `code`, `category`, `retryable` and `required_action`. Holds are checked by
 `acquire_lease`, `approve_contract`, `schedule_next_milestone`,
