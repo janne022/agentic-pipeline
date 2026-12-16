@@ -906,7 +906,7 @@ gates:
   e2e:       { cmd: "pnpm -C web test:e2e", services: ["api", "db"] }
 frontend:
   journeys_dir: ".apipe/journeys"
-  axe: true
+  axe: true                    # reserved: parsed, no check reads it yet (a warning says so)
 conventions:
   js_package_manager: pnpm     # pnpm | npm | yarn | bun | auto (default pnpm)
   python_env: uv               # uv | pip | poetry | conda | auto (default uv)
