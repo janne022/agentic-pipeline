@@ -139,6 +139,45 @@ def test_a_non_literal_remote_or_refspec_is_refused(command, repo, monkeypatch, 
     assert "HEAD:refs/heads/<branch>" in err
 
 
+# #691: expansions the shell does before git sees the words: brace expansion,
+# PowerShell `@(...)`, globs and a leading `~`. None is valid in a literal ref
+# name or used by any literal push in the repo's docs, so all are refused.
+SHELL_EXPANSIONS = [
+    f"{PUSH} origin {{main,x}}",
+    f"{PUSH} origin HEAD:refs/heads/{{main,x}}",
+    f"{PUSH} origin {{a..b}}",
+    f"{PUSH} {{origin,x}} HEAD:refs/heads/x",
+    f"{PUSH} origin @(Get-X)",
+    f"{PUSH} origin HEAD:refs/heads/@(Get-X)",
+    f"{PUSH} origin ma*",
+    f"{PUSH} origin HEAD:refs/heads/ma?n",
+    f"{PUSH} origin [m]ain",
+    f"{PUSH} origin ~/x",
+    f"{PUSH} ~/r HEAD:refs/heads/x",
+    f"echo hi; {PUSH} origin {{main,x}}",
+    f"bash -c '{PUSH} origin {{main,x}}'",
+]
+
+
+@pytest.mark.parametrize("command", SHELL_EXPANSIONS)
+def test_a_shell_expansion_in_a_push_is_refused(command, repo, monkeypatch, capsys):
+    _no_gates(monkeypatch)
+    code, err = _hook(command, repo, monkeypatch, capsys)
+    assert code == 2
+    assert "not literal text" in err
+    assert "HEAD:refs/heads/<branch>" in err
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin HEAD~1:refs/heads/claude/x",
+    f"{PUSH} origin HEAD@{{upstream}}:refs/heads/claude/x",
+    f"{PUSH} origin HEAD:refs/heads/claude/a-b_c.d",
+])
+def test_literal_refs_with_tilde_or_braces_are_not_widened(command, repo, monkeypatch, capsys):
+    monkeypatch.setattr(guard_adapter, "push_gate_failures", lambda *a, **k: [])
+    assert _hook(command, repo, monkeypatch, capsys) == (0, "")
+
+
 @pytest.mark.parametrize("command", [
     f"{PUSH} origin HEAD:refs/heads/claude/x",
     f"{PUSH} -u origin HEAD:refs/heads/claude/x",
