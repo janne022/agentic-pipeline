@@ -16,7 +16,7 @@ covers:
   - src/agentic_pipeline/ci_verdict.py
   - src/agentic_pipeline/mergedecide.py
   - src/agentic_pipeline/landing.py
-fingerprint: sha256:1e4a0480d0b56ea0de110c6edcbd194d933c032ba834aad14100d4536a21c44a
+fingerprint: sha256:332a37c8054d73866e9c03fec4f93e69dcdd79eff90848f52a73fc735aa03413
 ---
 
 # agentic-pipeline system requirements specification
@@ -410,7 +410,7 @@ These requirements are not implemented. They are tracked by issues #145 through 
 
 ### 6.1 Command line
 
-The primary interface is `apipe` with `check`, `init`, `ci-template`, `board`, `harnesses`, `graph` (`build`, `query`, `view`), `decisions` (`list`, `get`, `set`, `index`, `check`), `deps scan`, `conventions`, `ux-report`, `impact`, `advise`, `probe facts`, `ci-verdict`, `ci-wait`, `merge-decision`, `merge-exec`, `controller`, `opencode`, and `refactor rename` subcommands. Machine-readable commands SHOULD emit JSON.
+The primary interface is `apipe` with `check`, `init`, `ci-template`, `board`, `harnesses`, `graph` (`build`, `query`, `view`), `decisions` (`list`, `get`, `set`, `index`, `check`), `deps scan`, `conventions`, `ux-report`, `impact`, `advise`, `probe facts`, `ci-verdict`, `ci-wait`, `merge-decision`, `merge-exec`, `controller`, `trace`, `run`, `architecture`, `opencode`, and `refactor rename` subcommands. Machine-readable commands SHOULD emit JSON.
 
 `refactor` and `opencode` are dispatched before the top-level parser and therefore do not appear in `apipe --help`; their own help is authoritative. This is a presentation gap, not a capability gap.
 
