@@ -544,6 +544,7 @@ class Belt:
             if self.hold_note and self.hold_note not in why:
                 why = f"{why}; {self.hold_note}"
             return RunResult("waiting", waiting_on=why)
+        self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
             self._save()
@@ -568,6 +569,23 @@ class Belt:
             summary=str(obs.get("output") or "worker completed"),
             expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("verify-request", run_id))
         return None
+
+    def _record_usage(self, usage: Any, key: str, milestone_id: str | None) -> None:
+        """#670: record what the harness reported so the quota ceilings see it; idempotent per run (dedup key).
+
+        A run that reported nothing records nothing. The telemetry columns cannot hold "not measured" for a
+        number, so a field the harness left out takes the column's neutral default and the cost says NOT_MEASURED.
+        """
+        if not isinstance(usage, dict) or not usage:
+            return
+        tin, tout = usage.get("input_tokens"), usage.get("output_tokens")
+        self.ctl.record_telemetry(
+            self.fid, dedup_key=f"belt-usage:{self.fid}:{key}", milestone_id=milestone_id,
+            model=str(usage.get("model") or self.harness), provider=self.harness,
+            calls=int(usage["turns"]) if usage.get("turns") is not None else 1,
+            prompt_tokens=int(tin or 0), completion_tokens=int(tout or 0),
+            wall_time_seconds=float(usage.get("wall_time_seconds") or 0.0),
+            known_cost_dollars=usage.get("cost_usd"))
 
     def _poll_worker(self, run: dict) -> dict | None:
         self._worker_note = None
@@ -728,6 +746,7 @@ class Belt:
             return self._no_pr()
         head = f["head_sha"]
         r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
+        self._record_usage(r.get("usage"), f"review:{r.get('run_id') or head}", None)
         self.ctl.record_review_verdict(
             self.fid, head_sha=head, verdict=r["verdict"], reviewer=r.get("reviewer", "qa-judge"),
             defects=r.get("defects") or None, review_content=r.get("review_content", ""),

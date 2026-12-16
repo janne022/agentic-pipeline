@@ -315,6 +315,12 @@ class ClaudeImplementer:
             obs = self.adapter.observe(run)
         except ClaudeAdapterError as exc:
             return {**_failed(f"claude adapter refused the run: {exc}", infrastructure=True), "no_result": True}
+        out = self._observe_obs(run, obs)
+        if obs.get("usage") and out.get("state") != "running":  # #670: the belt records what the harness reported
+            out["usage"] = dict(obs["usage"])
+        return out
+
+    def _observe_obs(self, run: Mapping[str, Any], obs: dict[str, Any]) -> dict[str, Any]:
         state = obs.get("state")
         if state == "running":
             return {"state": "running"}
@@ -439,13 +445,14 @@ class ClaudeQA:
             else:
                 self.adapter.cancel(run)
                 return parse_review("", head_sha) | {"defects": [f"qa-judge run {run_id} timed out; not an approval"]}
+            extra = {"run_id": run_id, **({"usage": dict(obs["usage"])} if obs.get("usage") else {})}  # #670
             if obs.get("state") != "completed":
-                return parse_review("", head_sha) | {
+                return parse_review("", head_sha) | extra | {
                     "defects": [f"qa-judge run ended {obs.get('state')}; not an approval"]}
             text = self.adapter.build_receipt(run, outcome="completed", observed=obs).get("output_excerpt") or ""
         except ClaudeAdapterError as exc:
             return parse_review("", head_sha) | {"defects": [f"qa-judge run failed: {exc}; not an approval"]}
-        return parse_review(text, head_sha)
+        return parse_review(text, head_sha) | extra
 
 
 class ClaudeCI:
