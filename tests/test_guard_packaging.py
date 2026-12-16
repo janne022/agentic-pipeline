@@ -118,6 +118,30 @@ def test_shim_registers_hook_and_matches_canonical(monkeypatch, tmp_path):
     assert got == guard_plugin._on_pre_tool_call(tool_name="terminal", args=args)
 
 
+@pytest.mark.parametrize("body", [
+    "raise ImportError('boom inside guard_plugin')",
+    "import agentic_pipeline_no_such_dependency",
+])
+def test_shim_propagates_import_errors_inside_guard_plugin(monkeypatch, tmp_path, body):
+    """An import failure inside guard_plugin must not trigger the src fallback."""
+    pkg = tmp_path / "agentic_pipeline"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "guard_plugin.py").write_text(body + "\n", encoding="utf-8")
+    src = str((ROOT / "src").resolve())
+    kept = [p for p in sys.path if str(Path(p or ".").resolve()) != src]
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *kept])
+    for name in [n for n in sys.modules if n == "agentic_pipeline" or n.startswith("agentic_pipeline.")]:
+        monkeypatch.delitem(sys.modules, name)
+    spec = importlib.util.spec_from_file_location(
+        "hermes_plugins.pipeline_guard_shim_err", SHIM, submodule_search_locations=[str(SHIM.parent)])
+    module = importlib.util.module_from_spec(spec)
+    with pytest.raises(ImportError) as info:
+        spec.loader.exec_module(module)
+    assert not isinstance(info.value, ModuleNotFoundError) or info.value.name == "agentic_pipeline_no_such_dependency"
+    assert src not in [str(Path(p or ".").resolve()) for p in sys.path]
+
+
 def test_shim_exposes_the_canonical_public_names(monkeypatch):
     shim = _load_shim_without_src(monkeypatch)
     from agentic_pipeline import guard_plugin
