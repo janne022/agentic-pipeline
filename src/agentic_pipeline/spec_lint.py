@@ -41,7 +41,7 @@ import json
 import re
 from pathlib import Path
 
-from .testing_contracts import METHOD_LAYERS, WRITE_SURFACES, layer_gap_message, layer_gaps
+from .testing_contracts import METHOD_LAYERS, WRITE_SURFACES, ZERO_HASH, contract_hash, layer_gap_message, layer_gaps
 
 RULES = ('acceptance-not-checkable', 'requirement-no-negative-case', 'transition-no-failure-mode',
          'vague-term', 'invariant-no-method', 'orphan-acceptance-case', 'layer-without-cases')
@@ -148,6 +148,12 @@ def lint(contract: dict) -> list[dict]:
                             layer_gap_message(mid, layer, why),
                             f'add a case to {mid}.case_ids and to a coverage row with layer "{layer}", '
                             f'or change risk/surfaces on purpose (approve-contract refuses this contract)'))
+    stated = contract.get('contract_sha256')
+    if isinstance(stated, str) and stated and stated != ZERO_HASH and stated != contract_hash(contract):
+        computed = contract_hash(contract)
+        out.append(_finding('contract-hash-mismatch', 'warn', '$.contract_sha256',
+                            f'stated hash {stated} differs from the computed hash {computed}; approve-contract refuses it',
+                            f'set contract_sha256 to {computed} or to the all-zero placeholder'))
     return sorted(out, key=lambda f: (f['path'], f['rule'], f['message']))
 
 

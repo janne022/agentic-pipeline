@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import hashlib
+import json
 from pathlib import Path
 
 from . import assets as _assets
@@ -62,6 +63,19 @@ ID = r'[A-Za-z][A-Za-z0-9_.:-]{0,127}'
 CASE_ID = r'[A-Za-z][A-Za-z0-9_.:;-]{0,511}'
 HASH = r'[0-9a-f]{64}'
 SHA = r'[0-9a-f]{40}'
+ZERO_HASH = '0' * 64
+
+
+def contract_hash(contract: dict) -> str:
+    """sha256 of the contract text without its ``contract_sha256`` field (#674).
+
+    Canonical form: ``json.dumps(..., sort_keys=True, separators=(",", ":"))`` as UTF-8
+    (``ensure_ascii`` default). ``approve-contract`` stores this value, never the file's own claim.
+    Features approved before this change keep the hash they were approved with; no row is rewritten.
+    """
+    body = {k: v for k, v in contract.items() if k != 'contract_sha256'}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+
 CORE_LAYERS = ('unit', 'integration', 'browser-e2e', 'bdd-acceptance', 'accessibility', 'visual-regression', 'security')
 # Layers only an invariant's verification method can demand (#147); each has a testing-<layer> skill.
 INVARIANT_LAYERS = ('property-based', 'concurrency', 'recovery', 'model-checking', 'infrastructure-experiment')

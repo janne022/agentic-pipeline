@@ -56,7 +56,7 @@ def _sample_contract(contract_sha: str | None = None) -> dict:
     return {
         "id": "participant-appearance",
         "version": 1,
-        "schema_version": 2, "contract_sha256": contract_sha or ("a" * 64),
+        "schema_version": 2, "contract_sha256": contract_sha or ("0" * 64),
         "invariants": [{"id": "INV-THEME-1", "statement": "Saved themes stay tenant scoped", "verification": "test", "milestone_ids": ["M2"], "case_ids": ["themes;tenant-isolated"]}],
         "requirements": [
             {

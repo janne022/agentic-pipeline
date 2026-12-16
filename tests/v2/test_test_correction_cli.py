@@ -5,6 +5,7 @@ import json
 import subprocess
 
 import pytest
+from agentic_pipeline.testing_contracts import contract_hash as _contract_hash
 
 from agentic_pipeline import local_board, mcp_server
 from agentic_pipeline import test_correction as tc
@@ -40,7 +41,7 @@ def env(tmp_path):
         pass
     e = E()
     e.mod, e.ctrl, e.repo, e.base, e.db, e.root = mod, ctrl, repo, base, db, tmp_path
-    e.contract_hash = contract["contract_sha256"]
+    e.contract_hash = _contract_hash(contract)
     e.diff_hash = tc.correction_diff_hash(repo, base, PATHS)
     return e
 

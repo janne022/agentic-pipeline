@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from agentic_pipeline.testing_contracts import contract_hash as _contract_hash
 
 from agentic_pipeline import controller as ctl
 
@@ -32,7 +33,7 @@ def _setup(tmp_path):
 
 
 def _verify(c, contract, verdict="ACCEPTED", findings=(), verifier="spec-verifier-1", planner="planner-1"):
-    return c.record_spec_verification("f1", verifier=verifier, planner=planner, contract_hash=contract["contract_sha256"],
+    return c.record_spec_verification("f1", verifier=verifier, planner=planner, contract_hash=_contract_hash(contract),
                                       verdict=verdict, findings=list(findings))
 
 
@@ -64,7 +65,7 @@ def test_non_accepted_verdict_blocks_dispatch(tmp_path, verdict):
 def test_accepted_verdict_unblocks_and_is_recorded(tmp_path):
     c, contract = _setup(tmp_path)
     rec = _verify(c, contract)
-    assert (rec["verdict"], rec["schema_version"], rec["contract_hash"]) == ("ACCEPTED", 2, contract["contract_sha256"])
+    assert (rec["verdict"], rec["schema_version"], rec["contract_hash"]) == ("ACCEPTED", 2, _contract_hash(contract))
     assert rec["contract_version"] == contract["version"]
     assert _lease(c)["lease"]["milestone_id"] == "M1"
 
@@ -82,7 +83,7 @@ def test_contract_change_makes_verdict_stale(tmp_path):
     c, contract = _setup(tmp_path)
     _verify(c, contract)
     changed = copy.deepcopy(contract)
-    changed["contract_sha256"] = "b" * 64
+    changed["requirements"][0]["description"] += " (changed)"
     c.approve_contract("f1", contract=changed, expected_revision=c.get_feature("f1")["revision"], approver="owner",
                        idempotency_key="k-reapprove")
     with pytest.raises(ctl.ControllerError) as e:
@@ -138,7 +139,7 @@ def test_implementer_cannot_be_the_recorded_verifier(tmp_path):
 def test_malformed_verdicts_are_refused(tmp_path, verdict, findings, code):
     c, contract = _setup(tmp_path)
     with pytest.raises(ctl.ControllerError) as e:
-        c.record_spec_verification("f1", verifier="v", planner="p", contract_hash=contract["contract_sha256"],
+        c.record_spec_verification("f1", verifier="v", planner="p", contract_hash=_contract_hash(contract),
                                    verdict=verdict, findings=findings)
     assert _code(e) == code
 
@@ -181,3 +182,78 @@ def test_padded_contract_approver_cannot_verify(tmp_path):
     with pytest.raises(ctl.ControllerError) as e:
         _verify(c, contract, verifier="owner")
     assert _code(e) == "spec_verifier_not_independent"
+
+
+# --- the stored hash is computed from the contract text (#674) ---
+
+ZERO = "0" * 64
+
+
+def _approve(tmp_path, feature, contract, key):
+    repo = tmp_path / f"repo-{feature}"
+    head = _init_git_repo(repo)
+    c = ctl.Controller(tmp_path / "c.db", supervisor=ATTESTING)
+    c.create_feature(feature, repository=TEST_REPO, worktree_path=str(repo), branch="b", base_sha=head,
+                     idempotency_key=f"create-{key}")
+    return c, c.approve_contract(feature, contract=contract, expected_revision=1, approver="owner",
+                                 idempotency_key=f"approve-{key}")
+
+
+def test_contract_hash_pins_the_canonical_form():
+    doc = {"id": "x", "version": 1, "requirements": [{"id": "R", "description": "é"}], "contract_sha256": "f" * 64}
+    assert _contract_hash(doc) == "b0e94c4c6afa0eaf687e67e87635f294d11f924af01be1d38d3be9c31a8f403a"
+
+
+def test_zero_placeholder_is_replaced_by_the_computed_hash_everywhere(tmp_path):
+    contract = _sample_contract()
+    contract["contract_sha256"] = ZERO
+    c, state = _approve(tmp_path, "f1", contract, "a")
+    computed = _contract_hash(contract)
+    assert computed != ZERO and state["contract_sha256"] == computed
+    assert c.get_feature("f1")["contract_sha256"] == computed
+    with sqlite3.connect(tmp_path / "c.db") as db:
+        rows = db.execute("SELECT contract_hash FROM journal_events WHERE event_type = 'CONTRACT_APPROVED'").fetchall()
+    assert rows == [(computed,)]
+
+
+def test_absent_hash_is_also_computed(tmp_path):
+    contract = _sample_contract()
+    del contract["contract_sha256"]
+    _, state = _approve(tmp_path, "f1", contract, "a")
+    assert state["contract_sha256"] == _contract_hash(contract)
+
+
+def test_wrong_nonzero_hash_is_refused_naming_both_values(tmp_path):
+    contract = _sample_contract()
+    contract["contract_sha256"] = "b" * 64
+    with pytest.raises(ctl.ControllerError) as e:
+        _approve(tmp_path, "f1", contract, "a")
+    assert _code(e) == "contract_hash_mismatch"
+    assert "b" * 64 in e.value.required_action and _contract_hash(contract) in e.value.required_action
+
+
+def test_correct_stated_hash_is_accepted(tmp_path):
+    contract = _sample_contract()
+    contract["contract_sha256"] = _contract_hash(contract)
+    _, state = _approve(tmp_path, "f1", contract, "a")
+    assert state["contract_sha256"] == contract["contract_sha256"]
+
+
+def test_contracts_differing_in_one_requirement_get_different_hashes_and_verdicts_do_not_cross(tmp_path):
+    one, two = _sample_contract(), _sample_contract()
+    one["contract_sha256"] = two["contract_sha256"] = ZERO
+    two["requirements"][0]["description"] += " and more"
+    c, s1 = _approve(tmp_path, "f1", one, "a")
+    repo2 = tmp_path / "repo-f2"
+    head = _init_git_repo(repo2)
+    c.create_feature("f2", repository=TEST_REPO, worktree_path=str(repo2), branch="b2", base_sha=head,
+                     idempotency_key="create-b")
+    s2 = c.approve_contract("f2", contract=two, expected_revision=1, approver="owner", idempotency_key="approve-b")
+    assert s1["contract_sha256"] != s2["contract_sha256"]
+    with pytest.raises(ctl.ControllerError) as e:
+        c.record_spec_verification("f2", verifier="v", planner="p", contract_hash=s1["contract_sha256"],
+                                  verdict="ACCEPTED", findings=[])
+    assert _code(e) == "stale_spec_verification"
+    with pytest.raises(ctl.ControllerError) as e:
+        c.record_spec_verification("f2", verifier="v", planner="p", contract_hash=ZERO, verdict="ACCEPTED", findings=[])
+    assert _code(e) == "stale_spec_verification"
