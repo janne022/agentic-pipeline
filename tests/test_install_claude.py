@@ -922,3 +922,49 @@ def test_doctor_is_clean_for_one_guard_entry_and_an_unrelated_hook(target):
     data["hooks"]["PreToolUse"].append(UNRELATED)
     path.write_text(json.dumps(data))
     assert doctor(target) == 0
+
+
+def _installed_ok(target: Path) -> None:
+    assert install(target) == 0
+    commit_manifest(target)
+    assert doctor(target) == 0
+
+
+def _add_role(target: Path, tools: str) -> None:
+    (target / ".claude" / "agents" / "zz-probe.md").write_text(
+        f"---\nname: zz-probe\ntools: Read, {tools}\n---\nbody\n", encoding="utf-8")
+
+
+def test_doctor_role_mcp_reachable_and_toolless_role_no_finding(target, capsys):
+    _installed_ok(target)
+    _add_role(target, "mcp__apipe__graph_definition, mcp__apipe-dev__wsl_pytest")
+    assert doctor(target) == 0
+    assert "zz-probe" not in capsys.readouterr().out
+
+
+def test_doctor_role_mcp_unconfigured_server(target, capsys):
+    _installed_ok(target)
+    _add_role(target, "mcp__ghost__thing")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "zz-probe" in out and "mcp__ghost__thing" in out and "'ghost'" in out
+
+
+def test_doctor_role_mcp_unknown_apipe_tool(target, capsys):
+    _installed_ok(target)
+    _add_role(target, "mcp__apipe__no_such_tool")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "zz-probe" in out and "mcp__apipe__no_such_tool" in out and "no tool" in out
+
+
+def test_doctor_role_mcp_third_party_configured(target, capsys):
+    _installed_ok(target)
+    path = target / ".mcp.json"
+    data = json.loads(path.read_text())
+    data["mcpServers"]["other"] = {"command": "x"}
+    path.write_text(json.dumps(data))
+    _add_role(target, "mcp__other__anything")
+    assert doctor(target) == 0
