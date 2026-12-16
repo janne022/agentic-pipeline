@@ -11,7 +11,7 @@ exclude-newer = "2026-09-22T00:00:00Z"
 
 [[package]]
 name = "agentic-pipeline"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
