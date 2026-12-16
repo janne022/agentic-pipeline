@@ -13,6 +13,7 @@ from claude_fake import FakeClaude  # noqa: E402
 from test_belt_real_e2e import FID, _Implementer, _rig  # noqa: E402
 from test_verify_slug_cases import SAVED, TESTS  # noqa: E402
 
+from agentic_pipeline import belt  # noqa: E402
 from agentic_pipeline import claude_adapter as ca  # noqa: E402
 
 pytestmark = pytest.mark.real_spec_verification
@@ -20,7 +21,7 @@ pytestmark = pytest.mark.real_spec_verification
 RESULT_LINE = (
     '{"type":"result","subtype":"success","is_error":false,"duration_ms":21129,"num_turns":12,'
     '"total_cost_usd":0.1534135,"usage":{"input_tokens":12,"output_tokens":3295,"cache_read_input_tokens":109155,'
-    '"cache_creation_input_tokens":27381},"result":"done","session_id":"5107537a-23cf-4b52-b723-56a6861285b6"}')  # g0:allow:secrets #670 recorded stream line, not a credential
+    '"cache_creation_input_tokens":27381},"result":"done","session_id":"00000000-0000-4000-8000-000000000001"}')
 
 
 class _Reporting(_Implementer):
@@ -71,6 +72,7 @@ def test_adapter_reports_no_usage_for_a_result_without_usage_fields(tmp_path):
 
 def test_a_worker_over_the_wall_time_ceiling_stops_the_next_dispatch_naming_ceiling_and_value(tmp_path):
     _, ctrl, run = _rig(tmp_path)
+    run.quota = {"max_calls": 400, "max_wall_time_seconds": 1800.0, "max_tokens": 2_000_000}
     _with(run, usage={"wall_time_seconds": 2000.0, "turns": 3, "input_tokens": 10, "output_tokens": 20}, fail=True)
     res = run.run(FID)
     assert res.outcome == "decision" and res.decision.reason == "budget_exhausted", res.render()
@@ -80,6 +82,36 @@ def test_a_worker_over_the_wall_time_ceiling_stops_the_next_dispatch_naming_ceil
     totals = ctrl.get_telemetry(FID)["totals"]
     assert totals["wall_time_seconds"] == 2000.0 and totals["calls"] == 3 and totals["total_tokens"] == 30
     assert totals["cost"] == "NOT_MEASURED"
+
+
+def test_a_realistic_worker_run_then_a_failure_does_not_stop_the_retry(tmp_path):
+    _, ctrl, run = _rig(tmp_path)
+    _with(run, usage={"wall_time_seconds": 2100.0, "turns": 45, "input_tokens": 10_000, "output_tokens": 20_000},
+          fail=True)
+    res = run.run(FID)
+    # the run ends on the retry budget (3 attempts), not on a quota ceiling: every retry was dispatched
+    assert "Quota ceiling" not in "\n".join(res.render()), res.render()
+    assert ctrl.get_telemetry(FID)["totals"]["calls"] == 45 * 3
+
+
+def test_a_long_final_qa_review_does_not_block_a_later_milestone_dispatch(tmp_path):
+    _, ctrl, run = _rig(tmp_path)
+    run.fid = FID
+    run.quota = {"max_calls": 400, "max_wall_time_seconds": 1800.0, "max_tokens": 2_000_000}
+    run._record_usage({"wall_time_seconds": 99999.0, "turns": 9999}, "review:qa-long", belt.FINAL_QA_KEY)
+    assert ctrl.get_telemetry(FID)["events_count"] == 1
+    assert ctrl.check_quota_ceilings(FID, "M1", ceilings=run.quota)["exceeded"] is False
+
+
+def test_the_quota_defaults_and_the_environment_overrides():
+    assert belt.quota_from_env({}) == {"max_calls": 400, "max_wall_time_seconds": 14400.0, "max_tokens": 2_000_000}
+    q = belt.quota_from_env({"APIPE_BELT_MAX_CALLS": "5", "APIPE_BELT_MAX_WALL_TIME_SECONDS": "60.5",
+                             "APIPE_BELT_MAX_TOKENS": "9"})
+    assert q == {"max_calls": 5, "max_wall_time_seconds": 60.5, "max_tokens": 9}
+    with pytest.raises(belt.BeltConfigError):
+        belt.quota_from_env({"APIPE_BELT_MAX_CALLS": "0"})
+    with pytest.raises(belt.BeltConfigError):
+        belt.quota_from_env({"APIPE_BELT_MAX_TOKENS": "lots"})
 
 
 def test_a_run_without_usage_records_nothing_and_trips_no_ceiling(tmp_path):
@@ -120,5 +152,5 @@ def test_the_reviewer_usage_is_recorded_once_per_review_run(tmp_path):
         "run_id": "qa-1", "usage": {"wall_time_seconds": 4.0, "turns": 2}}})()
     assert run.run(FID).outcome == "merge_decision"
     assert ctrl.get_telemetry(FID)["totals"]["wall_time_seconds"] == 4.0
-    run._record_usage({"wall_time_seconds": 4.0, "turns": 2}, "review:qa-1", None)  # a restart re-observing it
+    run._record_usage({"wall_time_seconds": 4.0, "turns": 2}, "review:qa-1", belt.FINAL_QA_KEY)  # a restart re-observing it
     assert ctrl.get_telemetry(FID)["events_count"] == 1

@@ -58,6 +58,15 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
   least one hour). Set the worker wait for the longest milestone you expect.
+- **Quota ceilings (#670).** The belt records the usage each worker and reviewer
+  reports and checks, before each milestone dispatch, the totals of that milestone
+  summed over its retries. Defaults: `APIPE_BELT_MAX_CALLS` 400 (turns),
+  `APIPE_BELT_MAX_WALL_TIME_SECONDS` 14400 (4 h), `APIPE_BELT_MAX_TOKENS` 2000000
+  (input + output; cache tokens are not counted). A total at or over a ceiling stops
+  the run with `budget_exhausted`, naming the ceiling and the measured value. Usage
+  the harness did not report is not measured and counts as nothing. Final-QA reviewer
+  usage is recorded but belongs to no milestone, so it never blocks a dispatch. A
+  value that is not a positive number exits 2 with `quota_invalid`.
 - **Reviewer.** The `qa-judge` run holds no lease, so it is started as a plain child
   of the belt in the belt's session, with a process group of its own, and leaves no
   worktree hold.
