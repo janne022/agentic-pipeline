@@ -87,6 +87,10 @@ FINDING_KEYS = ("id", "severity", "class", "escaped_from", "found_at", "disposit
 # legacy keys (defect_id, description, category) stay accepted as they were.
 STRUCTURED_MARKERS = ("class", "escaped_from", "found_at", "disposition", "severity", "evidence", "summary")
 _EVIDENCE = re.compile(r"[^\s:][^:\n]*:\d+(?:[-–]\d+)?")
+# Optional finding-level evidence strength (#477), weakest to strongest: the strongest evidence
+# the reviewer has for the finding. Missing is valid and counted as "unknown" by the report.
+EVIDENCE_LEVELS = ("said", "line", "reasoned", "ran", "reproduced")
+_RAN_OR_ABOVE = EVIDENCE_LEVELS[EVIDENCE_LEVELS.index("ran"):]
 
 
 def is_structured(defect: Any) -> bool:
@@ -118,6 +122,8 @@ def validate_finding(finding: Any) -> list[str]:
         for item in ev:
             if not isinstance(item, str) or not _EVIDENCE.fullmatch(item.strip()):
                 errs.append(f"evidence entry is not file:line: {item!r}")
+    if "level" in finding and finding["level"] not in EVIDENCE_LEVELS:
+        errs.append(f"unknown evidence level {finding['level']!r} (expected one of {', '.join(EVIDENCE_LEVELS)})")
     return errs
 
 
@@ -521,7 +527,15 @@ def build_report(verdicts: list[dict], findings: list[dict], labels: list[dict])
         rounds[n] += 1
         if vs[0]["verdict"] == "APPROVE":
             first_approved += 1
+    levels = Counter()
+    for f in findings:
+        lv = f.get("level") or (f.get("structured") or {}).get("level")
+        levels[lv if lv in EVIDENCE_LEVELS else "unknown"] += 1
+    ran = sum(levels[x] for x in _RAN_OR_ABOVE)
     return {
+        "evidence_levels": {"counts": {k: levels[k] for k in (*EVIDENCE_LEVELS, "unknown")},
+                            "ran_or_above": ran, "of": len(findings),
+                            "share": round(ran / len(findings), 3) if findings else 0.0},
         "verdicts": len(verdicts), "prs": len(prs), "findings": len(findings),
         "labelled": len(joined), "unlabelled": len(findings) - len(joined),
         "by_class": dict(sorted(by_class.items(), key=lambda kv: (-kv[1], kv[0]))),
@@ -559,6 +573,9 @@ def render_report(rep: dict) -> str:
             + ", ".join(f"{k}: {v}" for k, v in rep["rounds_to_approval"].items())]
     a = rep["approved_round_1"]
     out.append(f"approved in round 1: {a['prs']}/{a['of']} ({a['share']:.1%})")
+    el = rep["evidence_levels"]
+    out.append("evidence levels: " + ", ".join(f"{k} {v}" for k, v in el["counts"].items()))
+    out.append(f"evidence at ran or above: {el['ran_or_above']}/{el['of']} ({el['share']:.1%})")
     return "\n".join(out) + "\n"
 
 
@@ -599,7 +616,7 @@ def controller_dataset(db: Path) -> tuple[list[dict], list[dict], list[dict]]:
                 continue
             fid = f"{vid}.{d['id']}"
             findings.append({"id": fid, "pr": feature, "verdict": vid, "severity": d["severity"],
-                             "text": d["summary"], "refs": list(d["evidence"])})
+                             "text": d["summary"], "refs": list(d["evidence"]), "level": d.get("level")})
             labels.append(finding_label(dict(d, id=fid)))
     return verdicts, findings, labels
 

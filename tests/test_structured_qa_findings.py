@@ -70,6 +70,34 @@ def test_validate_finding_rejects_bad_fields(field, value, needle):
     assert any(needle in e for e in rf.validate_finding(bad))
 
 
+@pytest.mark.parametrize("level", ["said", "line", "reasoned", "ran", "reproduced"])
+def test_validate_finding_accepts_each_evidence_level(level):
+    assert rf.validate_finding(dict(BLOCKING, level=level)) == []
+
+
+def test_validate_finding_level_is_optional_and_unknown_rejected():
+    assert "level" not in BLOCKING and rf.validate_finding(BLOCKING) == []
+    errs = rf.validate_finding(dict(BLOCKING, level="maybe"))
+    assert any("unknown evidence level 'maybe'" in e for e in errs)
+
+
+def test_report_share_of_findings_at_ran_or_above(tmp_path, capsys):
+    fs = [dict(BLOCKING, id="A", level="ran"), dict(BLOCKING, id="B", level="reproduced"),
+          dict(ADVISORY, id="C", level="line"), dict(ADVISORY, id="D")]
+    comments = [{"id": 1, "html_url": "https://github.com/o/r/pull/130#c1",
+                 "issue_url": "https://api.github.com/repos/o/r/issues/130",
+                 "created_at": "2026-11-16T10:00:00Z", "body": _verdict(_block(fs))}]
+    v, f, _fu, _u = rf.harvest(comments)
+    rf.write_jsonl(tmp_path / "verdicts.jsonl", v)
+    rf.write_jsonl(tmp_path / "raw.jsonl", f)
+    assert rf.report_main(tmp_path, True) == 0
+    el = json.loads(capsys.readouterr().out)["evidence_levels"]
+    assert el["counts"] == {"said": 0, "line": 1, "reasoned": 0, "ran": 1, "reproduced": 1, "unknown": 1}
+    assert (el["ran_or_above"], el["of"], el["share"]) == (2, 4, 0.5)
+    assert rf.report_main(tmp_path, False) == 0
+    assert "evidence at ran or above: 2/4 (50.0%)" in capsys.readouterr().out
+
+
 def test_validate_finding_rejects_missing_field_and_non_object():
     missing = {k: v for k, v in BLOCKING.items() if k != "class"}
     assert rf.validate_finding(missing)
