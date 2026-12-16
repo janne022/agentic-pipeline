@@ -480,6 +480,10 @@ class ClaudeAdapter:
                 "--strict-mcp-config", "--append-system-prompt", definition["instructions"]]
         if self.mcp_config:
             argv += ["--mcp-config", self.mcp_config]
+        if definition["access"] != "read-only" and definition.get("name"):
+            # The session is then a worker for the guard's main-thread fence (#683); a missing
+            # .claude/agents/<role>.md is claude's concern at launch, not the argv's.
+            argv += ["--agent", definition["name"]]
         if model:
             argv += ["--model", model]
         return argv + ["--", prompt]
