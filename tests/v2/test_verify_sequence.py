@@ -24,9 +24,11 @@ def _state(ctrl) -> str:
 
 
 def test_run_all_stops_at_first_failure_and_names_it():
-    ok, bad = [sys.executable, "-c", "pass"], [sys.executable, "-c", "raise SystemExit(5)"]
+    ok, bad = [sys.executable, "-c", "pass"], [sys.executable, "-c", "raise SystemExit(3)"]
+    empty = [sys.executable, "-c", "raise SystemExit(5)"]
     assert verify_sequence.run_all([ok, ok]) == 0
     assert verify_sequence.run_all([ok, bad, ok]) == verify_sequence.FAIL_BASE + 1
+    assert verify_sequence.run_all([ok, empty, bad]) == verify_sequence.EMPTY_BASE + 1  # no test collected (#667)
     assert verify_sequence.run_all([["definitely-not-a-command-646"]]) == verify_sequence.FAIL_BASE
     assert verify_sequence.run_all([]) == 2 and verify_sequence.run_all([[]]) == 2
     assert verify_sequence.main(["not json"]) == 2 and verify_sequence.main([]) == 2
