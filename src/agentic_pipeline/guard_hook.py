@@ -21,7 +21,11 @@ the project work tree (rule W) and a main-session ``Agent``/``Task`` spawn of
 anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
 (rule S). The main session is a call without ``agent_id``; a session started
 with ``--agent`` or the ``agent`` setting carries that agent's name as
-``agent_type`` and is still the main session. Subagent calls are never fenced. The target's
+``agent_type`` and is still the main session. Rule W lets a main session whose
+``agent_type`` is a worker role (``WORKER_ROLES``, as the belt starts it with
+``--agent backend-worker``, #683) edit: it is a worker; the planner is still
+fenced, and rule S is unchanged. Accepted gap: an owner who starts
+``claude --agent backend-worker`` by hand can edit, by choice. Subagent calls are never fenced. The target's
 ``.apipe/pipeline.yaml`` ``claude: {main_thread_writes: allow}`` opts out; an
 unreadable manifest keeps the fence on. The fence fails closed when git
 cannot answer (missing, timeout, any error other than "not a git repository")
@@ -58,6 +62,7 @@ WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})
 ALLOWED_SPAWNS = frozenset(REQUIRED_ROLES + OPTIONAL_ROLES
                            + ("Explore", "Plan", "claude-code-guide", "web-fetch"))
+WORKER_ROLES = frozenset({"backend-worker", "frontend-worker"})
 WRITE_REFUSAL = (
     "pipeline-guard: the main session orchestrates and does not edit the repository "
     "itself. Delegate this change to a frontend-worker or backend-worker subagent "
@@ -164,6 +169,8 @@ def main_thread_fence(payload: Any) -> str | None:
     if not isinstance(tool_input, dict):
         tool_input = {}
     if tool in WRITE_TOOLS:
+        if payload.get("agent_type") in WORKER_ROLES:
+            return None  # a session started as a worker role (the belt's --agent) may edit (#683)
         top = _project_toplevel(payload)
         if top is not None and _fence_opted_out(top):
             return None

@@ -53,6 +53,20 @@ def test_start_runs_in_worktree_with_role_flags(tmp_path):
     assert "--model" in argv  # manifest claude_model "sonnet" for backend-worker
 
 
+@pytest.mark.parametrize("role", ["backend-worker", "frontend-worker"])
+def test_write_worker_argv_names_its_agent(tmp_path, role):
+    _, adapter = make(tmp_path)
+    argv = adapter.command(ca.role_configuration(role), "p", "s", resume=False, model=None)
+    assert flag(argv, "--agent") == role
+    assert argv.index("--agent") < argv.index("--") == len(argv) - 2
+
+
+def test_read_only_argv_has_no_agent(tmp_path):
+    _, adapter = make(tmp_path)
+    argv = adapter.command(ca.role_configuration("qa-judge"), "p", "s", resume=False, model=None)
+    assert "--agent" not in argv
+
+
 def test_mcp_role_tools_are_not_builtin_tools():
     cfg = ca.role_configuration("frontend-worker")
     assert "mcp__Claude_Browser__navigate" in cfg["tools"]  # g0:allow:secrets #311 tool name, not a secret
