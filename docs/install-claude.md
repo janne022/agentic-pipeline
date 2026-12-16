@@ -65,8 +65,11 @@ A push whose remote or any refspec is not literal text is refused (#591): a
 backquote, `$( )`, `<( )`, `$VAR`/`${VAR}` (bash) or `$var`/`$env:X`
 (PowerShell) can expand to `main`, `HEAD:main` or `--all` without the guard
 seeing the name. Write them literally (`git push origin
-HEAD:refs/heads/<branch>`). Message text that only mentions such a push is
-treated as today. Accepted gaps: aliases and git config (`push.default`,
+HEAD:refs/heads/<branch>`). The same holds for what the shell expands before
+git runs (#691): brace lists and sequences (`{main,x}`, `{a..b}`), PowerShell
+`@(...)`, globs (`*`, `?`, `[`) and a leading `~`; no valid ref name contains
+them. `HEAD~1` and `HEAD@{upstream}` stay literal. Message text that only
+mentions such a push is treated as today. Accepted gaps: aliases and git config (`push.default`,
 `remote.*.push`) set earlier in the session, and a script file that runs a push.
 
 The gates run in the repository that is pushed, which the hook reads from the
