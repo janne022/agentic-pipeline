@@ -28,6 +28,7 @@ from .gherkin import GherkinError, parse_feature_bytes
 from .ir import EdgeRecord, FileFacts, GraphEdge, GraphNode, NodeRecord
 from .stepdefs import extract_step_nodes
 from .steps import StepLinks, derive_steps, steps_unchanged
+from .endpoints import derive_endpoints
 from .tested_by import derive_tested_by
 
 IGNORED_PARTS = {
@@ -75,6 +76,10 @@ class ExtractedGraph:
     # matched nothing, one definition or several, derived the same way (see
     # `steps.derive_steps`).
     steps: StepLinks = StepLinks()
+    # `endpoint` nodes with their EXPOSES / CALLS edges (see `endpoints`), derived
+    # for the whole snapshot on every build; the store replaces them as a unit.
+    endpoint_nodes: tuple[NodeRecord, ...] = ()
+    endpoint_edges: tuple[EdgeRecord, ...] = ()
 
 
 def tier_a_available() -> bool:
@@ -330,6 +335,7 @@ def extract_repository(
 
     declared, declared_nodes = _declared_pass(repo, service, all_paths, prior, files)
     known = {p: k for p in all_paths if (k := files.get(p) or prior.get(p)) is not None}
+    endpoint_nodes, endpoint_edges = derive_endpoints(repo, service, all_paths, known)
     return ExtractedGraph(
         repo=repo,
         service=service,
@@ -344,6 +350,8 @@ def extract_repository(
         declared_features=declared,
         declared_nodes=declared_nodes,
         tested_by_edges=derive_tested_by(service, all_paths, known),
+        endpoint_nodes=endpoint_nodes,
+        endpoint_edges=endpoint_edges,
         steps=(
             StepLinks(unchanged=True)
             if incremental and steps_unchanged(prior, files, removed)

@@ -35,6 +35,7 @@ from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
 from .tested_by import CAVEAT as TESTED_BY_CAVEAT
 from .steps import STEP_DEFINED_BY, StepLinks
+from .endpoints import ENDPOINT, EXPOSES, PASS_NAME as ENDPOINT_PASS
 from .tested_by import TESTED_BY, is_test_file, top_level_ids
 
 _LOG = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class GraphStore:
             self._replace_doc_edges(extracted.doc_edges)
             self._replace_declared(extracted)
             self._replace_tested_by(extracted.tested_by_edges)
+            self._replace_endpoints(extracted)
             self._replace_steps(extracted.steps)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
@@ -128,6 +130,7 @@ class GraphStore:
         self._replace_doc_edges(extracted.doc_edges)
         self._replace_declared(extracted)
         self._replace_tested_by(extracted.tested_by_edges)
+        self._replace_endpoints(extracted)
         self._replace_steps(extracted.steps)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
@@ -197,6 +200,36 @@ class GraphStore:
                     _json(edge.props),
                 ]
                 for edge in doc_edges
+            ],
+        )
+
+    def _replace_endpoints(self, extracted: ExtractedGraph) -> None:
+        """Install the endpoint nodes and their EXPOSES / CALLS edges as a unit.
+
+        Derived over the whole snapshot (a route joins a server file and a
+        client file), so the old set goes and the derived set comes in. A
+        snapshot written before this pass simply has none until the next build.
+        """
+        self.connection.execute("DELETE FROM nodes WHERE type = ?", [ENDPOINT])
+        self.connection.execute(
+            "DELETE FROM edges WHERE type = ? OR (type = 'CALLS' AND pass_name = ?)",
+            [EXPOSES, ENDPOINT_PASS],
+        )
+        self._insert_rows(
+            "nodes",
+            [
+                [n.id, n.name, n.type, n.service, n.lang, n.file, None, None, _json(n.props)]
+                for n in extracted.endpoint_nodes
+                if _storable([n.id, n.name])
+            ],
+        )
+        self._insert_rows(
+            "edges",
+            [
+                [e.src, e.dst, e.type, e.resolved, e.confidence, e.pass_name,
+                 e.span_start, e.span_end, _json(e.props)]
+                for e in extracted.endpoint_edges
+                if _storable([e.src, e.dst])
             ],
         )
 
