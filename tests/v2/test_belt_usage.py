@@ -20,7 +20,7 @@ pytestmark = pytest.mark.real_spec_verification
 RESULT_LINE = (
     '{"type":"result","subtype":"success","is_error":false,"duration_ms":21129,"num_turns":12,'
     '"total_cost_usd":0.1534135,"usage":{"input_tokens":12,"output_tokens":3295,"cache_read_input_tokens":109155,'
-    '"cache_creation_input_tokens":27381},"result":"done","session_id":"5107537a-23cf-4b52-b723-56a6861285b6"}')
+    '"cache_creation_input_tokens":27381},"result":"done","session_id":"5107537a-23cf-4b52-b723-56a6861285b6"}')  # g0:allow:secrets #670 recorded stream line, not a credential
 
 
 class _Reporting(_Implementer):
