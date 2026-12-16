@@ -37,6 +37,9 @@ class AttestingSupervisor:
 ATTESTING = AttestingSupervisor()
 
 
+from conftest import same_state as _same_state
+
+
 def _controller():
     import importlib.util
     assert importlib.util.find_spec("agentic_pipeline.controller"), "P2 controller module is missing"
@@ -321,7 +324,7 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
             artifacts=artifact, expected_revision=state["revision"], idempotency_key="blocked")
     assert blocked.value.code == "milestone_dependency_unsatisfied"
     assert not (repo / "executed").exists()
-    assert ctrl.get_feature("feat-verify-deps") == state
+    assert _same_state(ctrl.get_feature("feat-verify-deps"), state)
     leased = ctrl.acquire_lease("feat-verify-deps", "M1", worker_id="worker", run_id="run",
                                 expected_revision=state["revision"], idempotency_key="lease")
     with pytest.raises(ctrl_mod.ControllerError) as active:
@@ -339,7 +342,7 @@ def test_verification_enforces_dependencies_and_current_receipts(tmp_path):
             case_ids=M1_CASE_IDS, layer="unit", environment="python-unit",
             artifacts=artifact, expected_revision=released["revision"], idempotency_key="mutating")
     assert changed_source.value.code == "verification_source_changed"
-    assert ctrl.get_feature("feat-verify-deps") == released
+    assert _same_state(ctrl.get_feature("feat-verify-deps"), released)
     subprocess.run(["git", "restore", "app.txt"], cwd=repo, check=True)
     args = dict(command_argv=[sys.executable, "-c", "pass"], case_ids=M1_CASE_IDS,
                 layer="unit", environment="python-unit", artifacts=artifact,
@@ -441,7 +444,7 @@ def test_cached_verification_refuses_unrecorded_source_change(tmp_path, change):
     with pytest.raises(ctrl_mod.ControllerError) as stale:
         ctrl.run_independent_milestone_verification("cached", "M1", **args)
     assert stale.value.code == "stale_verification_receipt"
-    assert ctrl.get_feature("cached") == verified
+    assert _same_state(ctrl.get_feature("cached"), verified)
 
 
 @pytest.mark.parametrize("change", ["tampered", "missing", "traversal", "symlink"])
@@ -489,7 +492,7 @@ def test_cached_verification_revalidates_ignored_artifacts(tmp_path, change):
         ctrl.run_independent_milestone_verification("cached-artifact", "M1", **args)
     assert stale.value.code == "stale_verification_receipt"
     assert stale.value.field_path in {"$.artifacts", "$.idempotency_key"}
-    assert ctrl.get_feature("cached-artifact") == verified
+    assert _same_state(ctrl.get_feature("cached-artifact"), verified)
 
 
 def test_generated_receipt_replay_allows_only_its_own_untracked_file(tmp_path):
@@ -661,7 +664,7 @@ def test_verifier_refuses_artifact_or_source_changes_during_command(tmp_path, ch
               artifacts=[{"path": "receipt.txt", "sha256": artifact_digest}],
               expected_revision=state["revision"], idempotency_key="verify")
     assert refused.value.code == ("artifact_verification_failed" if change == "ignored_artifact" else "verification_source_changed")
-    assert ctrl.get_feature("mutating") == state
+    assert _same_state(ctrl.get_feature("mutating"), state)
 
 
 def test_head_rechecked_immediately_before_recording_verification(tmp_path, monkeypatch):
@@ -689,7 +692,7 @@ def test_head_rechecked_immediately_before_recording_verification(tmp_path, monk
               case_ids=M1_CASE_IDS, layer="unit", environment="python-unit", artifacts=artifact,
               expected_revision=state["revision"], idempotency_key="verify")
     assert stale.value.code == "verification_source_changed" and len(calls) == 4
-    assert ctrl.get_feature("racing") == state
+    assert _same_state(ctrl.get_feature("racing"), state)
 
 
 @pytest.mark.parametrize("change", ["dirty", "new_head"])
@@ -766,7 +769,7 @@ def test_verifier_rejects_unrecorded_head_change_before_execution(tmp_path):
               expected_revision=state["revision"], idempotency_key="verify")
     assert stale.value.code == "stale_verification_head"
     assert not (repo / "ran").exists()
-    assert ctrl.get_feature("moved-head") == state
+    assert _same_state(ctrl.get_feature("moved-head"), state)
 
 
 def test_scheduler_does_not_claim_readiness_for_running_or_blocked_work(tmp_path, monkeypatch):
@@ -831,7 +834,7 @@ def test_lease_receipt_replay_requires_current_active_lease(tmp_path, monkeypatc
         patcher.setattr(ctrl, "_append_journal", fail_journal)
         with pytest.raises(RuntimeError, match="simulated journal failure"):
             ctrl.expire_leases(now_epoch=time.time() + 3600)
-    assert ctrl.get_feature("feat-replay") == before_failed_expiry
+    assert _same_state(ctrl.get_feature("feat-replay"), before_failed_expiry)
     assert ctrl.expire_leases(now_epoch=time.time() + 3600) == [lease_id]
     before = ctrl.get_feature("feat-replay")
     assert before["revision"] == prior_revision + 1
@@ -840,23 +843,23 @@ def test_lease_receipt_replay_requires_current_active_lease(tmp_path, monkeypatc
     assert events[-1]["lease_id"] == lease_id
     assert ctrl.verify_journal_replay("feat-replay")
     assert ctrl.expire_leases(now_epoch=time.time() + 7200) == []
-    assert ctrl.get_feature("feat-replay") == before
+    assert _same_state(ctrl.get_feature("feat-replay"), before)
     assert ctrl.list_events("feat-replay") == events
     with pytest.raises(ctrl_mod.ControllerError) as stale_revision:
         ctrl.acquire_lease("feat-replay", "M1", worker_id="stale", run_id="stale-run",
                            expected_revision=prior_revision, idempotency_key="stale-acquire")
     assert stale_revision.value.code == "stale_revision"
-    assert ctrl.get_feature("feat-replay") == before
+    assert _same_state(ctrl.get_feature("feat-replay"), before)
     with pytest.raises(ctrl_mod.ControllerError) as expired:
         ctrl.acquire_lease("feat-replay", "M1", **args)
     assert expired.value.code == "stale_or_fenced_lease"
-    assert ctrl.get_feature("feat-replay") == before
+    assert _same_state(ctrl.get_feature("feat-replay"), before)
     replacement = ctrl.acquire_lease("feat-replay", "M1", worker_id="replacement", run_id="new-run",
                                      expected_revision=before["revision"], idempotency_key="new-acquire")
     with pytest.raises(ctrl_mod.ControllerError) as replaced:
         ctrl.acquire_lease("feat-replay", "M1", **args)
     assert replaced.value.code == "stale_or_fenced_lease"
-    assert ctrl.get_feature("feat-replay") == replacement["state"]
+    assert _same_state(ctrl.get_feature("feat-replay"), replacement["state"])
 
 
 def test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_contention(tmp_path):
@@ -1128,7 +1131,7 @@ def test_recovery_is_atomic_and_stale_replays_do_not_touch_a_new_lease(tmp_path,
         patch.setattr(ctrl, "_append_journal", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("journal failure")))
         with pytest.raises(RuntimeError, match="journal failure"):
             ctrl.recover_interrupted_worker("recovery", "M1", **args)
-    assert ctrl.get_feature("recovery") == before
+    assert _same_state(ctrl.get_feature("recovery"), before)
     assert ctrl.list_events("recovery") == events
     recovered = ctrl.recover_interrupted_worker("recovery", "M1", **args)
     assert recovered["resumed_session_package"]["milestone_status"] == "CHECKPOINTED"
@@ -1147,7 +1150,7 @@ def test_recovery_is_atomic_and_stale_replays_do_not_touch_a_new_lease(tmp_path,
     with pytest.raises(ctrl_mod.ControllerError) as stale:
         ctrl.recover_interrupted_worker("recovery", "M1", **args)
     assert stale.value.code == "stale_or_fenced_lease"
-    assert ctrl.get_feature("recovery") == second["state"]
+    assert _same_state(ctrl.get_feature("recovery"), second["state"])
     assert ctrl.verify_journal_replay("recovery")
 
 
@@ -1177,8 +1180,8 @@ def test_expired_lease_recovery_refuses_any_newer_worktree_lease(tmp_path, workt
         ctrl.recover_interrupted_worker("first", "M1", lease_id=first["lease"]["lease_id"], outcome="no_receipt",
                                         expected_revision=first_after_expiry["revision"], idempotency_key="recover-old")
     assert stale.value.code == "stale_or_fenced_lease"
-    assert ctrl.get_feature("first") == first_after_expiry
-    assert ctrl.get_feature("second") == second_after_expiry
+    assert _same_state(ctrl.get_feature("first"), first_after_expiry)
+    assert _same_state(ctrl.get_feature("second"), second_after_expiry)
 
 
 def test_expired_lease_can_be_recorded_when_no_newer_lease_exists(tmp_path):

@@ -74,8 +74,8 @@ def test_replay_reads_state_and_events_from_one_snapshot(controller, monkeypatch
     serialize = controller._serialize_feature
     writer = Controller(controller.db_path)
 
-    def serialize_then_edit(conn, feature_id):
-        state = serialize(conn, feature_id)
+    def serialize_then_edit(conn, feature_id, **kw):
+        state = serialize(conn, feature_id, **kw)
         writer.update_feature_card(feature_id, title="Concurrent", description="",
                                    expected_revision=1, idempotency_key="concurrent")
         return state

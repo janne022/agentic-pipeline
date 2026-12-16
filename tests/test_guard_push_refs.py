@@ -96,11 +96,62 @@ def test_unresolvable_source_returns_a_single_failure(repo):
     f"{PUSH} origin nosuch:refs/heads/claude/$(date)",
     f"{PUSH} origin nosuch:refs/heads/claude/`date`",
 ])
-def test_missing_source_with_a_variable_refspec_says_so(command, repo, monkeypatch, capsys):
+def test_a_variable_refspec_is_refused_before_the_source_is_checked(command, repo, monkeypatch, capsys):
+    """Since #591 a non-literal refspec is refused up front, so the missing-source
+    sentence for it (still in push_gate_failures) is no longer reached via the hook."""
     code, err = _hook(command, repo, monkeypatch, capsys)
     assert code == 2
-    assert "does not exist yet" in err
-    assert "shell variable or substitution" in err
+    assert "not literal text" in err
+
+
+# #591: a remote or refspec that is a substitution or variable can expand to
+# main, HEAD:main or --all, so the push is refused whatever the text around it is.
+NON_LITERAL = [
+    f"{PUSH} origin `echo main`",
+    f"{PUSH} origin HEAD:refs/heads/`echo main`",
+    f"{PUSH} origin $(echo main)",
+    f"{PUSH} origin \"$(echo HEAD:main)\"",
+    f"{PUSH} origin <(echo main)",
+    f"{PUSH} origin $B",
+    f"{PUSH} origin \"$B\"",
+    f"{PUSH} origin ${{B}}",
+    f"{PUSH} origin HEAD:refs/heads/claude/$B",
+    f"{PUSH} $R HEAD:refs/heads/x",
+    f"{PUSH} \"$R\" HEAD:refs/heads/x",
+    f"{PUSH} --repo=$R HEAD:refs/heads/x",
+    f"{PUSH} -u origin $(git branch --show-current)",
+    f"{PUSH} origin $b",
+    f"{PUSH} origin $env:B",
+    f"{PUSH} origin HEAD:refs/heads/$env:B",
+    f"git -C . {PUSH[4:]} origin $B",
+    f"echo hi; {PUSH} origin $B",
+    f"bash -c '{PUSH} origin $B'",
+    f"pwsh -Command \"{PUSH} origin $b\"",
+]
+
+
+@pytest.mark.parametrize("command", NON_LITERAL)
+def test_a_non_literal_remote_or_refspec_is_refused(command, repo, monkeypatch, capsys):
+    _no_gates(monkeypatch)
+    code, err = _hook(command, repo, monkeypatch, capsys)
+    assert code == 2
+    assert "not literal text" in err
+    assert "HEAD:refs/heads/<branch>" in err
+
+
+@pytest.mark.parametrize("command", [
+    f"{PUSH} origin HEAD:refs/heads/claude/x",
+    f"{PUSH} -u origin HEAD:refs/heads/claude/x",
+    f"{PUSH} --force-with-lease origin HEAD:refs/heads/claude/x",
+    f"{PUSH} --force-with-lease=claude/x origin HEAD:refs/heads/claude/x",
+    f"{PUSH} origin HEAD:refs/heads/claude/x 2>&1",
+    "git commit -m 'note: run " + PUSH + " origin $B later'",
+    "git commit -m \"run " + PUSH + " origin $B later\"",
+])
+def test_literal_pushes_and_messages_are_not_widened(command, repo, monkeypatch, capsys):
+    monkeypatch.setattr(guard_adapter, "push_gate_failures", lambda *a, **k: [])
+    code, err = _hook(command, repo, monkeypatch, capsys)
+    assert (code, err) == (0, "")
 
 
 def test_missing_literal_source_has_no_variable_sentence(repo, monkeypatch, capsys):
