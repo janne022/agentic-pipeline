@@ -163,6 +163,9 @@ def detect_weakening(diff: str, protected: Iterable[str] = (), new_files: Iterab
             if not f["new"] and not path.lower().endswith(tuple(BINARY_EXTENSIONS)):
                 out.append(Finding("binary_protected_modified", path, BINARY_DETAIL))
             continue
+        if path.endswith(".feature") and not f["new"] and (f["added"] or f["removed"]):
+            # A scenario is the acceptance contract (#418): any edit to an existing one is a test correction.
+            out.append(Finding("feature_modified", path, "existing .feature file edited"))
         for ln in f["added"]:
             if SKIP_MARKER.search(ln):
                 out.append(Finding("skip_marker_added", path, ln.strip()))
