@@ -335,6 +335,7 @@ def _run_gate(
 
     started = time.time()
     try:
+        # shell=True by design (#609): cmd is operator-written manifest text.
         proc = _run_program(
             cmd, shell=True, cwd=workdir, env=env, timeout=timeout,
         )
@@ -407,6 +408,7 @@ def _run_contract_drift(
         )
 
     try:
+        # shell=True by design (#609): gen_cmd is operator-written manifest text.
         gen = _run_program(gen_cmd, shell=True, cwd=workdir, env=env,
                            timeout=timeout, check=False)
         if gen.returncode != 0:
@@ -415,6 +417,7 @@ def _run_contract_drift(
             if fail_hint:
                 msg += f" — {fail_hint}"
             return _gate_entry("contract-drift", "declared", "FAIL", [msg], [], [])
+        # shell=True by design (#609): check_cmd is operator-written manifest text.
         proc = _run_program(check_cmd, shell=True, cwd=repo_root, env=env,
                             timeout=timeout)
         drift = proc.returncode != 0
@@ -487,6 +490,7 @@ def _run_e2e(
 
     cleanup_error = None
     try:
+        # shell=True by design (#609): gate["cmd"] is operator-written manifest text.
         proc = _run_program(gate["cmd"], shell=True, cwd=workdir, env=command_env,
                             timeout=timeout)
         ok = proc.returncode == 0
