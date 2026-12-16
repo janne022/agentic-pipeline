@@ -5,6 +5,14 @@ from threading import Barrier
 from agentic_pipeline.controller import Controller, ControllerError
 
 
+def same_state(full, receipt):
+    """get_feature carries the contract's coverage and invariants lists; a receipt carries counts (#667)."""
+    def strip(s):
+        c = {k: v for k, v in s["contract"].items() if k not in ("coverage", "invariants", "coverage_count", "invariants_count")}
+        return {**s, "contract": c}
+    return strip(full) == strip(receipt)
+
+
 def create(ctrl, path, feature):
     return ctrl.create_feature(feature, repository="example/repo", worktree_path=str(path), branch="main",
                                base_sha="a" * 40, idempotency_key="create-" + feature)
@@ -24,7 +32,7 @@ def test_dependencies_are_durable_acyclic_and_hold_untrusted_completion(tmp_path
     with pytest.raises(ControllerError) as cycle:
         ctrl.set_feature_dependencies("c", dependencies=["a"], expected_revision=c["revision"], idempotency_key="cycle")
     assert cycle.value.code == "feature_dependency_cycle"
-    assert ctrl.get_feature("c") == c
+    assert same_state(ctrl.get_feature("c"), c)
     with pytest.raises(ControllerError) as unknown:
         ctrl.set_feature_dependencies("c", dependencies=["missing"], expected_revision=c["revision"], idempotency_key="unknown")
     assert unknown.value.code == "feature_not_found"
@@ -87,7 +95,7 @@ def test_held_draft_can_refresh_and_correct_dependencies_before_approval(tmp_pat
     with pytest.raises(ControllerError) as held:
         ctrl.approve_contract("a", contract=contract, approver="planner", expected_revision=state["revision"], idempotency_key="approve")
     assert held.value.code == "feature_dependencies_unverified"
-    assert ctrl.get_feature("a") == state
+    assert same_state(ctrl.get_feature("a"), state)
     state = ctrl.detect_source_or_contract_mutation("a", current_head_sha="b" * 40,
                                                     expected_revision=state["revision"], idempotency_key="refresh")
     assert state["feature_state"] == "DRAFT"

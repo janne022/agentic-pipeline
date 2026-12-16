@@ -37,7 +37,7 @@ class _FeaturesMixin:
 
     def get_feature(self, feature_id: str) -> dict[str, Any]:
         with self._connect() as conn:
-            return self._serialize_feature(conn, feature_id)
+            return self._serialize_feature(conn, feature_id, full=True)
 
     def _product_direction_state(self, conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
         row = self._require_feature_row(conn, feature_id)

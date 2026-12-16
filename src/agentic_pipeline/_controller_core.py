@@ -220,7 +220,9 @@ class _CoreMixin:
         )
         return event_id
 
-    def _serialize_feature(self, conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
+    def _serialize_feature(self, conn: sqlite3.Connection, feature_id: str, *, full: bool = False) -> dict[str, Any]:
+        """The feature state. Journal snapshots and receipts take the slim form: the coverage rows and invariants
+        (the belt's layers, #663) are only in ``get_feature`` (``full=True``); the slim form keeps their counts (#667)."""
         row = self._require_feature_row(conn, feature_id)
         card = conn.execute(
             "SELECT title, description FROM feature_card_metadata WHERE feature_id = ?", (feature_id,)
@@ -367,7 +369,7 @@ class _CoreMixin:
                 "version": row["contract_version"],
                 "contract_sha256": row["contract_sha256"],
                 "harness_sha256": row["harness_sha256"],
-                **approved_rows,
+                **(approved_rows if full else {f"{k}_count": len(v) for k, v in approved_rows.items()}),
             },
             "missing_requirements": missing_requirements,
             "next_safe_action": next_action,
