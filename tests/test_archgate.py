@@ -259,6 +259,14 @@ def test_unparsable_python_file_is_listed_not_checked(tmp_path):
     assert "not checked: pkg/api/views.py (unparsable)" in notes
 
 
+def test_unparsable_python_file_contributes_no_fallback_edges(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "from pkg.legacy.old import OLD\ndef (:\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert "not checked: pkg/api/views.py (unparsable)" in notes
+
+
 def test_unparsable_python_file_unchanged_is_not_listed(tmp_path):
     repo = build(tmp_path, {"pkg/core/broken.py": "def (:\n"})
     changed = change(repo, {"pkg/api/views.py": "from pkg.core.models import Model\n"})
