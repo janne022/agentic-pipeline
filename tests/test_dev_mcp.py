@@ -288,7 +288,7 @@ def test_wsl_pytest_refuses_an_unsafe_folder_name(tmp_path: Path) -> None:
 
 
 def test_wsl_target_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("APIPE_DEV_WSL_DISTRO", raising=False)
+    monkeypatch.delenv("APIPE_DEV_WSL_DISTRO", raising=False)  # g0:allow:secrets env var name (false positive)
     monkeypatch.delenv("APIPE_DEV_WSL_USER", raising=False)
     assert (dev_mcp.WSL_DISTRO, dev_mcp.WSL_USER) == ("hermes-runner", "dev")
     assert dev_mcp.wsl_target() == ("hermes-runner", "dev")
@@ -296,7 +296,7 @@ def test_wsl_target_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_wsl_target_env_override_reaches_the_wsl_argv(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("APIPE_DEV_WSL_DISTRO", "my.distro-1")
+    monkeypatch.setenv("APIPE_DEV_WSL_DISTRO", "my.distro-1")  # g0:allow:secrets env var name (false positive)
     monkeypatch.setenv("APIPE_DEV_WSL_USER", "me_x")
     assert dev_mcp.wsl_target() == ("my.distro-1", "me_x")
     wt = tmp_path / "wt-1"
@@ -325,7 +325,7 @@ def test_wsl_target_env_override_reaches_the_wsl_argv(
     assert seen[0][:5] == ["wsl", "-d", "my.distro-1", "-u", "me_x"]
 
 
-@pytest.mark.parametrize("var", ["APIPE_DEV_WSL_DISTRO", "APIPE_DEV_WSL_USER"])
+@pytest.mark.parametrize("var", ["APIPE_DEV_WSL_DISTRO", "APIPE_DEV_WSL_USER"])  # g0:allow:secrets env var names (false positive)
 def test_wsl_target_invalid_value_is_a_tool_error(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, var: str) -> None:
     monkeypatch.setenv(var, "bad name; rm")

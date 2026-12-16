@@ -558,7 +558,7 @@ def wsl_target() -> tuple[str, str]:
     Read at call time; an invalid value is a ToolError, not an import crash.
     """
     out = []
-    for var, default in (("APIPE_DEV_WSL_DISTRO", WSL_DISTRO), ("APIPE_DEV_WSL_USER", WSL_USER)):
+    for var, default in (("APIPE_DEV_WSL_DISTRO", WSL_DISTRO), ("APIPE_DEV_WSL_USER", WSL_USER)):  # g0:allow:secrets env var names, not credentials (false positive)
         value = os.environ.get(var) or default
         if not _WSL_NAME.fullmatch(value) or value.startswith("-"):
             raise ToolError(f"{var} must match [A-Za-z0-9._-]+ and not start with '-': {value!r}")
