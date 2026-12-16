@@ -66,6 +66,21 @@ def test_hostname_failure_launches_nothing_and_is_a_wait(tmp_path, monkeypatch):
     assert belt_claude.RunStore(state).get("r1") is None
 
 
+def test_write_ahead_failure_wait_names_the_lock_path(tmp_path, monkeypatch):
+    rig, state = Rig(tmp_path), tmp_path / "state"
+    monkeypatch.setattr(belt_claude, "LOCK_WAIT_SECONDS", 0.05)
+    store = belt_claude.RunStore(state)
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    lock = Path(f"{store.path}.lock")
+    monkeypatch.setattr(belt_claude.RunStore, "get", lambda self, run_id: None)
+    monkeypatch.setattr(belt_claude.RunStore, "put", lambda self, run_id, rec: (_ for _ in ()).throw(
+        belt_claude.ClaudeAdapterError("run_store_locked", f"{lock}: held; remove it if no belt is running")))
+    claude = PidClaude()
+    run = _start(_ports(rig, claude, state, lambda pid: False))
+    assert claude.launches == 0
+    assert str(lock) in run["orphan_wait"] and "remove it if no belt is running" in run["orphan_wait"]
+
+
 def test_concurrent_puts_of_different_run_ids_lose_no_record(tmp_path):
     n = 8
     barrier = threading.Barrier(n)

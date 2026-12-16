@@ -217,7 +217,7 @@ class RunStore:
             except FileExistsError:
                 if time.monotonic() >= deadline:
                     raise ClaudeAdapterError("run_store_locked", f"{lock}: held for {LOCK_WAIT_SECONDS:.0f}s; "
-                                             f"remove it if no belt is running", category="INFRA_WAIT")
+                                             f"remove it if no belt is running", category="INFRA_WAIT") from None
                 time.sleep(0.01)
         os.close(fd)
         try:
@@ -307,7 +307,7 @@ class ClaudeImplementer:
             except Exception:  # noqa: BLE001 - the claim stays and fails closed
                 pass
             return self._wait_record(run_id, f"run {run_id} was not launched: the run store could not be written "
-                                             f"({type(exc).__name__})")
+                                             f"({type(exc).__name__}: {exc})")
         try:
             record = self.adapter.start(task, role, context, owner)
         except ClaudeAdapterError as exc:  # nothing was launched: clear the entry so a retry may launch
