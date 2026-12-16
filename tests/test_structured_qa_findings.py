@@ -81,6 +81,15 @@ def test_validate_finding_level_is_optional_and_unknown_rejected():
     assert any("unknown evidence level 'maybe'" in e for e in errs)
 
 
+def test_report_with_zero_findings_has_zero_share_and_renders():
+    rep = rf.build_report([], [], [])
+    el = rep["evidence_levels"]
+    assert el["share"] == 0.0 and el["of"] == 0 and el["ran_or_above"] == 0
+    assert all(v == 0 for v in el["counts"].values())
+    text = rf.render_report(rep)
+    assert "evidence at ran or above: 0/0 (0.0%)" in text
+
+
 def test_report_share_of_findings_at_ran_or_above(tmp_path, capsys):
     fs = [dict(BLOCKING, id="A", level="ran"), dict(BLOCKING, id="B", level="reproduced"),
           dict(ADVISORY, id="C", level="line"), dict(ADVISORY, id="D")]
