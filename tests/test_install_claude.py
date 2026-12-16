@@ -937,7 +937,8 @@ def _add_role(target: Path, tools: str) -> None:
 
 def test_doctor_role_mcp_reachable_and_toolless_role_no_finding(target, capsys):
     _installed_ok(target)
-    _add_role(target, ", ".join(["mcp__apipe__graph_definition", "mcp__apipe-dev__wsl_pytest"]))
+    tools = ["mcp__apipe__graph_definition", "mcp__apipe-dev__wsl_pytest"]
+    _add_role(target, ", ".join(tools))  # g0:allow:secrets #335 tool names, not secrets
     assert doctor(target) == 0
     assert "zz-probe" not in capsys.readouterr().out
 
