@@ -25,6 +25,7 @@ verifier     ``plan`` returns the arguments of ``run_independent_milestone_verif
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -34,7 +35,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
+from urllib.parse import quote
 
 from . import ci_verdict, mergedecide, testing_contracts, verify_sequence
 from .belt import ADAPTERS, HOLD_LIMIT, Ports
@@ -113,6 +115,7 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
+LOCK_WAIT_SECONDS = 10.0  # bound on waiting for the run store lock (non-POSIX lock file)
 CONTEXT_CAP = 20_000  # chars of resume context kept per run in the run store
 
 
@@ -152,14 +155,78 @@ class RunStore:
         return rec if isinstance(rec, dict) else None
 
     def delete(self, run_id: str) -> None:
-        data = self.load()
-        if data.pop(run_id, None) is not None:
-            self._write(data)
+        with self._locked():
+            data = self.load()
+            if data.pop(run_id, None) is not None:
+                self._write(data)
 
     def put(self, run_id: str, record: Mapping[str, Any]) -> None:
-        data = self.load()
-        data[run_id] = dict(record)
-        self._write(data)
+        with self._locked():
+            data = self.load()
+            data[run_id] = dict(record)
+            self._write(data)
+
+    # -- per-run claim: an exclusive create, never removed while the store holds a record for the run --------
+
+    @property
+    def claim_dir(self) -> Path:
+        return self.path.with_name("claude-runs.d")
+
+    def claim_path(self, run_id: str) -> Path:
+        return self.claim_dir / f"{quote(run_id, safe='')}.claim"
+
+    def claim(self, run_id: str) -> bool:
+        """Claim the run id by an exclusive create; False when it is already claimed."""
+        self.claim_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(self.claim_path(run_id), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            return False
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode())
+        finally:
+            os.close(fd)
+        return True
+
+    def release_claim(self, run_id: str) -> None:
+        """Drop a claim; only for a run that was provably not launched."""
+        try:
+            self.claim_path(run_id).unlink()
+        except FileNotFoundError:
+            pass
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Serialise read-modify-write: ``flock`` on POSIX, an ``O_EXCL`` lock file (bounded retry) elsewhere."""
+        self.claim_dir.mkdir(parents=True, exist_ok=True)
+        lock = self.claim_dir / "store.lock"
+        if os.name == "posix":
+            import fcntl
+            fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)  # closing releases the lock
+            return
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise ClaudeAdapterError("run_store_locked", f"{lock}: held for {LOCK_WAIT_SECONDS:.0f}s; "
+                                             f"remove it if no belt is running", category="INFRA_WAIT") from None
+                time.sleep(0.01)
+        os.close(fd)
+        try:
+            yield
+        finally:
+            try:
+                os.unlink(lock)
+            except OSError:
+                pass
 
     def _write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -210,18 +277,43 @@ class ClaudeImplementer:
         except ClaudeAdapterError as exc:
             return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
         owner = {"run_id": run_id, "lease_id": task.get("lease_id") or run_id, "worktree": str(self.project)}
-        host, boot = socket.gethostname(), self.boot_id()
+        try:
+            host, boot = socket.gethostname(), self.boot_id()
+        except Exception as exc:  # noqa: BLE001 - without a host name the record is unusable: launch nothing
+            return self._wait_record(run_id, f"run {run_id} was not launched: the host name could not be read "
+                                             f"({type(exc).__name__})")
+        try:  # the atomic claim: of two belts racing on one state dir, exactly one gets past here
+            won = self.store.claim(run_id)
+        except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
+            return self._wait_record(run_id, f"run {run_id} was not launched: the run claim could not be created "
+                                             f"({type(exc).__name__})")
+        if not won:
+            try:
+                stored = self.store.get(run_id)
+            except ClaudeAdapterError as exc:
+                return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
+            if stored is not None:
+                return self._known(run_id, stored, context)
+            return self._wait_record(run_id, f"run {run_id} is claimed by another belt process "
+                                             f"(claim {self.store.claim_path(run_id)}, no record yet)"
+                                             f"{self._clear_hint(run_id)}")
         try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
             self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host,
                                        "boot_id": boot})
         except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
+            try:
+                if self.store.get(run_id) is None:
+                    self.store.release_claim(run_id)  # no record: nothing was launched, a retry may claim again
+            except Exception:  # noqa: BLE001 - the claim stays and fails closed
+                pass
             return self._wait_record(run_id, f"run {run_id} was not launched: the run store could not be written "
-                                             f"({type(exc).__name__})")
+                                             f"({type(exc).__name__}: {exc})")
         try:
             record = self.adapter.start(task, role, context, owner)
         except ClaudeAdapterError as exc:  # nothing was launched: clear the entry so a retry may launch
             try:
                 self.store.delete(run_id)
+                self.store.release_claim(run_id)
             except Exception:  # noqa: BLE001 - the entry stays and fails closed
                 pass
             return {"run_id": run_id, "start_error": str(exc), "retryable": exc.retryable}
@@ -237,6 +329,10 @@ class ClaudeImplementer:
             return {**record, **self._wait_record(run_id, f"run {run_id} launched but could not be recorded "
                                                           f"({type(exc).__name__})")}
         return dict(record)
+
+    def _clear_hint(self, run_id: str) -> str:
+        return (f"; after checking that no claude process runs on {self.project}, remove the entry {run_id} from "
+                f"{self.store.path} (and {self.store.claim_path(run_id)})")
 
     def _wait_record(self, run_id: str, why: str) -> dict[str, Any]:
         if self.supervised:
@@ -255,7 +351,8 @@ class ClaudeImplementer:
         pid = stored.get("pid")
         if stored.get("launching") or not stored.get("session_id"):
             return {**public, **self._wait_record(
-                run_id, f"run {run_id} has a launch record but no session or pid; claude may have been started")}
+                run_id, f"run {run_id} has a launch record but no session or pid; claude may have been started"
+                        f"{self._clear_hint(run_id)}")}
         other_host = bool(stored.get("host")) and stored["host"] != socket.gethostname()
         now, then = self.boot_id(), stored.get("boot_id")
         # A different boot id on the same host proves the recorded process ended, whatever its pid reads now.

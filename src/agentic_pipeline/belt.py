@@ -85,11 +85,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import agent_render, testing_contracts
+from . import agent_render, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
 from .controller import Controller, ControllerError
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
+WAIT_CATEGORIES = ("INFRA_WAIT", "CI_WAIT")  # controller error categories that mean "wait", not "refused" (#667)
 PARKED_STATES = ("PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED", "CANCELLED")
 WORK_STATES = ("READY", "ACTIVE", "QA_DEFECTS")
 POLL_SECONDS = 30
@@ -427,6 +428,24 @@ class Belt:
         return (f"failing check(s) {', '.join(sorted(ids))} (layer {failure.get('layer') or 'unknown'}, environment "
                 f"{failure.get('environment') or 'unknown'}) are not part of milestone {m['id']}; no worker change can fix them")
 
+    @staticmethod
+    def _empty_layer(f: dict, m: dict, strategy: dict, code: int | None) -> tuple[str, str, list[str]] | None:
+        """#667: (layer, message, case ids) when the failed check is an invariant layer run that collected no test (exit 5)."""
+        checks = strategy.get("checks") or []
+        if code == 5 and len(checks) == 1:
+            index = 0
+        elif code is not None and code >= verify_sequence.EMPTY_BASE:
+            index = code - verify_sequence.EMPTY_BASE
+        else:
+            return None
+        layer = checks[index].get("layer") if 0 <= index < len(checks) else None
+        if layer not in testing_contracts.INVARIANT_LAYERS:
+            return None
+        ids = testing_contracts.invariant_layers((f.get("contract") or {}).get("invariants"), m["id"]).get(layer) or []
+        text = "; ".join(f"invariant {i} demands layer {layer} but no test is marked {layer}" for i in ids) or (
+            f"layer {layer} is demanded but no test is marked {layer}")
+        return layer, text, list(checks[index].get("case_ids") or [])
+
     def _failure_detail(self, mid: str) -> str:
         d = self.st.get("dispatch") or {}
         fl = d.get("failure") if d.get("milestone_id") == mid else None
@@ -683,8 +702,14 @@ class Belt:
         except ControllerError as exc:
             failure = {"failing_ids": [], "output": str(exc)}
             diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
+            empty = self._empty_layer(f, m, strategy, code) if exc.code == "verification_command_failed" else None
+            if code and code >= verify_sequence.EMPTY_BASE:  # a case check that exited 5: a plain failure of that check
+                code -= verify_sequence.EMPTY_BASE - verify_sequence.FAIL_BASE
             hit = diagnose(strategy, code) if diagnose and exc.code == "verification_command_failed" and code else None
-            if hit:  # a multi-check plan: name the layer that failed and its case ids
+            if empty:  # #667: the oracle lacks the test its invariant demands; no worker change can add it
+                failure = {"failing_ids": empty[2], "output": empty[1], "layer": empty[0], "oracle_invalid": True,
+                           "outside": empty[1]}  # `outside` is what the stop summary quotes
+            elif hit:  # a multi-check plan: name the layer that failed and its case ids
                 failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}",
                            "layer": hit["layer"]}
         else:
@@ -736,8 +761,26 @@ class Belt:
         pr = self._pr()
         if pr is None:
             return self._no_pr()
-        self.ctl.request_final_qa(self.fid, head_sha=f["head_sha"], pr_number=pr, expected_revision=f["revision"],
-                                  idempotency_key=self._key("qa-request", f["head_sha"], f["revision"]))
+        try:
+            res = self.ctl.request_final_qa(self.fid, head_sha=f["head_sha"], pr_number=pr,
+                                            expected_revision=f["revision"],
+                                            idempotency_key=self._key("qa-request", f["head_sha"], f["revision"]))
+        except ControllerError as exc:
+            if exc.category in WAIT_CATEGORIES:  # a wait the controller marks as such is not a refusal
+                raise
+            return self._stop("owner_decision", None, f"final QA was refused: {exc.code}: {exc}",
+                              exc.required_action, {"code": exc.code, "category": exc.category})
+        if isinstance(res, dict) and res.get("admitted") is False:
+            # A refusal can move the head (CI_HEAD_OR_PR_CHANGED) and the next request then passes. The same refusal
+            # on the same head twice cannot: each retry journals and bumps the revision under a new key, going nowhere.
+            reasons = [str(r) for r in res.get("reasons") or ()]
+            seen, self.st["qa_refused"] = self.st.get("qa_refused"), [f["head_sha"], reasons]
+            self._save()
+            if seen != [f["head_sha"], reasons]:
+                return None
+            return self._stop("owner_decision", None, f"final QA was refused: {', '.join(reasons) or 'not admitted'}",
+                              "resolve the refusal named here, then run apipe run again",
+                              {"code": reasons[0].split(":")[0] if reasons else "not_admitted", "reasons": reasons})
         return None
 
     def _review(self, f: dict) -> RunResult | None:
