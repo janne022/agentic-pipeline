@@ -35,6 +35,15 @@ from ._controller_base import (
 )
 
 
+def _manifest_bdd_runner(root: Path) -> str | None:
+    """`conventions.bdd_runner` of the target's manifest; None when it is absent or unreadable (#716)."""
+    from .manifest import ManifestError, load_validate
+    try:
+        return load_validate(root / ".apipe" / "pipeline.yaml").conventions.bdd_runner
+    except (ManifestError, OSError):
+        return None
+
+
 def _milestone_contract_part(contract_json: str | None, requirement_ids: list[str], case_ids: list[str],
                              milestone_id: str) -> dict[str, Any]:
     """The milestone's part of the approved, stored contract (#661); `problem` names what is missing."""
@@ -466,6 +475,7 @@ class _DispatchMixin:
             m_row["risk"],
             m_row["architecture"],
             bool(m_row["visible_behavior"]),
+            bdd_runner=_manifest_bdd_runner(self.root),
         )
         worktree = Path(f_row["canonical_worktree"])
         current_head = f_row["head_sha"]
