@@ -743,8 +743,21 @@ def _push_positionals(arguments: list[str]) -> tuple[list[str], bool]:
     return repos + positional, all_refs
 
 
+# A word that is not literal text: a backquote, `$( )`, `<( )`, `>( )`, or a
+# `$VAR`/`${VAR}`/`$env:X` expansion (a bare `$` is what `$(` leaves in a word).
+_NON_LITERAL_WORD_RE = re.compile(r"[`$]|<\(|>\(")
+
+
 def _check_default_branch_push(command: str) -> dict[str, str] | None:
     """Refuse a push that can update ``origin``'s default branch.
+
+    Threat model (#591): an agent, not a hostile human, that writes
+    ``git push origin $(...)`` or ``git push origin "$B"`` and so pushes to a
+    protected branch without the guard seeing the name. A push whose remote or
+    refspec contains a substitution or a variable is therefore refused outright
+    (only in the structural reading: message text that merely mentions such a
+    push is not widened). Accepted gaps: aliases and git config (``push.default``,
+    ``remote.*.push``) set earlier in the session; a script file that runs a push.
 
     Each ``git push`` in the line is parsed the way git reads it: git's own
     global options (``-C dir``, ``-c k=v``) come before ``push``, push options
@@ -762,6 +775,14 @@ def _check_default_branch_push(command: str) -> dict[str, str] | None:
                  "in a separate command."
                  if isinstance(arguments, _FromUnsplittable) else "")
         positional, all_refs = _push_positionals(arguments)
+        if any(_NON_LITERAL_WORD_RE.search(word) for word in positional):
+            return _block(
+                _RULE_DEFAULT_BRANCH,
+                "refused a git push whose remote or refspec is not literal text (a "
+                "substitution or variable can expand to main, HEAD:main or --all without "
+                "the guard seeing it); write both literally, for example "
+                "`git push origin HEAD:refs/heads/<branch>`." + cause,
+            )
         if "origin" in positional:
             refspecs = positional[positional.index("origin") + 1 :]
         elif not positional:

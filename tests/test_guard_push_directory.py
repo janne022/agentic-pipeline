@@ -763,7 +763,6 @@ def test_the_hook_entry_point_refuses_a_variable_cd(tool: str, tmp_path: Path) -
 
 @pytest.mark.parametrize("command", [
     "git push origin HEAD:refs/heads/x",
-    "git push origin HEAD:refs/heads/$BRANCH",
     'git commit -F "$MSG" && git push origin HEAD:refs/heads/x',
     'echo "git -C $X push origin HEAD:refs/heads/x"',
 ])
