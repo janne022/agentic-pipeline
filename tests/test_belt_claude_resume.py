@@ -127,7 +127,7 @@ def test_unreadable_store_is_a_wait_not_a_launch(tmp_path):
 def test_store_write_is_atomic_replace_and_leaves_no_temp_files(tmp_path):
     rig, state = Rig(tmp_path), tmp_path / "state"
     _start(_ports(rig, PidClaude(), state, lambda pid: True))
-    assert sorted(p.name for p in state.iterdir()) == ["claude-runs.json"]
+    assert sorted(p.name for p in state.iterdir()) == ["claude-runs.d", "claude-runs.json"]  # no *.tmp left
 
 
 def test_pid_alive_sees_this_process_and_a_dead_one():
