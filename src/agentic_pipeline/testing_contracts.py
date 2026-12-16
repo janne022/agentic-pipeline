@@ -9,6 +9,7 @@ import re
 import hashlib
 from pathlib import Path
 
+from . import assets as _assets
 from . import asvs as _asvs
 
 
@@ -23,6 +24,33 @@ class ContractError(ValueError):
                                 if code in ('MISSING_SCHEMA_VERSION', 'UNSUPPORTED_SCHEMA_VERSION')  # g0:allow:secrets #363 public refusal codes, not credentials
                                 else 'correct the indicated field and resubmit the same contract')
         super().__init__(f'{code}: {field_path}: expected {expected_schema}; got {self.provided_type}')
+
+
+class MissingSkillError(ContractError):
+    """A testing skill that a strategy needs is in none of the places that can hold it."""
+
+    def __init__(self, layer: str, tried: list[Path]) -> None:
+        super().__init__('TESTING_SKILL_MISSING', '$.skills', f'testing-{layer}/SKILL.md', None)
+        self.tried = [str(p) for p in tried]
+        self.args = (f'TESTING_SKILL_MISSING: testing-{layer}/SKILL.md not found; looked at: {", ".join(self.tried)}',)
+
+
+def skill_file(root: Path, layer: str) -> Path:
+    """The ``testing-<layer>`` skill: the target's own ``skills/``, else the pipeline's (#666).
+
+    The pipeline's skills come from its source checkout, or, in an installed wheel, from the copy the build
+    packages under ``agentic_pipeline/assets/.claude/skills``. Nothing is found by walking up from the package.
+    """
+    rel = Path('skills') / f'testing-{layer}' / 'SKILL.md'
+    tried = [Path(root) / rel]
+    checkout = _assets.checkout_root()
+    if checkout is not None:
+        tried.append(checkout / rel)
+    tried.append(_assets.package_data_dir() / '.claude' / rel)
+    for path in tried:
+        if path.is_file():
+            return path
+    raise MissingSkillError(layer, tried)
 
 
 class _Optional(list):
@@ -311,6 +339,8 @@ def validate_planning_outputs(contract: dict) -> None:
     if 'asvs' not in contract and is_security_relevant(contract):
         raise ContractError('ASVS_MAPPING_REQUIRED', '$.asvs', 'asvs mapping for a contract with an auth surface or a security invariant', None)  # g0:allow:secrets #364 public refusal code, not a credential
     validate_asvs_scope(contract)
+    for mid, layer, why in layer_gaps(contract):
+        raise ContractError('layer_without_cases', f'$.milestones[{mid}].case_ids', layer_gap_message(mid, layer, why), None)
 
 
 def require_boundary(required: str, observed: str) -> None:
@@ -356,6 +386,192 @@ def invariant_layer_argv(layer: str) -> list[str]:
     return ['uv', 'run', 'pytest', 'tests', '-q', '-m', layer]
 
 
+_CASE_NODE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::([A-Za-z_][A-Za-z0-9_]*)')
+
+
+def case_pytest_node(case_id: str, worktree: Path) -> str:
+    """Map a contract case id `pkg.mod::test_name` to the pytest node `pkg/mod.py::test_name` (#656).
+
+    Refuses with UNMAPPABLE_CASE, naming the case, when the id has no module::test shape or
+    the test file does not exist in `worktree`; a plan never silently drops a case.
+    """
+    match = _CASE_NODE.fullmatch(case_id) if isinstance(case_id, str) else None
+    if match is None:
+        raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case_id!r} as dotted.module::test_name', case_id)
+    rel = match.group(1).replace('.', '/') + '.py'
+    if not (Path(worktree) / rel).is_file():
+        raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case_id!r} to an existing test file ({rel})', case_id)
+    return f'{rel}::{match.group(2)}'
+
+
+_CASE_SLUG = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.;-]*')
+CASE_PLUGIN = 'apipe_cases'
+#: holds only apipe_cases.py (stdlib + pytest), so putting it on PYTHONPATH cannot shadow target modules
+CASE_PLUGIN_DIR = Path(__file__).resolve().parent / 'pytest_plugin'
+
+
+def case_layers(contract: dict | None) -> dict[str, str]:
+    """Case id -> the layer its `coverage` entry declares (the first declaration wins)."""
+    out: dict[str, str] = {}
+    for row in (contract or {}).get('coverage') or []:
+        if isinstance(row, dict) and isinstance(row.get('layer'), str):
+            for case in row.get('case_ids') or []:
+                if isinstance(case, str):
+                    out.setdefault(case, row['layer'])
+    return out
+
+
+def case_layer_sets(contract: dict | None) -> dict[str, list[str]]:
+    """Case id -> every layer a `coverage` row declares it in, in order (#676)."""
+    out: dict[str, list[str]] = {}
+    for row in (contract or {}).get('coverage') or []:
+        if isinstance(row, dict) and isinstance(row.get('layer'), str):
+            for case in row.get('case_ids') or []:
+                if isinstance(case, str) and row['layer'] not in out.setdefault(case, []):
+                    out[case].append(row['layer'])
+    return out
+
+
+def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
+                         layers: dict[str, str | list[str]] | None = None) -> dict:
+    """The strategy with the milestone's own cases run, each in the check of its layer (#656, #659, #676).
+
+    A `dotted.module::test` id is a pytest node and runs in the unit check (first check if no unit).
+    A slug id runs in the check of each layer `layers` (see `case_layer_sets`; `case_layers` gives one) lists
+    for it, selected by the `apipe_cases` plugin (`--case`), which fails the run for a slug no test is tagged
+    with. A slug with no layer, or no layer with a check, refuses with UNMAPPABLE_CASE naming it.
+    A check no case reaches refuses with `layer_without_cases`: it would run a default case of the pipeline.
+    A bound check keeps its layer and environment; its argv becomes one pytest run of its cases and
+    its case ids those cases. Other checks keep their commands, so per-layer diagnosis is unchanged.
+    pytest exits 4/5 for a node it cannot find or collect, which fails the check.
+    """
+    checks = [dict(c) for c in strategy.get('checks') or []]
+    if not checks:
+        return strategy
+    layers = layers or {}
+    case_ids = list(case_ids or [])
+    unit = next((i for i, c in enumerate(checks) if c.get('layer') == 'unit'), 0)
+    per_check: dict[int, list[str]] = {}
+    for case in case_ids:
+        if isinstance(case, str) and '::' in case:
+            case_pytest_node(case, worktree)  # refuses an unmappable node now, naming it
+            indexes = [unit]
+        else:
+            if not isinstance(case, str) or not _CASE_SLUG.fullmatch(case):
+                raise ContractError('UNMAPPABLE_CASE', '$.case_ids', f'case {case!r} as dotted.module::test_name or a case slug', case)
+            declared = layers.get(case)
+            declared = [declared] if isinstance(declared, str) else list(declared or [])
+            if not declared:
+                raise ContractError('UNMAPPABLE_CASE', '$.coverage', f'case {case!r} with a coverage layer', case)
+            indexes = [i for i, c in enumerate(checks) if c.get('layer') in declared]
+            if not indexes:
+                raise ContractError('UNMAPPABLE_CASE', '$.checks', f'a {declared[0]!r} check for case {case!r}', case)
+        for index in indexes:
+            per_check.setdefault(index, []).append(case)
+    # #676: a check with no case would run the pipeline's own default command (DB_CASE, HARNESS_CASE, tests/v2),
+    # which proves nothing about the target. Approval refuses the contract; this refuses a stored one. A check
+    # whose command was set by someone else (not `default_layer_argv`) keeps it.
+    for index, check in enumerate(checks):
+        layer = check.get('layer')
+        if (index not in per_check and layer not in INVARIANT_LAYERS and isinstance(layer, str)
+                and layer in LAYERS and check.get('command_argv') == default_layer_argv(layer)):
+            raise ContractError('layer_without_cases', '$.checks',
+                                f"a case of this milestone in layer {check.get('layer')!r}; the strategy demands "
+                                f"that layer and the contract gives it none", None)
+    # The target's own environment runs the tests (its dependencies must import); only the case plugin's
+    # directory, which holds nothing else, reaches the child, through `env` because scrub_verifier_env
+    # drops PYTHON*. `env` is POSIX: belt verification is Linux-only (#276), so no Windows support here.
+    base = ['env', f'PYTHONPATH={CASE_PLUGIN_DIR}', 'uv', 'run', '--project', str(worktree), 'python', '-m', 'pytest']
+    for index, cases in per_check.items():
+        if any('::' not in c for c in cases):
+            argv = [*base, '-p', CASE_PLUGIN, '-q']
+            for c in cases:
+                argv += ['--case', case_pytest_node(c, worktree) if '::' in c else c]
+        else:
+            argv = [*base, '-q', *(case_pytest_node(c, worktree) for c in cases)]
+        checks[index]['command_argv'] = argv
+        checks[index]['case_ids'] = list(cases)
+    return {**strategy, 'checks': checks}
+
+
+def demanded_layers(surfaces: list[str], risk: str, visible_behavior: bool,
+                    invariant_demand: dict | None = None) -> dict[str, list[str]]:
+    """Layer -> why it is demanded (risk, surfaces, visible behaviour, invariants) for one milestone (#676).
+
+    `invariant_demand` is what `invariant_layers` returns. The one place that decides which layers a
+    milestone needs; `resolve_strategy` builds its checks from it and approval refuses a layer with no case.
+    """
+    surfaces = list(surfaces or [])
+    why: dict[str, list[str]] = {'unit': ['every milestone']}
+    for s in surfaces:
+        if s in WRITE_SURFACES:
+            why.setdefault('integration', []).append(f'surface {s}')
+    if 'bdd' in surfaces:
+        why['bdd-acceptance'] = ['surface bdd']
+    for layer in ('browser-e2e', 'accessibility', 'visual-regression'):
+        if 'ui' in surfaces:
+            why.setdefault(layer, []).append('surface ui')
+        if visible_behavior:
+            why.setdefault(layer, []).append('visible behaviour')
+    if risk == 'high':
+        why.setdefault('security', []).append('risk high')
+    for s in surfaces:
+        if s in ('db', 'auth'):
+            why.setdefault('security', []).append(f'surface {s}')
+    for layer, ids in (invariant_demand or {}).items():
+        why.setdefault(layer, []).extend(f'invariant {i}' for i in ids)
+    return why
+
+
+def layer_gaps(contract: dict) -> list[tuple[str, str, list[str]]]:
+    """(milestone id, layer, reasons) for each demanded layer in which the milestone has no case (#676).
+
+    A case is in a layer when its coverage row says so; a `module::test` id is a unit case (that is where
+    `bind_milestone_cases` runs it); an invariant-driven layer (a marker run) is met by the demanding
+    invariant's cases. Tolerant of malformed input: what it cannot read is skipped, validation refuses it.
+    """
+    layers_of = case_layer_sets(contract)
+    invariants = [i for i in (contract.get('invariants') or []) if isinstance(i, dict)]
+    out = []
+    for m in contract.get('milestones') or []:
+        if not isinstance(m, dict) or not isinstance(m.get('id'), str):
+            continue
+        surfaces = m.get('surfaces', ['controller'])
+        if not isinstance(surfaces, list) or not surfaces or not all(isinstance(s, str) for s in surfaces):
+            continue
+        try:
+            inv_demand = invariant_layers(invariants, m['id'])
+        except (ContractError, KeyError, TypeError):
+            continue
+        cases = [c for c in (m.get('case_ids') or []) if isinstance(c, str)]
+        for layer, why in demanded_layers(surfaces, m.get('risk', 'high'), bool(m.get('visible_behavior', False)),
+                                          inv_demand).items():
+            have = {c for c in cases if ('::' in c and layer == 'unit') or layer in layers_of.get(c, ())}
+            if layer in INVARIANT_LAYERS:
+                have |= {c for i in invariants if i.get('id') in inv_demand.get(layer, []) for c in i.get('case_ids') or []}
+            if not have:
+                out.append((m['id'], layer, list(dict.fromkeys(why))))
+    return out
+
+
+def layer_gap_message(milestone: str, layer: str, why: list[str]) -> str:
+    return (f'milestone {milestone} demands the {layer} layer ({", ".join(why)}) but none of its case_ids is in that '
+            f'layer: add a case to {milestone}.case_ids and to a coverage row with layer "{layer}", or change '
+            f'{milestone} risk/surfaces/invariants deliberately')
+
+
+def default_layer_argv(layer: str) -> list[str]:
+    """The command `resolve_strategy` gives a layer before any contract case is bound to it.
+
+    It runs the pipeline's own cases (tests/v2, DB_CASE, HARNESS_CASE), which say nothing about a target.
+    """
+    if layer == 'unit':
+        return ['uv', 'run', 'pytest', 'tests/v2', '-q']
+    if layer in INVARIANT_LAYERS:
+        return invariant_layer_argv(layer)
+    return ['uv', 'run', 'python', '-m', 'agentic_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else [])
+
+
 def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
                      architecture: str, visible_behavior: bool, invariants: list | None = None) -> tuple[dict, dict]:
     """Resolve required layers and load candidate skill text, not installed copies.
@@ -365,20 +581,11 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
     """
     if not surfaces or set(surfaces) - {'domain', 'db', 'api', 'ui', 'bdd', 'auth', 'controller'}:
         raise ContractError('UNKNOWN_SURFACE', '$.surfaces', 'known changed surfaces', surfaces)
-    layers = {'unit'}
-    if set(surfaces) & {'db', 'api', 'auth', 'controller'}:
-        layers.add('integration')
-    if 'bdd' in surfaces:
-        layers.add('bdd-acceptance')
-    if visible_behavior or 'ui' in surfaces:
-        layers.update({'browser-e2e', 'accessibility', 'visual-regression'})
-    if risk == 'high' or set(surfaces) & {'db', 'auth'}:
-        layers.add('security')
     demanded = invariant_layers(invariants, milestone)
-    layers.update(demanded)
+    layers = set(demanded_layers(surfaces, risk, visible_behavior, demanded))
     skills = {}
     for layer in ['foundations', *sorted(layers)]:
-        path = root / 'skills' / f'testing-{layer}' / 'SKILL.md'
+        path = skill_file(root, layer)
         text = path.read_text()
         for section in ('Applicability', 'Repository tooling and fixtures', 'Assertion strength and negative paths',
                         'Isolation and cleanup', 'Required evidence', 'Forbidden shortcuts', 'Deterministic gate'):
@@ -391,12 +598,7 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
                     'property-based': 'python-property', 'concurrency': 'concurrent-interleaving',
                     'recovery': 'crash-restart', 'model-checking': 'bounded-model-checker',
                     'infrastructure-experiment': 'disposable-infrastructure'}
-    def _argv(layer):
-        if layer == 'unit':
-            return ['uv', 'run', 'pytest', 'tests/v2', '-q']
-        if layer in INVARIANT_LAYERS:
-            return invariant_layer_argv(layer)
-        return ['uv', 'run', 'python', '-m', 'agentic_pipeline.acceptance_executor'] + (['--db'] if layer in {'integration', 'security'} else [])
+    _argv = default_layer_argv
 
     def _cases(layer):
         if layer in INVARIANT_LAYERS:

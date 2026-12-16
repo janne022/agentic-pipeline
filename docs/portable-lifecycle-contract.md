@@ -212,6 +212,19 @@ the same controller process that spawned the worker. There is no supported
 release on other platforms, after a controller restart, or by operator override.
 Container isolation is not provided.
 
+`apipe run` (the belt, #666) lives inside that boundary. On Linux it builds one
+`ProcessSupervisor` and gives it to its controller, as `apipe controller` does. A
+claude worker that holds a milestone lease is started through
+`Controller.spawn_supervised_process` on that controller, with its stdout going to a
+regular file the adapter tails, so no unread pipe can stall it. Reviewer runs hold
+no lease: they start as plain children of the belt, in its session with a process
+group of their own, and leave no hold. Where the supervisor is unavailable the run
+exits before any worker starts. One `apipe run` process must stay alive from the first
+worker to the merge decision (`--worker-wait-hours`, `--ci-wait-hours`, 4 hours each by
+default). A belt that exits while a worker may still run, or is started again after one
+ran, reports that the hold cannot be released by a new process, starts no second
+worker, and does not go on.
+
 A hold refuses the operation with a `ControllerError`. `to_dict()` returns its
 `code`, `category`, `retryable` and `required_action`. Holds are checked by
 `acquire_lease`, `approve_contract`, `schedule_next_milestone`,

@@ -131,7 +131,9 @@ contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*
  'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'first'}]},
                  {'id':'REQ-2','description':'Second','assurance':[{'kind':'scenario','reference':'second'}]}],
  'coverage':[{'requirement_id':'REQ-1','case_ids':['first'],'layer':'unit'},
-             {'requirement_id':'REQ-2','case_ids':['second'],'layer':'unit'}],
+             {'requirement_id':'REQ-2','case_ids':['second'],'layer':'unit'},
+             {'requirement_id':'REQ-1','case_ids':['first'],'layer':'integration'},
+             {'requirement_id':'REQ-2','case_ids':['second'],'layer':'integration'}],
  'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['first'],'failure_case_ids':['first'],'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False},
                {'id':'M2','depends_on':['M1'],'requirements':['REQ-2'],'case_ids':['second'],'failure_case_ids':['second'],'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False}]}
 s = c.approve_contract('browser-test', contract=contract, expected_revision=s['revision'], approver='planner', idempotency_key='fixture-contract')
@@ -243,7 +245,8 @@ from agentic_pipeline.controller import Controller
 c = Controller(sys.argv[1])
 contract = {'id':'feature','version':1,'schema_version':2,'contract_sha256':'a'*64,
  'requirements':[{'id':'REQ-1','description':'First','assurance':[{'kind':'scenario','reference':'s;one'}]}],
- 'coverage':[{'requirement_id':'REQ-1','case_ids':['s;one'],'layer':'unit'}],
+ 'coverage':[{'requirement_id':'REQ-1','case_ids':['s;one'],'layer':'unit'},
+             {'requirement_id':'REQ-1','case_ids':['s;one'],'layer':'integration'}],
  'milestones':[{'id':'M1','depends_on':[],'requirements':['REQ-1'],'case_ids':['s;one'],'failure_case_ids':['s;one'],
                 'surfaces':['controller'],'risk':'low','architecture':'controller-sqlite','visible_behavior':False}]}
 for fid in ('btn-checkpoint', 'btn-block', 'btn-verify'):

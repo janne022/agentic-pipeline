@@ -713,3 +713,53 @@ def test_release_fails_closed_when_no_termination_outcome_is_stored(supervisor, 
         _release(ctrl, "verification", lease)
     assert refused.value.code == "worker_termination_unverified"
     assert _alive((owned["metadata"]["pid"], owned["metadata"]["start_time"]))
+
+
+# -- worker output goes to a file, exit is read without reaping (#666) -----------------
+
+@linux_only
+def test_a_supervised_worker_writes_to_its_file_and_its_exit_is_read_before_it_is_reaped(supervisor, tmp_path):
+    ctrl = Controller(tmp_path / "c.db", process_supervisor=supervisor)
+    lease = _leased(ctrl, tmp_path)
+    lid = lease["lease"]["lease_id"]
+    out = tmp_path / "streams" / "w.jsonl"
+    owned = ctrl.spawn_supervised_process(
+        "sup", "M1", lease_id=lid, stdout_path=out,
+        argv=[sys.executable, "-c", "import sys; print('x' * 300000); sys.exit(7)"])  # more than a pipe holds
+    rid = owned["resource_id"]
+    deadline = time.monotonic() + 20
+    while ctrl.supervised_process_exit_status(lid, rid) is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ctrl.supervised_process_exit_status(lid, rid) == 7  # a worker nobody reads from still exits
+    assert out.stat().st_size > 300000 and (out.stat().st_mode & 0o777) == 0o600
+    root = supervisor.roots(lid)[0]
+    assert root.popen.returncode is None and ps.read_proc(root.pid) is not None  # still a zombie: not reaped
+    assert supervisor.attests_writers_terminated(lid) is False  # exiting is not attestation
+    _release(ctrl, "checkpoint", lease)  # the controller's release reaps it and verifies the tree
+    assert supervisor.attests_writers_terminated(lid) is True
+
+
+@linux_only
+def test_exit_status_is_none_while_running_and_for_unknown_ids(supervisor, tmp_path):
+    ctrl = Controller(tmp_path / "c.db", process_supervisor=supervisor)
+    lease = _leased(ctrl, tmp_path)
+    lid = lease["lease"]["lease_id"]
+    owned = ctrl.spawn_supervised_process("sup", "M1", lease_id=lid, argv=SLEEPER)
+    assert ctrl.supervised_process_exit_status(lid, owned["resource_id"]) is None
+    assert ctrl.supervised_process_exit_status(lid, "1@1") is None
+    assert ctrl.supervised_process_exit_status("lease-other", owned["resource_id"]) is None
+    assert Controller(tmp_path / "c.db").supervised_process_exit_status(lid, owned["resource_id"]) is None  # no supervisor
+    _release(ctrl, "checkpoint", lease)
+
+
+@linux_only
+def test_a_symlinked_stdout_path_is_refused_and_nothing_is_started(supervisor, tmp_path):
+    ctrl = Controller(tmp_path / "c.db", process_supervisor=supervisor)
+    lease = _leased(ctrl, tmp_path)
+    target = tmp_path / "elsewhere"
+    target.write_text("keep")
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        ctrl.spawn_supervised_process("sup", "M1", lease_id=lease["lease"]["lease_id"], argv=SLEEPER, stdout_path=link)
+    assert target.read_text() == "keep" and supervisor.roots(lease["lease"]["lease_id"]) == []

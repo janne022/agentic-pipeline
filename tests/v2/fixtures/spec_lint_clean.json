@@ -16,6 +16,16 @@
       "requirement_id": "REQ-1",
       "case_ids": ["note-is-saved-and-read-back", "empty-note-is-refused", "other-tenant-read-is-refused"],
       "layer": "integration"
+    },
+    {
+      "requirement_id": "REQ-1",
+      "case_ids": ["note-is-saved-and-read-back"],
+      "layer": "unit"
+    },
+    {
+      "requirement_id": "REQ-1",
+      "case_ids": ["note-is-saved-and-read-back"],
+      "layer": "security"
     }
   ],
   "invariants": [

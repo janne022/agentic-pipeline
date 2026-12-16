@@ -22,7 +22,7 @@ from .acceptance_executor import digest, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
 from .process_supervisor import run_group_with_timeout as _run_group_with_timeout
 from .protected_set import diff_findings
-from .testing_contracts import LAYERS, SHA, validate_contract
+from .testing_contracts import LAYERS, SHA, skill_file, validate_contract
 from ._controller_base import (
     VERIFICATION_COMMAND_TIMEOUT,
     verification_reservation_ttl,
@@ -558,8 +558,7 @@ class _VerificationMixin:
                 raise ControllerError("artifact_verification_failed", "$.artifacts", "unchanged verification artifacts",
                                       None, category="ACCEPTANCE_GAP", retryable=False) from exc
 
-            skill_path = self.root / "skills" / f"testing-{layer}" / "SKILL.md"
-            skill_sha = digest(skill_path.read_bytes())
+            skill_sha = digest(skill_file(self.root, layer).read_bytes())
             fixture_path = self.root / "features" / "support" / "fixture.ts"
             fixture_sha = digest(fixture_path.read_bytes()) if fixture_path.is_file() else ("0" * 64)
             runner_sha = digest(

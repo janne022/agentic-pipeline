@@ -56,6 +56,32 @@ def test_a_reported_finding_on_the_planted_run_passes_the_smoke(tmp_path):
     assert "planted finding: gate failed as expected" in proc.stdout
 
 
+@pytest.mark.skipif(not shutil.which("uv"), reason="needs uv")
+def test_installed_wheel_finds_the_testing_skills_for_a_target_without_any(tmp_path):
+    """#666: outside a checkout, the belt's strategy reads the skills packaged in the wheel."""
+    out, venv, bare = tmp_path / "dist", tmp_path / "venv", tmp_path / "bare"
+    bare.mkdir()
+    build = subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out), str(ROOT)],
+                           capture_output=True, text=True, timeout=300)
+    assert build.returncode == 0, build.stderr
+    wheel = next(out.glob("*.whl"))
+    assert subprocess.run(["uv", "venv", str(venv)], capture_output=True, text=True, timeout=120).returncode == 0
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    install = subprocess.run(["uv", "pip", "install", "--python", str(python), str(wheel)],
+                             capture_output=True, text=True, timeout=600)
+    assert install.returncode == 0, install.stderr
+    code = ("from pathlib import Path\n"
+            "from agentic_pipeline import assets, testing_contracts as t\n"
+            "assert assets.checkout_root() is None, assets.checkout_root()\n"
+            "p = t.skill_file(Path(r'%s'), 'unit')\n"
+            "assert p.is_file() and 'agentic_pipeline' in p.as_posix(), p\n"
+            "s, skills = t.resolve_strategy(Path(r'%s'), 'M1', ['api'], 'low', 'svc', False)\n"
+            "print(sorted(skills), p)\n" % (bare, bare))
+    proc = subprocess.run([str(python), "-I", "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "['foundations', 'integration', 'unit']" in proc.stdout
+
+
 @pytest.mark.skipif(not (shutil.which("uv") and shutil.which("bash")), reason="needs uv and bash")
 def test_built_wheel_passes_clean_and_fails_planted(tmp_path):
     out = tmp_path / "dist"

@@ -270,9 +270,11 @@ class _CoreMixin:
                              else "A previous worker may still write here; trusted worker supervision is not yet supported.")
 
         missing_requirements: list[str] = []
+        approved_rows: dict[str, Any] = {"coverage": [], "invariants": []}  # the belt's case and invariant layers (#663)
         if row["contract_json"] and row["contract_json"] != "{}":
             try:
                 c_data = json.loads(row["contract_json"])
+                approved_rows = {k: c_data.get(k) or [] for k in approved_rows}
                 req_list = c_data.get("requirements", [])
                 verified_reqs = set()
                 for m in milestones.values():
@@ -365,6 +367,7 @@ class _CoreMixin:
                 "version": row["contract_version"],
                 "contract_sha256": row["contract_sha256"],
                 "harness_sha256": row["harness_sha256"],
+                **approved_rows,
             },
             "missing_requirements": missing_requirements,
             "next_safe_action": next_action,

@@ -427,7 +427,15 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--feature", required=True)
     p_run.add_argument("--harness", default="claude")
     p_run.add_argument("--db", type=Path, default=Path(".apipe/artifacts/pipeline-v2/controller.db"))
-    p_run.add_argument("--project", type=Path, default=Path("."))
+    p_run.add_argument("--project", type=Path, default=None,
+                       help="worktree to run in; default: the feature's recorded worktree "
+                            "(a different directory is refused)")
+    p_run.add_argument("--worker-wait-hours", type=float, default=4.0,
+                       help="how long this run waits for a running worker before it exits waiting (default: 4). "
+                            "Leaving earlier leaves the worker's worktree hold in place: only this process can "
+                            "release it (#168)")
+    p_run.add_argument("--ci-wait-hours", type=float, default=4.0,
+                       help="how long this run waits for pending CI before it exits waiting (default: 4)")
     p_run.add_argument("--json", action="store_true", dest="as_json")
 
     p_find = sub.add_parser(
@@ -446,6 +454,8 @@ def main(argv: list[str] | None = None) -> int:
     p_lint = spec_sub.add_parser("lint", help="advisory findings for a planned contract (never blocks)")
     p_lint.add_argument("contract", type=Path)
     p_lint.add_argument("--json", action="store_true", dest="as_json")
+    p_lint.add_argument("--repo", type=Path, default=None,
+                        help="also advise on milestone cases no test under this repo is tagged with")
 
     p_feat =sub.add_parser("features", help="the feature registry")
     feat_sub = p_feat.add_subparsers(dest="features_operation", required=True)
@@ -570,7 +580,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "spec":
         from .spec_lint import run as lint_run
-        code, text = lint_run(args.contract, args.as_json)
+        code, text = lint_run(args.contract, args.as_json, args.repo)
         print(text, file=sys.stderr if code else sys.stdout)
         return code
 

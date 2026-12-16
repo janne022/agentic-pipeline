@@ -195,6 +195,7 @@ def test_stop_oracle_correction(tmp_path):
 def test_stop_budget_exhausted_by_repeated_product_failures(tmp_path):
     rig = Rig(tmp_path)
     rig.ctrl.verification_fails["M1"] = [{"failing_ids": ["M1;case"]}] * 3
+    rig.implementer.outcomes = [{"head_sha": c * 40} for c in "abc"]  # each attempt changes the head (#677)
     res = rig.run()
     _assert_stop(res, "budget_exhausted", "M1")
     assert len(rig.implementer.starts) == 3  # retry, strong retry, then blocked
@@ -230,6 +231,82 @@ def test_stop_owner_decision_on_parked_feature(tmp_path, state):
     _assert_stop(res, "owner_decision")
     assert state in "\n".join(res.render())
     assert rig.writes() == []
+
+
+def test_draft_stop_names_approve_contract(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.feature["feature_state"] = "DRAFT"
+    res = rig.run()
+    assert "apipe controller approve-contract" in res.decision.needed
+
+
+def test_contract_approved_stop_names_spec_verification(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.feature["feature_state"] = "CONTRACT_APPROVED"
+    assert "record-spec-verification" in rig.run().decision.needed
+
+
+class _StubSupervisor:
+    """Stands in for ``ProcessSupervisor`` where a test only drives ``run_cli``'s own logic."""
+
+    available = True
+    closed = False
+
+    def capabilities(self):
+        return {"available": True, "reason": None}
+
+    def close(self):
+        self.closed = True
+
+
+class _CliRig:
+    def __init__(self, monkeypatch, tmp_path, recorded):
+        self.rig = Rig(tmp_path)
+        self.rig.ctrl.feature["canonical_worktree"] = str(recorded)
+        self.projects: list[Path] = []
+        monkeypatch.setattr(belt, "Controller", lambda db, **kw: self.rig.ctrl)
+        monkeypatch.setattr(belt, "make_supervisor", _StubSupervisor)  # the real one makes pytest a subreaper
+        monkeypatch.setattr(belt.agent_render, "validate", lambda *_: self.rig.preflight_result)
+
+        def factory(project, state_dir=None, **_):
+            self.projects.append(project)
+            return belt.Ports(self.rig.implementer, self.rig.verifier, self.rig.ci, self.rig.qa, self.rig.merge)
+
+        monkeypatch.setitem(belt.ADAPTERS, "claude", factory)
+
+    def args(self, tmp_path, project=None):
+        import argparse
+        return argparse.Namespace(harness="claude", project=project, db=tmp_path / "c.db", feature="feat",
+                                  as_json=True)
+
+
+def test_run_without_project_uses_the_feature_worktree(tmp_path, monkeypatch, capsys):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    cli = _CliRig(monkeypatch, tmp_path, wt)
+    cli.rig.ctrl.feature["feature_state"] = "DRAFT"
+    monkeypatch.chdir(tmp_path)
+    belt.run_cli(cli.args(tmp_path))
+    assert cli.projects == [wt.resolve()]
+
+
+def test_run_with_other_project_exits_2_and_launches_nothing(tmp_path, monkeypatch, capsys):
+    wt = tmp_path / "wt"
+    other = tmp_path / "other"
+    wt.mkdir()
+    other.mkdir()
+    cli = _CliRig(monkeypatch, tmp_path, wt)
+    assert belt.run_cli(cli.args(tmp_path, other)) == 2
+    assert "worktree_mismatch" in capsys.readouterr().err
+    assert cli.projects == []
+    assert cli.rig.writes() == []
+
+
+def test_run_with_missing_recorded_worktree_exits_2(tmp_path, monkeypatch, capsys):
+    cli = _CliRig(monkeypatch, tmp_path, tmp_path / "gone")
+    assert belt.run_cli(cli.args(tmp_path)) == 2
+    assert "worktree_missing" in capsys.readouterr().err
+    assert cli.projects == []
 
 
 def test_stop_owner_decision_after_three_qa_rounds(tmp_path):
