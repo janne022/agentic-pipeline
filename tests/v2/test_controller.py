@@ -37,12 +37,7 @@ class AttestingSupervisor:
 ATTESTING = AttestingSupervisor()
 
 
-def _same_state(full: dict, receipt: dict) -> bool:
-    """get_feature carries the contract's coverage and invariants lists; receipts and snapshots only their counts (#667)."""
-    def strip(s: dict) -> dict:
-        drop = ("coverage", "invariants", "coverage_count", "invariants_count")
-        return {**s, "contract": {k: v for k, v in s["contract"].items() if k not in drop}}
-    return strip(full) == strip(receipt)
+from conftest import same_state as _same_state
 
 
 def _controller():

@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from conftest import same_state
 
 from agentic_pipeline.controller import Controller, ControllerError
 from agentic_pipeline.local_board import board_feature
@@ -98,7 +99,7 @@ def test_verifier_is_not_launched_or_replayed_without_supervision(tmp_path, monk
                                                   case_ids=["case;one"], layer="unit", environment="test",
                                                   expected_revision=state["revision"], idempotency_key="verify")
     assert denied.value.code == "verification_supervision_unsupported"
-    assert ctrl.get_feature("a") == state
+    assert same_state(ctrl.get_feature("a"), state)
     assert not (tmp_path / ".apipe").exists()
 
 

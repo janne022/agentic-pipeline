@@ -2,15 +2,34 @@ import pytest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+from conftest import same_state
+
 from agentic_pipeline.controller import Controller, ControllerError
 
+CONTRACT = {
+    "id": "f", "version": 1, "schema_version": 2, "contract_sha256": "0" * 64,
+    "requirements": [{"id": "REQ-1", "description": "x", "assurance": [{"kind": "scenario", "reference": "case;one"}]}],
+    "coverage": [{"requirement_id": "REQ-1", "case_ids": ["case;one"], "layer": "unit"}],
+    "milestones": [{"id": "M1", "depends_on": [], "requirements": ["REQ-1"], "case_ids": ["case;one"],
+                    "risk": "low", "surfaces": ["domain"]}],
+}
 
-def same_state(full, receipt):
-    """get_feature carries the contract's coverage and invariants lists; a receipt carries counts (#667)."""
-    def strip(s):
-        c = {k: v for k, v in s["contract"].items() if k not in ("coverage", "invariants", "coverage_count", "invariants_count")}
-        return {**s, "contract": c}
-    return strip(full) == strip(receipt)
+
+def test_replayed_approval_returns_slim_receipt_and_get_feature_the_full_lists(tmp_path):
+    ctrl = Controller(tmp_path / "controller.db")
+    created = create(ctrl, tmp_path, "a")
+    assert ctrl.create_feature("a", repository="example/repo", worktree_path=str(tmp_path), branch="main",
+                               base_sha="a" * 40, idempotency_key="create-a") == created
+    args = dict(contract=CONTRACT, approver="planner", expected_revision=created["revision"], idempotency_key="approve-a")
+    approved = ctrl.approve_contract("a", **args)
+    replay = ctrl.approve_contract("a", **args)
+    assert replay == approved
+    assert "coverage" not in replay["contract"] and "invariants" not in replay["contract"]
+    assert replay["contract"]["coverage_count"] == 1
+    assert replay["contract"]["invariants_count"] == 0
+    full = ctrl.get_feature("a")
+    assert len(full["contract"]["coverage"]) == 1 and full["contract"]["invariants"] == []
+    assert same_state(full, replay)
 
 
 def create(ctrl, path, feature):
