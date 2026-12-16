@@ -244,9 +244,7 @@ def check_preflight(preflight: Callable[[str, Path], dict], harness: str, projec
 
 
 DEFAULT_QUOTA = {"max_calls": 400, "max_wall_time_seconds": 14400.0, "max_tokens": 2_000_000}
-_QUOTA_ENV = {"max_calls": ("APIPE_BELT_MAX_CALLS", int),
-              "max_wall_time_seconds": ("APIPE_BELT_MAX_WALL_TIME_SECONDS", float),
-              "max_tokens": ("APIPE_BELT_MAX_TOKENS", int)}
+_QUOTA_CAST = {"max_calls": int, "max_wall_time_seconds": float, "max_tokens": int}  # env: APIPE_BELT_ + upper
 FINAL_QA_KEY = "__final_qa__"  # the milestone key of reviewer rows: the per-milestone check never sees it
 
 
@@ -257,7 +255,8 @@ def quota_from_env(env: Any = None) -> dict[str, Any]:
     """
     env = os.environ if env is None else env
     out: dict[str, Any] = dict(DEFAULT_QUOTA)
-    for key, (name, cast) in _QUOTA_ENV.items():
+    for key, cast in _QUOTA_CAST.items():
+        name = "APIPE_BELT_" + key.upper()
         raw = env.get(name)
         if raw in (None, ""):
             continue

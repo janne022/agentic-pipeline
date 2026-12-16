@@ -105,13 +105,15 @@ def test_a_long_final_qa_review_does_not_block_a_later_milestone_dispatch(tmp_pa
 
 def test_the_quota_defaults_and_the_environment_overrides():
     assert belt.quota_from_env({}) == {"max_calls": 400, "max_wall_time_seconds": 14400.0, "max_tokens": 2_000_000}
-    q = belt.quota_from_env({"APIPE_BELT_MAX_CALLS": "5", "APIPE_BELT_MAX_WALL_TIME_SECONDS": "60.5",
-                             "APIPE_BELT_MAX_TOKENS": "9"})
+    def env(**kw):
+        return {"APIPE_BELT_" + k.upper(): v for k, v in kw.items()}
+
+    q = belt.quota_from_env(env(max_calls="5", max_wall_time_seconds="60.5", max_tokens="9"))
     assert q == {"max_calls": 5, "max_wall_time_seconds": 60.5, "max_tokens": 9}
     with pytest.raises(belt.BeltConfigError):
-        belt.quota_from_env({"APIPE_BELT_MAX_CALLS": "0"})
+        belt.quota_from_env(env(max_calls="0"))
     with pytest.raises(belt.BeltConfigError):
-        belt.quota_from_env({"APIPE_BELT_MAX_TOKENS": "lots"})
+        belt.quota_from_env(env(max_tokens="lots"))
 
 
 def test_a_run_without_usage_records_nothing_and_trips_no_ceiling(tmp_path):
