@@ -232,7 +232,7 @@ reason = "a shell parses its input; run an argv list unless the command is opera
 module = "runner"
 call = "kw:shell=True"
 issue = "#609"
-why = "manifest-written gate commands run through a shell"
+why = "decided: keep. Real manifest cmds use env assignments and && (not argv-convertible); the text comes only from .apipe/pipeline.yaml in the repo root, same trust as the workflow file, never from PR or issue text"
 
 [[tool.apipe.architecture.contracts.exceptions]]
 module = "runner"
