@@ -121,10 +121,10 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `architecture` | Declared architecture gate: fails a change that adds a dependency edge the manifest architecture contracts forbid. | opt-in (`architecture in the manifest`) |  |
 | `build` | Declared build gate, proposed by init when markers are found. | default |  |
 | `contract-drift` | Declared contract drift gate. | opt-in (`gates.contract_drift in the manifest`) |  |
-| `contract-orphans` | Declared contract orphans gate. | opt-in (`gates.contract_orphans in the manifest`) | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `contract-orphans` | Declared contract orphans gate. | opt-in (`gates.contract_orphans in the manifest`) |  |
 | `db-guard` | Generic diff gate db-guard. | default |  |
 | `decision-citation` | Generic diff gate decision-citation. | default |  |
-| `doc-claims` | Declared doc-claims gate. | opt-in (`doc_claims in the manifest`) | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `doc-claims` | Declared doc-claims gate. | opt-in (`doc_claims in the manifest`) |  |
 | `e2e` | Declared end-to-end gate. | opt-in (`gates.e2e in the manifest`) |  |
 | `g0-laziness` | Generic diff gate g0-laziness. | default |  |
 | `lint` | Declared lint gate, proposed by init when markers are found. | default |  |
