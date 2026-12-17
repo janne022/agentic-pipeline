@@ -35,6 +35,7 @@ from .ir import FileFacts, GraphEdge, GraphNode
 from .orphans import adjudication_queue
 from .tested_by import CAVEAT as TESTED_BY_CAVEAT
 from .steps import STEP_DEFINED_BY, StepLinks
+from .endpoints import ENDPOINT, EXPOSES, PASS_NAME as ENDPOINT_PASS
 from .tested_by import TESTED_BY, is_test_file, top_level_ids
 
 _LOG = logging.getLogger(__name__)
@@ -53,6 +54,12 @@ _SQLITE_PARAMS = 900
 # readers were written without them and must give the same answer with them.
 DERIVED_EDGE_TYPES = (TESTED_BY, STEP_DEFINED_BY)
 _NOT_DERIVED = "type NOT IN (" + ", ".join(f"'{t}'" for t in DERIVED_EDGE_TYPES) + ")"
+
+# The endpoint pass (#422) writes `endpoint` nodes and EXPOSES / CALLS edges. The
+# queries below were written before it and keep their answer: `references`,
+# `neighbors` and `orphans` leave them out. `neighbors` of a `route:` id still
+# shows them, since that node did not exist before.
+_NOT_ENDPOINT_EDGE = f"pass_name <> '{ENDPOINT_PASS}'"
 
 # The three edge types the markdown pass owns as one set (card t_52d5b97c D2.1).
 DOC_EDGE_TYPES = ("DOCUMENTED_BY", "RATIONALE_FOR", "SUPERSEDES")
@@ -120,6 +127,7 @@ class GraphStore:
             self._replace_doc_edges(extracted.doc_edges)
             self._replace_declared(extracted)
             self._replace_tested_by(extracted.tested_by_edges)
+            self._replace_endpoints(extracted)
             self._replace_steps(extracted.steps)
             self._write_snapshot(extracted, prior)
             return self._report(extracted, snapshot_only=not extracted.removed_files)
@@ -128,6 +136,7 @@ class GraphStore:
         self._replace_doc_edges(extracted.doc_edges)
         self._replace_declared(extracted)
         self._replace_tested_by(extracted.tested_by_edges)
+        self._replace_endpoints(extracted)
         self._replace_steps(extracted.steps)
         self._write_snapshot(extracted, prior)
         return self._report(extracted)
@@ -197,6 +206,36 @@ class GraphStore:
                     _json(edge.props),
                 ]
                 for edge in doc_edges
+            ],
+        )
+
+    def _replace_endpoints(self, extracted: ExtractedGraph) -> None:
+        """Install the endpoint nodes and their EXPOSES / CALLS edges as a unit.
+
+        Derived over the whole snapshot (a route joins a server file and a
+        client file), so the old set goes and the derived set comes in. A
+        snapshot written before this pass simply has none until the next build.
+        """
+        self.connection.execute("DELETE FROM nodes WHERE type = ?", [ENDPOINT])
+        self.connection.execute(
+            "DELETE FROM edges WHERE type = ? OR (type = 'CALLS' AND pass_name = ?)",
+            [EXPOSES, ENDPOINT_PASS],
+        )
+        self._insert_rows(
+            "nodes",
+            [
+                [n.id, n.name, n.type, n.service, n.lang, n.file, None, None, _json(n.props)]
+                for n in extracted.endpoint_nodes
+                if _storable([n.id, n.name])
+            ],
+        )
+        self._insert_rows(
+            "edges",
+            [
+                [e.src, e.dst, e.type, e.resolved, e.confidence, e.pass_name,
+                 e.span_start, e.span_end, _json(e.props)]
+                for e in extracted.endpoint_edges
+                if _storable([e.src, e.dst])
             ],
         )
 
@@ -667,7 +706,7 @@ class GraphStore:
             placeholders = ", ".join("?" for _ in targets)
             return self._query_edges(
                 f"SELECT * FROM edges WHERE (src IN ({placeholders}) OR dst IN ({placeholders})) "
-                "AND type IN ('CALLS', 'DEPENDS_ON') "
+                f"AND type IN ('CALLS', 'DEPENDS_ON') AND {_NOT_ENDPOINT_EDGE} "
                 "ORDER BY src, dst, pass_name",
                 [*sorted(targets), *sorted(targets)],
             )
@@ -679,9 +718,10 @@ class GraphStore:
         if kind == "neighbors":
             # A derived edge shows on the node it starts at, not on the one it
             # points to: that node's neighbors are as they were.
+            endpoint_clause = "" if value.startswith("route:") else f" AND {_NOT_ENDPOINT_EDGE}"
             return self._query_edges(
                 f"SELECT * FROM edges WHERE (src = ? OR dst = ?) "
-                f"AND ({_NOT_DERIVED} OR src = ?) ORDER BY src, dst, type",
+                f"AND ({_NOT_DERIVED} OR src = ?){endpoint_clause} ORDER BY src, dst, type",
                 [value, value, value],
             )
         if kind == "cochange":
@@ -767,8 +807,12 @@ class GraphStore:
     def _orphans(self) -> list[dict[str, Any]]:
         changes, pairs = self._history_rows()
         return adjudication_queue(
-            nodes=self._query_nodes("SELECT * FROM nodes WHERE type <> 'step'", []),
-            edges=self._query_edges(f"SELECT * FROM edges WHERE {_NOT_DERIVED}", []),
+            nodes=self._query_nodes(
+                f"SELECT * FROM nodes WHERE type NOT IN ('step', '{ENDPOINT}')", []
+            ),
+            edges=self._query_edges(
+                f"SELECT * FROM edges WHERE {_NOT_DERIVED} AND {_NOT_ENDPOINT_EDGE}", []
+            ),
             last_changed={path: (sha, date) for path, sha, date in changes},
             pairs=((src, dst) for src, dst, _ in pairs),
         )
