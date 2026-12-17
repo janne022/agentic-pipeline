@@ -1079,7 +1079,8 @@ class _DispatchMixin:
         ``RUN_EXITED_WITHOUT_TERMINAL`` event records actor, pid, start time and how the end was proven.
         Returns one entry per released lease.
         """
-        from .process_supervisor import prove_root_ended
+        from .process_supervisor import prove_belt_ended, prove_root_ended
+        self.stranded_hold_notes: list[str] = []  # why a hold was kept although a root looked stranded
         with self._connect() as conn:
             worktree = self._require_feature_row(conn, feature_id)["canonical_worktree"]
             candidates = [r["lease_id"] for r in conn.execute("SELECT lease_id, canonical_worktree FROM leases")
@@ -1090,7 +1091,7 @@ class _DispatchMixin:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    entry = self._release_stranded_lease(conn, lease_id, actor, own, prove_root_ended)
+                    entry = self._release_stranded_lease(conn, lease_id, actor, own, prove_root_ended, prove_belt_ended)
                     conn.execute("COMMIT")
                 except Exception:
                     conn.execute("ROLLBACK")
@@ -1100,7 +1101,7 @@ class _DispatchMixin:
         return released
 
     def _release_stranded_lease(self, conn: sqlite3.Connection, lease_id: str, actor: str, own: str | None,
-                                prove: Any) -> dict[str, Any] | None:
+                                prove: Any, prove_belt: Any) -> dict[str, Any] | None:
         lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
         rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' "
                             "AND status = 'ACTIVE'", (lease_id,)).fetchall()
@@ -1108,13 +1109,24 @@ class _DispatchMixin:
             return None
         proofs: list[tuple[sqlite3.Row, dict[str, Any], dict[str, Any]]] = []
         for row in rows:
-            meta = json.loads(row["metadata_json"] or "{}")
+            try:
+                meta = json.loads(row["metadata_json"] or "{}")
+            except ValueError:
+                meta = None
+            if not isinstance(meta, dict):
+                self.stranded_hold_notes.append(f"resource row {row['resource_key']} of lease {lease_id} has unreadable "
+                                                f"metadata; the hold is kept")
+                return None
             if not _is_supervised_metadata(row["metadata_json"]) or own is None or meta.get("supervisor_instance") == own:
                 return None  # not a supervised root, or this instance's own: its ordinary release applies
             proof = prove(meta)
             if proof is None:
                 return None
-            proofs.append((row, meta, proof))
+            # The belt process that owns the hold must have ended too, else it may still verify or retry (#735).
+            belt_proof = prove_belt(meta)
+            if belt_proof is None:
+                return None
+            proofs.append((row, meta, {**proof, "belt": belt_proof}))
         f_row = self._require_feature_row(conn, lease["feature_id"])
         now = time.time()
         for row, meta, proof in proofs:
@@ -1133,7 +1145,7 @@ class _DispatchMixin:
                      (new_rev, _now_iso(), lease["feature_id"]))
         state = self._serialize_feature(conn, lease["feature_id"])
         workers = [{"pid": p["pid"], "start_time": p["start_time"], "how": p["how"],
-                    "resource_id": r["resource_id"]} for r, _, p in proofs]
+                    "resource_id": r["resource_id"], "belt": p["belt"]} for r, _, p in proofs]
         self._append_journal(
             conn, feature_id=lease["feature_id"], milestone_id=lease["milestone_id"],
             event_type="RUN_EXITED_WITHOUT_TERMINAL",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential

@@ -944,6 +944,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
             ended = ", ".join("pid %s (%s)" % (w["pid"], w["how"]) for w in rel["workers"])
             print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: recorded worker {ended} ended",
                   file=sys.stderr)
+        for note in getattr(controller, "stranded_hold_notes", []):
+            print(f"apipe run: {note}", file=sys.stderr)
         report = agent_render.validate(args.harness, project)
         check_preflight(lambda *_: report, args.harness, project)
         state_dir = args.db.resolve().parent / "belt"

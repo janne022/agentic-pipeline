@@ -247,6 +247,15 @@ schedules a fresh attempt with a new run id. Accepted gap: a descendant that det
 into a new session of its own is not covered, since a dead supervisor left no record of
 it; a root of the current supervisor instance is never touched by this path.
 
+The owning belt must have ended as well. Each root also records the belt process that
+spawned it: `belt_pid`, `belt_start_time` and `belt_boot_id`. The hold is released only
+when that belt is proven gone by the same rules (no process with the pid, a different
+start time, or a different boot id, which proves a reboot); a belt that is still alive
+may be about to verify, release or retry, so two belts must not act on one feature.
+Rows without belt data (written before this rule) keep the hold; nothing proves their
+belt gone. A resource row whose metadata cannot be parsed keeps the hold and `apipe run`
+names the row on stderr. The event details carry the belt proof per root.
+
 One addition that changes none of the above (#686): the run store records the machine's
 boot id next to the pid and host. A different boot id on the same host is proof that a
 recorded worker ended, so the belt resumes it through the existing resume path instead of
