@@ -210,7 +210,9 @@ Support boundary (owner decision on #168, "Linux supervisor only"): the only
 supported way to release a worktree hold is a `ProcessSupervisor` on Linux, in
 the same controller process that spawned the worker. There is no supported
 release on other platforms, after a controller restart, or by operator override.
-Container isolation is not provided.
+Container isolation is not provided. One exception changes this decision (#735, see
+"Releasing a stranded hold" below): after a restart, the belt may release a hold when
+the recorded worker provably ended.
 
 `apipe run` (the belt, #666) lives inside that boundary. On Linux it builds one
 `ProcessSupervisor` and gives it to its controller, as `apipe controller` does. A
@@ -223,7 +225,36 @@ exits before any worker starts. One `apipe run` process must stay alive from the
 worker to the merge decision (`--worker-wait-hours`, `--ci-wait-hours`, 4 hours each by
 default). A belt that exits while a worker may still run, or is started again after one
 ran, reports that the hold cannot be released by a new process, starts no second
-worker, and does not go on.
+worker, and does not go on, unless the recorded worker provably ended (next paragraph).
+
+Releasing a stranded hold (#735; changes the #168 owner decision "no release after a
+controller restart"). The controller database already records, per supervised root,
+the supervisor instance, pid, start time (field 22 of `/proc/<pid>/stat`), session id
+and process group id. At start, `apipe run` calls
+`Controller.release_stranded_worker_holds(feature, actor="belt")`. For a lease whose
+every ACTIVE supervised root belongs to another supervisor instance, the root is proven
+ended only when no process has its pid, or the process at that pid has a different
+start time (the pid was reused), and no other process at least as young as the root is
+still in its session or process group. A missing, non-integer or unreadable field,
+a live process, a zombie, `/proc` unreadable, or a platform other than Linux is not, and
+the hold stays with today's WAITING output. On proof, one transaction per lease marks the
+roots CLEANED (`termination.outcome` `foreign_proven_ended`, with actor and proof), fences
+a lease that is still ACTIVE (its milestone returns to CHECKPOINTED, as at expiry),
+advances the feature revision and appends a `RUN_EXITED_WITHOUT_TERMINAL` event whose
+details carry `outcome: stranded_hold_released`, the actor, and per root the pid, start
+time and how it was proven (`no_such_pid` or `start_time_differs`). The belt then
+schedules a fresh attempt with a new run id. Accepted gap: a descendant that detached
+into a new session of its own is not covered, since a dead supervisor left no record of
+it; a root of the current supervisor instance is never touched by this path.
+
+The owning belt must have ended as well. Each root also records the belt process that
+spawned it: `belt_pid`, `belt_start_time` and `belt_boot_id`. The hold is released only
+when that belt is proven gone by the same rules (no process with the pid, a different
+start time, or a different boot id, which proves a reboot); a belt that is still alive
+may be about to verify, release or retry, so two belts must not act on one feature.
+Rows without belt data (written before this rule) keep the hold; nothing proves their
+belt gone. A resource row whose metadata cannot be parsed keeps the hold and `apipe run`
+names the row on stderr. The event details carry the belt proof per root.
 
 One addition that changes none of the above (#686): the run store records the machine's
 boot id next to the pid and host. A different boot id on the same host is proof that a

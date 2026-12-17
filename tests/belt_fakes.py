@@ -114,6 +114,10 @@ class FakeController:
         self._enter("get_feature", {}, feature_id)
         return self._leave("get_feature", self._state())
 
+    def release_stranded_worker_holds(self, feature_id: str, *, actor: str) -> list[dict[str, Any]]:
+        self._enter("release_stranded_worker_holds", {"actor": actor}, feature_id)
+        return self._leave("release_stranded_worker_holds", [])
+
     def get_product_direction(self, feature_id: str) -> dict[str, Any]:
         self._enter("get_product_direction", {}, feature_id)
         required = self.product_direction != "not_required"
