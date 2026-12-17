@@ -86,7 +86,7 @@ def _acquire(ctrl, other, key):
 def _events(ctrl, lease):
     with ctrl._connect() as conn:
         return [dict(r) for r in conn.execute(
-            "SELECT * FROM journal_events WHERE lease_id = ? AND event_type = 'RUN_EXITED_WITHOUT_TERMINAL'", (lease,))]
+            "SELECT * FROM journal_events WHERE lease_id = ? AND event_type = 'RUN_EXITED_WITHOUT_TERMINAL'", (lease,))]  # g0:allow:secrets journal event name, not a credential
 
 
 @pytest.mark.parametrize("status", ["ACTIVE", "EXPIRED"])
