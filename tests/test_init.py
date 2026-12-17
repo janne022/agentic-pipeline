@@ -150,6 +150,21 @@ class TestProposeChecks:
         data = yaml.safe_load(propose_manifest_yaml(tmp_path))
         assert "contract_orphans" not in data["gates"]
 
+    def test_proposed_manifest_passes_real_validator(self, tmp_path):
+        from agentic_pipeline.manifest import load_validate
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "decisions.md").write_text("# D1\n")
+        (tmp_path / "openapi").mkdir()
+        (tmp_path / "openapi" / "openapi.yaml").write_text("openapi: 3.0.0\n")
+        text = propose_manifest_yaml(tmp_path)
+        path = tmp_path / ".apipe" / "pipeline.yaml"
+        path.parent.mkdir()
+        path.write_text(text, encoding="utf-8", newline="\n")
+        load_validate(path)
+        data = yaml.safe_load(text)
+        assert "contract_orphans" in data["gates"]
+        assert "doc_claims" in data
+
     def test_axe_explicit_warns_reserved(self):
         from agentic_pipeline.manifest import validate_mapping
         m = validate_mapping({"version": 1, "frontend": {"axe": True}}, Path("p.yaml"))
