@@ -27,6 +27,7 @@ from ._controller_base import (
     VERIFICATION_COMMAND_TIMEOUT,
     verification_reservation_ttl,
     ControllerError,
+    _is_supervised_metadata,
     _generated_receipt_paths,
     _invalidate_stale_milestones,
     _now_iso,
@@ -82,9 +83,21 @@ class _VerificationMixin:
             if lease["status"] == "ACTIVE" and owner is not None and lease["feature_id"] == owner:
                 continue
             if (lease["lease_id"] != excluding_lease and _worktree_paths_overlap(lease["canonical_worktree"], worktree)
-                    and not self._writers_terminated(lease)):
+                    and not self._writers_terminated(lease) and not self._stranded_hold_released(conn, lease)):
                 return lease
         return None
+
+    def _stranded_hold_released(self, conn: sqlite3.Connection, lease: dict[str, Any] | sqlite3.Row) -> bool:
+        """True when ``release_stranded_worker_holds`` recorded proof (#735) for every supervised root of this ended lease."""
+        if lease["status"] == "ACTIVE":
+            return False
+        rows = [r for r in conn.execute("SELECT status, metadata_json FROM owned_resources WHERE lease_id = ? "
+                                        "AND resource_type = 'process'", (lease["lease_id"],))
+                if _is_supervised_metadata(r["metadata_json"])]
+        return bool(rows) and all(
+            r["status"] == "CLEANED"
+            and (json.loads(r["metadata_json"]).get("termination") or {}).get("outcome") == "foreign_proven_ended"
+            for r in rows)
 
     def _legacy_verifier_history_unknown(self, conn: sqlite3.Connection) -> bool:
         marker = conn.execute("SELECT initialized_without_legacy_schema FROM controller_verifier_history WHERE id = 1").fetchone()

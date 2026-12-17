@@ -239,6 +239,40 @@ def _snapshot() -> dict[int, ProcInfo]:
     return procs
 
 
+def prove_root_ended(meta: Any, *, snapshot: Any = None) -> dict[str, Any] | None:
+    """Proof that a recorded supervised root of ANOTHER supervisor instance has ended (#735), or None.
+
+    ``meta`` is the stored ``SupervisedProcess.metadata()``: pid, start_time (field 22 of ``/proc/<pid>/stat``),
+    sid and pgid. Proven ended means no process has that pid, or the process at that pid has another start time
+    (the pid was reused), and no other process still sits in the recorded session or process group and is at least
+    as young as the root. A descendant that detached into a new session is out of reach of this check: it is
+    reparented away from a dead supervisor and carries no identity that was recorded. Anything unknown (not Linux,
+    ``/proc`` unreadable, a field missing or not an int, the process alive or a zombie) answers None.
+    """
+    if not sys.platform.startswith("linux") or not isinstance(meta, dict):
+        return None
+    fields = {k: meta.get(k) for k in ("pid", "start_time", "sid", "pgid")}
+    if any(type(v) is not int or v < 0 for v in fields.values()) or fields["pid"] < 1:
+        return None
+    procs = (snapshot or _snapshot)()
+    if os.getpid() not in procs:  # an empty or partial /proc proves nothing
+        return None
+    pid, start = fields["pid"], fields["start_time"]
+    info = procs.get(pid)
+    if info is None:
+        if os.path.exists(f"/proc/{pid}"):  # listed by the kernel but unreadable: not proof
+            return None
+        how = "no_such_pid"
+    elif info.start_time != start:
+        how = "start_time_differs"
+    else:
+        return None
+    for other in procs.values():
+        if other.pid != pid and other.start_time >= start and (other.sid == fields["sid"] or other.pgid == fields["pgid"]):
+            return None
+    return {"how": how, **fields}
+
+
 def _read_env_value(pid: int, name: str) -> str | None:
     try:
         with open(f"/proc/{int(pid)}/environ", "rb") as fh:

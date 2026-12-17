@@ -1066,6 +1066,87 @@ class _DispatchMixin:
                 raise
         return result
 
+    def release_stranded_worker_holds(self, feature_id: str, *, actor: str) -> list[dict[str, Any]]:
+        """Release worktree holds whose recorded supervised worker provably ended (#735).
+
+        A hold is a lease whose supervised root belongs to a supervisor instance that no longer exists (a belt or
+        controller process that exited). Such a root cannot be verified by this instance, so the ordinary release
+        keeps the hold. Here a lease is released only when every one of its ACTIVE supervised process rows is
+        another instance's and ``prove_root_ended`` proves each one gone (no such pid, or a different start time),
+        with nothing left in its session or process group. Anything else leaves the hold untouched.
+        One transaction per lease: the rows become CLEANED with the proof, a still ACTIVE lease is FENCED (its
+        milestone returns to CHECKPOINTED, as at expiry), the feature revision advances and a
+        ``RUN_EXITED_WITHOUT_TERMINAL`` event records actor, pid, start time and how the end was proven.
+        Returns one entry per released lease.
+        """
+        from .process_supervisor import prove_root_ended
+        with self._connect() as conn:
+            worktree = self._require_feature_row(conn, feature_id)["canonical_worktree"]
+            candidates = [r["lease_id"] for r in conn.execute("SELECT lease_id, canonical_worktree FROM leases")
+                          if _worktree_paths_overlap(r["canonical_worktree"], worktree)]
+        released: list[dict[str, Any]] = []
+        own = getattr(self.process_supervisor, "instance_id", None)
+        for lease_id in candidates:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    entry = self._release_stranded_lease(conn, lease_id, actor, own, prove_root_ended)
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            if entry is not None:
+                released.append(entry)
+        return released
+
+    def _release_stranded_lease(self, conn: sqlite3.Connection, lease_id: str, actor: str, own: str | None,
+                                prove: Any) -> dict[str, Any] | None:
+        lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+        rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' "
+                            "AND status = 'ACTIVE'", (lease_id,)).fetchall()
+        if lease is None or not rows or self._writers_terminated(lease):
+            return None
+        proofs: list[tuple[sqlite3.Row, dict[str, Any], dict[str, Any]]] = []
+        for row in rows:
+            meta = json.loads(row["metadata_json"] or "{}")
+            if not _is_supervised_metadata(row["metadata_json"]) or own is None or meta.get("supervisor_instance") == own:
+                return None  # not a supervised root, or this instance's own: its ordinary release applies
+            proof = prove(meta)
+            if proof is None:
+                return None
+            proofs.append((row, meta, proof))
+        f_row = self._require_feature_row(conn, lease["feature_id"])
+        now = time.time()
+        for row, meta, proof in proofs:
+            meta["termination"] = {"outcome": "foreign_proven_ended", "actor": actor, "proof": proof,
+                                   "supervisor_instance": meta.get("supervisor_instance"), "released_at": now}
+            conn.execute("UPDATE owned_resources SET status = 'CLEANED', cleaned_at = ?, metadata_json = ? "
+                         "WHERE resource_key = ?", (now, json.dumps(meta, sort_keys=True), row["resource_key"]))
+        if lease["status"] == "ACTIVE":
+            conn.execute("UPDATE leases SET status = 'FENCED', fenced_reason = 'stranded_worker_ended' WHERE lease_id = ?",
+                         (lease_id,))
+            conn.execute("UPDATE milestones SET active_lease_id = NULL, state = CASE WHEN state IN ('LEASED', 'RUNNING') "
+                         "THEN 'CHECKPOINTED' ELSE state END WHERE feature_id = ? AND milestone_id = ? "
+                         "AND active_lease_id = ?", (lease["feature_id"], lease["milestone_id"], lease_id))
+        new_rev = int(f_row["revision"]) + 1
+        conn.execute("UPDATE features SET revision = ?, updated_at = ? WHERE feature_id = ?",
+                     (new_rev, _now_iso(), lease["feature_id"]))
+        state = self._serialize_feature(conn, lease["feature_id"])
+        workers = [{"pid": p["pid"], "start_time": p["start_time"], "how": p["how"],
+                    "resource_id": r["resource_id"]} for r, _, p in proofs]
+        self._append_journal(
+            conn, feature_id=lease["feature_id"], milestone_id=lease["milestone_id"],
+            event_type="RUN_EXITED_WITHOUT_TERMINAL",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+            actor_role="controller", run_id=lease["run_id"], lease_id=lease_id,
+            expected_revision=f_row["revision"], new_revision=new_rev, source_head_sha=f_row["head_sha"],
+            contract_hash=f_row["contract_sha256"], evidence_ids=[],
+            idempotency_key="stranded-hold-release-" + str(uuid.uuid4()),
+            payload_for_idempotency={"op": "release_stranded_worker_hold", "lease_id": lease_id},
+            details={"outcome": "stranded_hold_released", "actor": actor, "workers": workers,
+                     "lease_status_before": lease["status"]},
+            result_snapshot=state)
+        return {"lease_id": lease_id, "feature_id": lease["feature_id"], "workers": workers}
+
     def resolve_milestone_routing(
         self,
         feature_id: str,
