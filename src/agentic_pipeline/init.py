@@ -590,8 +590,8 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
 # the target and may be replaced. When the template changes, ADD the new hash;
 # never remove one.
 PR_TEMPLATE_SHA256 = (
-    "8df4f6b2acaf4633cf103da01c884d28cbd45ae8e2438f37af4255059ef8c2ac",  # before #469
-    "84a3ac886c5317c299099ae5c410c12a238f8725264d2c6886861bb771f1f688",  # #469
+    "8df4f6b2acaf4633cf103da01c884d28cbd45ae8e2438f37af4255059ef8c2ac",  # g0:allow:secrets #786 before #469
+    "84a3ac886c5317c299099ae5c410c12a238f8725264d2c6886861bb771f1f688",  # g0:allow:secrets #786 since #469
 )
 
 # Last line of a proposal: the hash of everything above it. The text depends on

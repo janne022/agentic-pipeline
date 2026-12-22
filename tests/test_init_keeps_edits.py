@@ -5,6 +5,7 @@ Everything goes through the CLI entry point, in temporary repositories.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,22 @@ def test_force_is_refused_with_json(tmp_path, capsys):
     assert main(["init", "--repo", str(tmp_path), "--json", "--force"]) == 2
     assert "--force" in capsys.readouterr().err
     assert _files(tmp_path) == {}
+
+
+def test_the_proposals_pass_the_targets_secrets_gate(tmp_path, capsys, monkeypatch):
+    """The hash line must not fail the first PR that commits a proposal."""
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t",
+                        "-c", "user.email=t@example.invalid", *args], check=True)
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    _init(tmp_path, capsys)
+    git("add", "--", *KEPT_WHEN_CHANGED)
+    git("commit", "-q", "-m", "proposals")
+    monkeypatch.setenv("APIPE_DIFF_SOURCE", "HEAD~1...HEAD")
+    monkeypatch.chdir(tmp_path)
+    assert main(["gate", "secrets"]) == 0, capsys.readouterr().out
 
 
 def _missing_warnings(repo: Path, capsys) -> dict[str, str]:
