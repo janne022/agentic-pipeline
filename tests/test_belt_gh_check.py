@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 
 import pytest
 
@@ -59,3 +60,47 @@ def test_a_gh_with_slurp_is_accepted(tmp_path, monkeypatch):
     _fake_gh(tmp_path / "bin", "      --slurp    Use with --paginate")
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     belt.check_gh()
+
+
+def _refusal(monkeypatch, run):
+    monkeypatch.setattr(belt.shutil, "which", lambda _name: "/fake/gh")
+    with pytest.raises(belt.BeltConfigError) as caught:
+        belt.check_gh(run)
+    assert caught.value.code == "gh_unsuitable"
+    return str(caught.value)
+
+
+@pytest.mark.parametrize("error, said", [
+    (subprocess.TimeoutExpired(["gh"], 60), "timed out"),
+    (PermissionError("denied"), "could not be run (PermissionError)"),
+])
+def test_a_gh_that_hangs_or_cannot_start_is_not_reported_as_old(monkeypatch, error, said):
+    def run(argv):
+        raise error
+
+    message = _refusal(monkeypatch, run)
+    assert said in message and "has no `gh api --slurp` option" not in message
+
+
+def test_a_gh_whose_help_fails_is_reported_as_not_runnable(monkeypatch):
+    message = _refusal(monkeypatch, lambda argv: subprocess.CompletedProcess(argv, 1, "--slurp", "boom"))
+    assert "could not be run" in message and "exited 1" in message
+    assert "has no `gh api --slurp` option" not in message and "boom" not in message
+
+
+@pytest.mark.parametrize("help_text", ["", "\ufffd\x00 garbage", "  --slurpfile  Another option"])
+def test_odd_help_output_is_refused(monkeypatch, help_text):
+    message = _refusal(monkeypatch, lambda argv: subprocess.CompletedProcess(argv, 0, help_text, ""))
+    assert "has no `gh api --slurp` option" in message
+
+
+@pytest.mark.parametrize("version", ["", subprocess.TimeoutExpired(["gh"], 60)])
+def test_an_unreadable_version_is_unknown_and_still_refused(monkeypatch, version):
+    def run(argv):
+        if argv[1] == "api":
+            return subprocess.CompletedProcess(argv, 0, "--paginate", "")
+        if isinstance(version, Exception):
+            raise version
+        return subprocess.CompletedProcess(argv, 0, version, "")
+
+    assert "found version: unknown" in _refusal(monkeypatch, run)

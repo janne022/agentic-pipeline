@@ -248,7 +248,12 @@ def check_preflight(preflight: Callable[[str, Path], dict], harness: str, projec
     return tuple(f"unknown agent role {r!r} (not a pipeline role)" for r in report.get("unknown") or [])
 
 
-def check_gh() -> None:
+def _gh_probe(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                          check=False)
+
+
+def check_gh(run: Callable[[list[str]], subprocess.CompletedProcess[str]] = _gh_probe) -> None:
     """#744: refuse a ``gh`` that cannot read CI. Every paginated read uses ``gh api --paginate --slurp``.
 
     The capability is tested, not a version number.
@@ -260,17 +265,24 @@ def check_gh() -> None:
         raise BeltConfigError("gh_unsuitable", f"no gh on PATH (found version: none), so `gh api --slurp` "
                                                f"is missing; {advice}")
 
-    def output(*args: str) -> str:
-        try:
-            done = subprocess.run([path, *args], capture_output=True, text=True, errors="replace", timeout=60,
-                                  check=False)
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        return done.stdout if done.returncode == 0 else ""
-
-    if re.search(r"--slurp\b", output("api", "--help")):
+    unchecked = f"so `gh api --slurp` could not be checked; {advice}"
+    try:
+        helped = run([path, "api", "--help"])
+    except subprocess.TimeoutExpired:
+        raise BeltConfigError("gh_unsuitable", f"{path}: `gh api --help` timed out, {unchecked}") from None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BeltConfigError("gh_unsuitable", f"{path} could not be run ({type(exc).__name__}), {unchecked}") from None
+    if helped.returncode != 0:
+        raise BeltConfigError("gh_unsuitable", f"{path} could not be run: `gh api --help` exited "
+                                               f"{helped.returncode}, {unchecked}")
+    if re.search(r"--slurp\b", helped.stdout):
         return
-    version = (output("--version").splitlines() or ["unknown"])[0]
+    try:
+        done = run([path, "--version"])
+        lines = done.stdout.splitlines() if done.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        lines = []  # the version is only for the message; the refusal stands
+    version = (lines or ["unknown"])[0]
     raise BeltConfigError("gh_unsuitable", f"{path} (found version: {version}) has no `gh api --slurp` option; {advice}")
 
 
