@@ -201,8 +201,9 @@ def verdict(repo: str, number: int) -> dict:
                                 _safe_evidence(condition.evidence, required),
                                 60 if state == "pending" else None,
                                 required_failures=tuple(
-                                    {k: _NAME_TOKEN.sub("[redacted]", v) for k, v in row.items()}
-                                    for row in condition.failures[:50]) if state == "failed" else ())
+                                    {k: (_safe_error(v) if k == "url" else _NAME_TOKEN.sub("[redacted]", v))
+                                     for k, v in row.items()}
+                                    for row in getattr(condition, "failures", ())[:50]) if state == "failed" else ())
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):
             return CIVerdict("pending", head, base, diagnostic="PR head/base changed during CI read", retry_after=30).to_dict()

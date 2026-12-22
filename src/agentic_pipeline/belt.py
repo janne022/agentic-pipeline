@@ -1407,7 +1407,9 @@ class Belt:
                 "budget_exhausted", mid,
                 f"required CI failed again on head {head[:12]} ({names}); the CI fix budget is spent "
                 f"({len(heads)} failed heads)",
-                f"read the failing checks and fix by hand{grant}; then run apipe run again", evidence)
+                f"read the failing checks; re-run them if the code is not the cause{grant}; otherwise re-approve or "
+                f"cancel the contract (a commit pushed by hand is not verified on its own); then run apipe run again",
+                evidence)
         self.st["ci_fix"] = rep = {
             "head": head, "contract": contract, "epoch": epoch, "pr": pr, "milestone_id": mid, "lease_id": None,
             "run_id": f"belt-{self.fid}-cifix-{head[:12]}-r{self.ctl.get_feature(self.fid)['revision']}",
@@ -1423,17 +1425,21 @@ class Belt:
             "budget_exhausted", None,
             f"the CI fix worker made no new pushed commit on head {head[:12]} ({names}); one run per failed head, and "
             f"it counts as a failed attempt; last worker output: {output[:300]}",
-            "read the worker output and fix the failing checks by hand or re-run them if the code is not the cause, "
-            "then run apipe run again")
+            "read the worker output; re-run the failing checks if the code is not the cause, then run apipe run again; "
+            "otherwise re-approve or cancel the contract (a commit pushed by hand is not verified on its own)")
 
     def _after_ci_fix(self, f: dict) -> RunResult | None:
         """What is left once a CI fix run was handed over: file an empty one, and verify only at the head."""
         ran = self.st.get("ci_fix") or {}
-        if not ran.get("done") or ran.get("limit") or f["head_sha"] not in (ran["head"], ran.get("new_head")):
+        if (not ran.get("done") or ran.get("contract") != f.get("contract_sha256")
+                or f["head_sha"] not in (ran["head"], ran.get("new_head"))):
             return None
         states = {m["id"]: m["state"] for m in _milestones(f)}
+        if states.get(ran["milestone_id"]) in ("VERIFYING", "VERIFIED"):
+            self._handed_over(ran)  # also when a crash hit between the hand-over and its save
         # filed only now: on a VERIFYING milestone the attempt would move it to FAILED_RETRYABLE, a second worker
-        if not ran.get("new_head") and not ran.get("filed") and states.get(ran["milestone_id"]) == "VERIFIED":
+        if (not ran.get("new_head") and not ran.get("limit") and not ran.get("filed")
+                and states.get(ran["milestone_id"]) == "VERIFIED"):
             self._file_no_commit(ran)
             ran["filed"] = True
             self._save()
@@ -1445,10 +1451,17 @@ class Belt:
                               f"apipe run again")
         return None
 
+    def _handed_over(self, rep: dict) -> None:
+        """A handed-over run is closed: a later CHECKPOINTED milestone on the same head is ordinary retry work."""
+        if not rep.get("handed_over"):
+            rep["handed_over"] = True
+            self._save()
+
     def _open_ci_fix(self, f: dict) -> tuple[dict, dict] | None:
         """(record, milestone) of a CI fix run on the current head whose result has not been handed to verification."""
         rep = self.st.get("ci_fix")
-        if not rep or rep["head"] != f["head_sha"] or rep.get("contract") != f.get("contract_sha256"):
+        if (not rep or rep.get("handed_over") or rep["head"] != f["head_sha"]
+                or rep.get("contract") != f.get("contract_sha256")):
             return None
         m = next((m for m in _milestones(f) if m["id"] == rep["milestone_id"]), None)
         if m is None:
@@ -1573,10 +1586,9 @@ class Belt:
                 "run apipe run again: it releases the hold once it can prove the worker ended (#735). Only if no "
                 "worker process was recorded for the lease does apipe controller expire-leases free it",
                 {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
+        self._handed_over(rep)
         if rep.get("limit"):
             limit = rep["limit"]
-            del self.st["ci_fix"]
-            self._save()
             return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
                               f"wait for the harness limit to reset ({limit}), then run apipe run again",
                               {"harness_limit": limit})

@@ -48,7 +48,8 @@ class Rig:
     def belt(self, **kw) -> "belt.Belt":
         opts = dict(harness="claude", project=self.tmp_path, state_dir=self.tmp_path / "belt-state",
                     preflight=self.preflight, strategy=self.strategy, sleep=self.sleeps.append,
-                    max_observe_polls=5, max_ci_polls=3, changed_paths=lambda *_: ["src/x.py"])
+                    max_observe_polls=5, max_ci_polls=3, changed_paths=lambda *_: ["src/x.py"],
+                    descends=lambda *_: True, at_head=lambda *_: True)  # the fake heads are not git commits
         opts.update(kw)
         return belt.Belt(controller=self.ctrl, implementer=self.implementer, verifier=self.verifier, ci=self.ci,
                          qa=self.qa, merge=self.merge, **opts)
@@ -415,10 +416,12 @@ def test_an_empty_schedule_on_an_unchanged_feature_stops_after_two_calls(tmp_pat
 
 def test_failed_ci_returns_work_to_the_implementer(tmp_path):
     rig = Rig(tmp_path)
+    rig.implementer.outcomes = [{}, {}, {"head_sha": HEAD_3}]  # M1, M2, then the CI fix worker's new head
     rig.ci.states = ["failed", "passed"]
+    rig.ci.head_of = lambda: rig.ctrl.feature["head_sha"]
     res = rig.run()
     assert res.outcome == "merge_decision"
-    assert len(rig.implementer.starts) == 3
+    assert len(rig.implementer.starts) == 3 and rig.merge.calls == [(7, HEAD_3)]
     _keys_unique(rig.ctrl)
 
 

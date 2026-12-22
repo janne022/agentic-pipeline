@@ -536,7 +536,8 @@ class FakeCI:
     def observe(self, repo: str, pr_number: int) -> dict[str, Any]:
         self.observed += 1
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        return {"state": state, "head": self.head_of()}
+        failed = [{"name": "unit", "conclusion": "failure", "url": "https://ci/unit/1"}] if state == "failed" else []
+        return {"state": state, "head": self.head_of(), "required_failures": failed}
 
 
 class FakeQA:

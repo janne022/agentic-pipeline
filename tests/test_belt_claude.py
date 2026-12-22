@@ -69,19 +69,22 @@ class Rig:
         self.git_calls: list[list[str]] = []
         self.merge_calls: list[tuple] = []
         self.sleeps: list[float] = []
+        self.head = lambda: HEAD_2  # the worktree and PR head
 
     def run_cmd(self, argv, cwd):
         self.git_calls.append(list(argv))
         if argv[:2] == ["git", "rev-parse"]:
-            return 0, (BRANCH if "--abbrev-ref" in argv else HEAD_2) + "\n"
+            return 0, (BRANCH if "--abbrev-ref" in argv else self.head()) + "\n"
         if argv[:3] == ["gh", "pr", "list"]:
             rows = self.prs.pop(0) if len(self.prs) > 1 else self.prs[0]
-            return 0, json.dumps(rows)
+            return 0, json.dumps([{**row, "headRefOid": self.head()} if row["headRefOid"] == HEAD_2 else row
+                                  for row in rows])
         raise AssertionError(f"unexpected command {argv}")
 
     def ci_observe(self, repo, number):
         state = self.ci_states.pop(0) if len(self.ci_states) > 1 else self.ci_states[0]
-        return {"state": state, "head": HEAD_2}
+        failed = [{"name": "unit", "conclusion": "failure", "url": "https://ci/unit/1"}] if state == "failed" else []
+        return {"state": state, "head": self.head(), "required_failures": failed}
 
     def merge_decide(self, repo, number, **kw):
         self.merge_calls.append((repo, number, kw))
@@ -101,7 +104,7 @@ class Rig:
             strategy=lambda root, milestone, *a, **k: ({"milestone": milestone, "checks": [
                 {"layer": "unit", "command_argv": ["pytest", "-q"], "environment": "local",
                  "case_ids": [f"{milestone};case"]}]}, {}),
-            max_observe_polls=3, max_ci_polls=3)
+            max_observe_polls=3, max_ci_polls=3, descends=lambda *_: True, at_head=lambda *_: True)
 
     def events(self, name: str) -> int:
         return sum(1 for e in self.ctrl.journal if e["event_type"] == name)
@@ -206,7 +209,8 @@ def test_report_following_the_prompt_is_approved():
 
 
 def test_ci_failure_returns_the_work_to_the_implementer(tmp_path):
-    rig = Rig(tmp_path, ci=["failed", "passed"])
+    rig = Rig(tmp_path, ci=["failed", "passed"], qa=[APPROVE.replace(HEAD_2, "3" * 40)])
+    rig.head = lambda: "3" * 40 if rig.claude.roles.count("worker") >= 3 else HEAD_2  # the fix worker pushes
     res = rig.belt().run("feat")
     assert res.outcome == "merge_decision"
     assert rig.claude.roles.count("worker") == 3

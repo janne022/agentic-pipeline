@@ -168,14 +168,14 @@ def test_a_fix_run_that_leaves_the_worktree_off_the_head_stops_without_a_second_
         return {"state": "failed", "output": "not pushed", "infrastructure_error": True}
 
     run.implementer.observe = end_without_push
-    _stopped(run.run(FID), "budget_exhausted")
+    for _ in range(2):
+        assert "off head" in _stopped(run.run(FID), "owner_decision")
     head = ctrl.get_feature(FID)["head_sha"]
-    assert "off head" in _stopped(run.run(FID), "owner_decision")
-    assert run.implementer.starts == ["M1", "M2", FIX]
+    assert run.implementer.starts == ["M1", "M2", FIX] and len(ctrl.failure_attempts(FID)) == 1
 
     subprocess.run(["git", "reset", "-q", "--hard", head], cwd=repo, check=True)
-    _stopped(run.run(FID), "budget_exhausted")
-    assert run.implementer.starts == ["M1", "M2", FIX]
+    assert "no new pushed commit" in _stopped(run.run(FID), "budget_exhausted")
+    assert run.implementer.starts == ["M1", "M2", FIX] and len(ctrl.failure_attempts(FID)) == 2
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", "skipped", "neutral", "action_required",
@@ -408,3 +408,37 @@ def test_the_fix_lease_needs_failed_ci_recorded_on_the_current_head(tmp_path):
         conn.execute("UPDATE milestones SET verified_head_sha = NULL WHERE milestone_id = 'M1'")
     refused("ci_fix_not_eligible", "unverified", ci_fix=True)
     refused("illegal_feature_transition", "state", "UPDATE features SET feature_state = 'QA_APPROVED'", ci_fix=True)
+
+
+def test_a_handed_over_fix_run_does_not_take_over_later_retry_work(tmp_path):
+    ctrl, run, _ = _fix_rig(tmp_path, commit_fix=False)
+    _stopped(run.run(FID), "budget_exhausted")
+    f = ctrl.get_feature(FID)
+    milestones = f["milestones"].values() if isinstance(f["milestones"], dict) else f["milestones"]
+    next(m for m in milestones if (m.get("milestone_id") or m.get("id")) == "M2")["state"] = "CHECKPOINTED"
+    assert run._open_ci_fix(f) is None  # the ordinary retry path owns it
+
+
+def test_a_usage_limit_that_left_the_worktree_changed_verifies_nothing(tmp_path):
+    ctrl, run, repo = _fix_rig(tmp_path)
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=repo, text=True).split()[0]
+    saved = (repo / tracked).read_text()
+    observe = run.implementer.observe
+
+    def limited(obs_run):
+        if "cifix" not in obs_run["run_id"]:
+            return observe(obs_run)
+        (repo / tracked).write_text("half done\n")
+        return {"state": "failed", "harness_limit": "resets 8pm"}
+
+    run.implementer.observe = limited
+    run.implementer.commit_fix = False
+    assert "resets 8pm" in _stopped(run.run(FID), "budget_exhausted")
+    assert "off head" in _stopped(run.run(FID), "owner_decision")
+    assert run.implementer.starts == ["M1", "M2", FIX] and len(ctrl.failure_attempts(FID)) == 1
+
+    (repo / tracked).write_text(saved)
+    run.implementer.observe, run.implementer.commit_fix = observe, True
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts == ["M1", "M2", FIX, FIX]
