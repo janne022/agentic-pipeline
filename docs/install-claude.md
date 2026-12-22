@@ -14,6 +14,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$APIPE_HOME` virtualenv's `python -P -m agentic_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Other keys and hooks are kept. |
 | `.mcp.json` | `apipe` and `apipe-dev` servers, `uv run --project ${APIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `apipe agent init --harness claude`). The `planner` is the main-session orchestrator: its file also carries Bash, Edit/Write, the apipe-dev tools and an `Agent(...)` allow-list; as a subagent it stays read-only. |
+| `.claude/skills/` | The first-party skills (`FIRST_PARTY_SKILLS` in `install_claude`): the `testing-*` skills of `apipe run`, `pipeline-init`, `repo-graph`, `doc-index` and the others. Kanban-only skills are not copied; vendored design skills come with `--design`. Compared with line endings normalised; an edited file is a conflict until `--force`, and `install doctor` reports a missing or differing one. |
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.apipe/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
@@ -579,14 +580,11 @@ is derived only from a UI framework (`frontend`), a server framework
 
 `skills/pipeline-init` turns that JSON into a PR for a target repo: it asks the
 owner every open setting in one message, writes the answers under
-`conventions:` in `.apipe/pipeline.yaml` and, if `service_agent_files` is `on`,
-one `AGENTS.md` per service. Detection stays in `apipe init --json`.
-`apipe install claude` does not install this skill: it installs only the
-vendored design skills. A target repo gets `pipeline-init` by copying
-`.claude/skills/pipeline-init/` from this repository into its own
-`.claude/skills/`, or by running the agent from a checkout of this repository
-against the target with `--repo <target>`. Runner and package install commands
-are kept in the skill's `references/` files only.
+`conventions:` in `.apipe/pipeline.yaml` and writes the per-service
+`AGENTS.md` files (`apipe docs agents --write` when there are several
+services). Detection stays in `apipe init --json`. `apipe install claude`
+installs this skill with the other first-party skills. Runner and package
+install commands are kept in the skill's `references/` files only.
 
 ## Pinned gates
 

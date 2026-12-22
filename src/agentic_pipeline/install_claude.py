@@ -6,8 +6,8 @@ main session runs as `MAIN_AGENT`) in `.claude/settings.json`
 runs the station checkout's virtualenv named by $APIPE_HOME, `release` runs
 the `apipe-guard` console script next to the running interpreter), `apipe`/`apipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
-proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
-block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
+proposed manifest and the CI workflow (`init`, `citemplate`), the first-party skills
+(FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
 
 Nothing differing is overwritten without `--force`. JSON files are merged key
 by key; the AGENTS.md block is replaced only between its markers. Other
@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import agent_render, agent_roles, assets, guard_hook
+from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
 from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
 from .agent_render import RenderError
 
@@ -80,6 +80,22 @@ DESIGN_HOOKS: dict[str, dict[str, Any]] = {
 DESIGN_ENV = {"IMPECCABLE_LIVE_COPY_AGENT": "chat"}
 SKILLS_DIR = ".claude/skills"
 AGENTS_DIR = ".claude/agents"
+
+#: Skills `apipe run` resolves for a strategy (testing_contracts.resolve_strategy).
+RUN_SKILLS = tuple(f"testing-{layer}" for layer in ("foundations", *testing_contracts.LAYERS))
+#: First-party skills a plain install copies (#335). A reviewed list: Kanban-only skills stay
+#: out, vendored skills come with `--design`, and a test fails for a skill that is in neither.
+FIRST_PARTY_SKILLS = tuple(sorted((
+    *RUN_SKILLS,
+    "abstraction-and-evaluation",
+    "clean-architecture",
+    "doc-index",
+    "frontend-inspiration-sources",
+    "frontend-ux",
+    "pipeline-init",
+    "repo-graph",
+    "systems-under-the-hood",
+)))
 
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
@@ -453,6 +469,7 @@ def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
     The designer comes from the role manifest; the `impeccable-*` agents and the
     vendored skills (every skill folder with a `VENDORED.md`) are copied byte for
     byte from `root`, or, with no root, from the checkout or the packaged assets.
+    Agent files are compared with line endings normalised, vendored files are not.
     """
     files: dict[str, tuple[bytes, bool]] = {}
     try:
@@ -461,7 +478,7 @@ def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
         raise InstallError(f"designer role: {exc}") from exc
     files[f"{AGENTS_DIR}/designer.md"] = (designer.encode("utf-8"), True)
     for path in sorted(_design_source(root, AGENTS_DIR).glob("impeccable-*.md")):
-        files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), False)
+        files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), True)
     skills_root = _design_source(root, SKILLS_DIR)
     skills = sorted(p.parent for p in skills_root.glob("*/VENDORED.md"))
     if not any(p.name == "impeccable" for p in skills) or len(files) < 2:
@@ -472,6 +489,21 @@ def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
             if path.is_file() and "__pycache__" not in path.parts:
                 files[f"{SKILLS_DIR}/{path.relative_to(skills_root).as_posix()}"] = (
                     path.read_bytes(), False)
+    return files
+
+
+def skill_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
+    """Target-relative path -> (LF content, True) for FIRST_PARTY_SKILLS, from the rendered
+    copies of `root`, or, with no root, of the checkout or the packaged assets."""
+    files: dict[str, tuple[bytes, bool]] = {}
+    skills_root = _design_source(root, SKILLS_DIR)
+    for name in FIRST_PARTY_SKILLS:
+        if not (skills_root / name / "SKILL.md").is_file():
+            raise InstallError(f"{root or 'the package'} lacks {SKILLS_DIR}/{name}/SKILL.md")
+        for path in sorted((skills_root / name).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files[f"{SKILLS_DIR}/{path.relative_to(skills_root).as_posix()}"] = (
+                    _lf(path.read_bytes()), True)
     return files
 
 
@@ -699,6 +731,8 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         md_before = _read_text(target / "CLAUDE.md")
         agents_md, claude_md, c3 = plan_docs(agents_before, md_before, force)
         roles = agent_render.validate("claude", target)
+        sfiles = skill_files(root)
+        smissing, sdiffering = _design_file_state(target, sfiles)
         dfiles: dict[str, tuple[bytes, bool]] = {}
         dmissing: list[str] = []
         ddiffering: list[str] = []
@@ -714,7 +748,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         return 2
     pinned_gates = _release_gate_source(target)[0] is not None
     missing, differing = ([], []) if pinned_gates else _ladder_state(target)
-    conflicts = c1 + c2 + c3 + c4
+    conflicts = c1 + c2 + c3 + c4 + [f"{r} differs" for r in sdiffering]
     conflicts += [f".apipe/pipeline/{n} differs" for n in differing]
     conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
     manifest_path = target / ".apipe" / "pipeline.yaml"
@@ -778,6 +812,16 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             agent_render.init("claude", target, force=True)
     else:
         print("unchanged .claude/agents")
+    changed_skills = smissing + sdiffering
+    if changed_skills:
+        print(f"{verb} first-party skills: {len(changed_skills)} of {len(sfiles)} files "
+              f"in {SKILLS_DIR}/")
+        if not dry_run:
+            for rel in changed_skills:
+                (target / rel).parent.mkdir(parents=True, exist_ok=True)
+                (target / rel).write_bytes(sfiles[rel][0])
+    else:
+        print("unchanged first-party skills")
     if design:
         changed = dmissing + ddiffering
         if changed:
@@ -901,6 +945,19 @@ def _graph_step(target: Path, dry_run: bool) -> None:
               file=sys.stderr)
     else:
         print("built the graph snapshot")
+
+
+def _skill_findings(target: Path, root: Path | None) -> list[str]:
+    """Delivered first-party skills that are missing or drifted, with the fixing command."""
+    try:
+        missing, differing = _design_file_state(target, skill_files(root))
+    except InstallError as exc:
+        return [f"skills cannot be checked: {exc}"]
+    fix = f"apipe install claude --repo {target}"
+    force = f"apipe install claude --force --repo {target}"
+    return ([f"skill file missing: {r}; run `{fix}`" for r in missing]
+            + [f"skill file differs: {r}; run `{force}` (discards local edits)"
+               for r in differing])
 
 
 def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
@@ -1160,6 +1217,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("AGENTS.md rules block differs from this version")
     if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
         findings.append("CLAUDE.md is not exactly @AGENTS.md")
+    findings += _skill_findings(target, root)
     findings += _decision_enforcer_findings(target)
     findings += _design_findings(target, root, settings, mcp)
     from . import station_update as su

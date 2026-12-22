@@ -34,9 +34,12 @@ open and write down the answers. You do not guess and you do not detect by hand.
    `.apipe/pipeline.yaml`. Put the answers and the confirmed detections under
    `conventions:`. Change `gates:` only as `apipe init` proposed and the owner
    confirmed. Check with `apipe conventions --repo <target>`.
-6. **Agent files.** If `service_agent_files=on`, write one `AGENTS.md` per entry
-   of `facts.services`, from the template in `references/graph.md`. If an
-   `AGENTS.md` exists, do not overwrite it: propose an addition in the PR body.
+6. **Agent files.** If `facts.services` has more than one entry, run
+   `apipe docs agents --write --repo <target>` and commit what it writes, unless
+   `service_agent_files` was declared or answered `off`. It only manages marked
+   blocks in `AGENTS.md`. For a single entry with `service_agent_files=on`, use
+   the template in `references/graph.md`; if that `AGENTS.md` exists, do not
+   overwrite it: propose an addition in the PR body.
 7. **Open a PR.** The body lists each setting with its value and whether it was
    `declared`, `detected` or `answered`, in the order of `settings`.
 

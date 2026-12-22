@@ -319,9 +319,10 @@ def test_committed_install_passes_the_targets_own_secrets_gate(target):
         text = (target / name).read_bytes().decode("utf-8", "replace")
         assert root not in text and root.replace("\\", "/") not in text, name
     env = {**os.environ, "APIPE_DIFF_SOURCE": f"{base}...HEAD", "PYTHONUTF8": "1"}
-    gate = subprocess.run([sys.executable, ".apipe/pipeline/run_gate.py", "secrets"],
-                          cwd=target, env=env, text=True, capture_output=True, timeout=120)
-    assert gate.returncode == 0, gate.stdout + gate.stderr
+    for name in ("secrets", "g0-laziness"):  # the second also covers the committed skills
+        gate = subprocess.run([sys.executable, ".apipe/pipeline/run_gate.py", name],
+                              cwd=target, env=env, text=True, capture_output=True, timeout=120)
+        assert gate.returncode == 0, gate.stdout + gate.stderr
 
 
 def _hook_argv(target: Path) -> list[str]:
@@ -376,6 +377,9 @@ def test_doctor_flags_missing_venv(target, monkeypatch, tmp_path, capsys):
 def test_install_runs_uv_sync_when_the_venv_is_missing(target, monkeypatch, tmp_path):
     root = tmp_path / "checkout"
     for rel in ("src/agentic_pipeline/guard_hook.py", "src/agentic_pipeline/guard_plugin.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("")
+    for rel in install_claude.skill_files(guard_hook.pipeline_root()):  # a checkout has its skills
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text("")
     calls = []

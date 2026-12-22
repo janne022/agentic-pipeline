@@ -67,6 +67,21 @@ def git(target: Path, *args: str) -> str:
         cwd=target, check=True, text=True, capture_output=True).stdout.strip()
 
 
+def test_crlf_checkout_of_the_impeccable_agents_is_not_drift(target, capsys):
+    with_manifest(target)
+    assert install(target, "--design") == 0
+    agents = sorted((target / ".claude" / "agents").glob("impeccable-*.md"))
+    assert agents
+    for path in agents:
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    capsys.readouterr()
+    assert doctor(target) == 0
+    assert install(target, "--design") == 0
+    assert "unchanged design workflow files" in capsys.readouterr().out
+    agents[0].write_bytes(agents[0].read_bytes() + b"changed\r\n")
+    assert doctor(target) == 1
+
+
 def test_design_install_writes_agents_skills_penpot_and_hooks(target):
     with_manifest(target)
     assert install(target, "--design") == 0
@@ -117,7 +132,8 @@ def test_no_design_flag_writes_no_design_files(target):
     assert install(target) == 0
     for rel in DESIGN_FILES:
         assert not (target / rel).exists(), rel
-    assert not (target / ".claude" / "skills").exists()
+    skills = {p.name for p in (target / ".claude" / "skills").iterdir()}
+    assert skills == set(install_claude.FIRST_PARTY_SKILLS)  # no vendored design skill
     assert "penpot" not in (target / ".mcp.json").read_text()
     settings = json.loads((target / ".claude" / "settings.json").read_text())
     assert set(settings["hooks"]) == {"PreToolUse"}
