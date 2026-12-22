@@ -765,17 +765,19 @@ def _gate_env(arguments: dict[str, Any], base: str, worktree: Path, gates: list[
     if not set(gates) & BODY_GATES:
         return env, None
     body: str | None = None
+    draft: dict[str, bool] = {}  # unknown for a body_file: the gate assumes ready
     if arguments.get("pr") is not None:
         view = _gh_json(["pr", "view", _pr_number(arguments["pr"]), *_repo_args(arguments),
-                         "--json", "body"], worktree, is_cancelled)
+                         "--json", "body,isDraft"], worktree, is_cancelled)
         body = view.get("body") or ""
+        draft = {"draft": view.get("isDraft") is True}
     elif isinstance(arguments.get("body_file"), str):
         body = Path(arguments["body_file"]).read_text(encoding="utf-8")
     if body is None:
         return env, None
     fd, event = tempfile.mkstemp(prefix="apipe-dev-event-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"pull_request": {"body": body}}, fh)
+        json.dump({"pull_request": {"body": body, **draft}}, fh)
     env["GITHUB_EVENT_PATH"] = event
     env["GITHUB_EVENT_NAME"] = "pull_request"
     return env, event
