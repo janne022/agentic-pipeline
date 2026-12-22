@@ -17,6 +17,9 @@ MAX_BYTES = 64 * 1024
 #: caller that needs more asks for it with `max_bytes`, up to `MAX_BYTES`.
 DECISIONS_DEFAULT_BYTES = 16 * 1024
 MIN_BYTES = 1024
+#: Consumers are pulled one hop from a seed or contract-joined file, never
+#: transitively (see `impact.impact_closure`): the traversal's depth bound.
+IMPACT_CONSUMER_HOPS = 1
 #: Default characters of decision body text `decisions_get` returns.
 BODY_CHARS_DEFAULT = 1500
 DEFAULT_CONTROLLER_DB = ".apipe/artifacts/pipeline-v2/controller.db"
@@ -158,6 +161,71 @@ SPECS: tuple[tuple[str, str, dict[str, Any]], ...] = tuple(
                 },
             },
             "required": ["repo", "feature"],
+            "additionalProperties": False,
+        },
+    ),
+    (
+        "graph_impact",
+        "Bounded blast-radius closure of changed files or symbols: crossed contracts, "
+        "unread client lines, shared kernel, backend slices, closure files, each as a "
+        "row with its kind and provenance. Consumers are pulled one hop (`max_depth`). "
+        "Same as `apipe impact TARGET... --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "targets": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "minItems": 1,
+                    "description": "Changed file paths, node ids or symbol names, as `apipe impact` takes.",
+                },
+                "max_bytes": _MAX_BYTES_PROP,
+            },
+            "required": ["repo", "targets"],
+            "additionalProperties": False,
+        },
+    ),
+    (
+        "graph_orphans",
+        "The orphan adjudication queue: files with no inbound reference and no "
+        "co-change partner, oldest first. A queue to adjudicate, not dead code. Same "
+        "as `apipe graph query orphans --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {"repo": _REPO_PROP, "max_bytes": _MAX_BYTES_PROP},
+            "required": ["repo"],
+            "additionalProperties": False,
+        },
+    ),
+    (
+        "graph_cochange",
+        "Measured co-change pair weights from git history, optionally only the pairs "
+        "touching one path. Same as `apipe graph query cochange [PATH] --repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "path": {"type": "string", "description": "Only pairs that include this path."},
+                "max_bytes": _MAX_BYTES_PROP,
+            },
+            "required": ["repo"],
+            "additionalProperties": False,
+        },
+    ),
+    (
+        "graph_documentation",
+        "The documentation chain and governing decision records of one node, one row "
+        "per document and per decision. Same as `apipe graph query documentation NODE "
+        "--repo REPO`.",
+        {
+            "type": "object",
+            "properties": {
+                "repo": _REPO_PROP,
+                "node": {"type": "string", "description": "Node id or file path, as the CLI takes it."},
+                "max_bytes": _MAX_BYTES_PROP,
+            },
+            "required": ["repo"],
             "additionalProperties": False,
         },
     ),

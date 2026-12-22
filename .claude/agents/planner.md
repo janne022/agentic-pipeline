@@ -1,7 +1,7 @@
 ---
 name: planner
 description: Planner and orchestrator. As the main session it plans, delegates implementation to workers and review to qa-judge, and drives the PR; as a subagent it is read-only and returns a scoped plan.
-tools: Read, Grep, Glob, WebFetch, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list, Bash, Edit, Write, WebSearch, mcp__apipe-dev__pr_state, mcp__apipe-dev__ci_failure, mcp__apipe-dev__run_gates, mcp__apipe-dev__diff_summary, mcp__apipe-dev__wsl_pytest, Agent(researcher, spec-verifier, backend-worker, frontend-worker, qa-judge, designer, impeccable-asset-producer, impeccable-documenter, impeccable-finish-reviewer, impeccable-manual-edit-applier, Explore, Plan, claude-code-guide, web-fetch)
+tools: Read, Grep, Glob, WebFetch, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list, mcp__apipe__graph_impact, mcp__apipe__graph_orphans, mcp__apipe__graph_cochange, mcp__apipe__graph_documentation, Bash, Edit, Write, WebSearch, mcp__apipe-dev__pr_state, mcp__apipe-dev__ci_failure, mcp__apipe-dev__run_gates, mcp__apipe-dev__diff_summary, mcp__apipe-dev__wsl_pytest, Agent(researcher, spec-verifier, backend-worker, frontend-worker, qa-judge, designer, impeccable-asset-producer, impeccable-documenter, impeccable-finish-reviewer, impeccable-manual-edit-applier, Explore, Plan, claude-code-guide, web-fetch)
 model: inherit
 ---
 
