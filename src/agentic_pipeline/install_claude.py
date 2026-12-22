@@ -523,9 +523,8 @@ def _skill_dir(rel: str) -> str:
 
 def _is_link(st: os.stat_result) -> bool:
     """A symlink, or a Windows junction, which `islink` does not report."""
-    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-    return stat.S_ISLNK(st.st_mode) or (junction is not None
-                                        and getattr(st, "st_reparse_tag", None) == junction)
+    tag = getattr(st, "st_reparse_tag", 0)  # Windows only, as is the constant below
+    return stat.S_ISLNK(st.st_mode) or bool(tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
 
 
 def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:

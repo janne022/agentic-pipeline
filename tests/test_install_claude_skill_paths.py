@@ -66,7 +66,7 @@ def link(path: Path, to: Path, *, folder: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.symlink(to, path, target_is_directory=folder)
-    except (OSError, NotImplementedError) as exc:
+    except OSError as exc:
         pytest.skip(f"this platform cannot create links: {exc}")
 
 
