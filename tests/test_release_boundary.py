@@ -279,6 +279,20 @@ def test_merge_call_that_raises_is_unresolved_and_never_retried(tmp_path):
     assert ctrl.verify_journal_replay(FEATURE) is True
 
 
+def test_a_timed_out_merge_is_unresolved_and_not_recorded_as_refused(tmp_path):
+    ctrl, head = _eligible(tmp_path)
+    fake = FakeMerge(result={"ok": False, "refused": "gh timed out; the result is unknown", "result_unknown": True})
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, fake)
+    assert exc.value.code == "release_merge_unresolved"
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
+    assert "RELEASE_MERGE_REFUSED" not in _events(ctrl)
+    ok = FakeMerge(live_head=head)  # a retry of the same request must not merge
+    with pytest.raises(ControllerError) as again:
+        _submit(ctrl, head, ok)
+    assert again.value.code == "release_merge_unresolved" and ok.merges == 0
+
+
 def test_landed_but_unasserted_merge_is_unresolved(tmp_path):
     ctrl, head = _eligible(tmp_path)
     fake = FakeMerge(result={"ok": False, "refused": "merged in name; unasserted", "land_sha": LANDED})

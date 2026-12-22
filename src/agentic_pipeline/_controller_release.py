@@ -1016,6 +1016,11 @@ class _ReleaseMixin:
                 "release_merge_unresolved", "$.merge", "asserted landing", out.get("refused"),
                 category="ACCEPTANCE_GAP", retryable=False,
                 required_action="read back the PR and use verify_landing with the landed sha; do not merge again")
+        if out.get("result_unknown"):  # #771: the merge timed out: neither refused nor done, do not rewind
+            raise ControllerError(
+                "release_merge_unresolved", "$.merge", "merge outcome", out.get("refused"),
+                category="ACCEPTANCE_GAP", retryable=False,
+                required_action="read back the PR and use verify_landing if it merged, do not merge again")
         code = "release_head_moved" if out.get("head_moved") else "release_merge_refused"
         _record_release_outcome(
             self, feature_id, idempotency_key, idem_payload, event_type="RELEASE_MERGE_REFUSED", suffix="refused",

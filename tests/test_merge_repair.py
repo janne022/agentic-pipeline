@@ -1,11 +1,10 @@
 """Bounded regressions for the five round-one merge evidence defects."""
 import json
-import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from agentic_pipeline import mergeauth, mergedecide, mergereview
+from agentic_pipeline import gh_run, mergeauth, mergedecide, mergereview
 
 HEAD = "a" * 40
 
@@ -63,9 +62,9 @@ def test_job_must_belong_to_verified_run_and_head(monkeypatch, field, value):
 def test_later_comments_negative_and_missing_id(monkeypatch):
     rows = [{"id": i + 1, "user": {"login": "qa"}, "body": "notes"} for i in range(100)]
     negative = {"id": 101, "user": {"login": "qa"}, "body": f"REQUEST CHANGES {HEAD}"}
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: response([rows, [negative]]))
+    monkeypatch.setattr(gh_run, "run", lambda *a, **kw: response([rows, [negative]]))
     assert mergereview.issue_comments("o/r", 1)[-1] == negative
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: response([[{"body": "no id"}]]))
+    monkeypatch.setattr(gh_run, "run", lambda *a, **kw: response([[{"body": "no id"}]]))
     with pytest.raises(mergereview.ReviewGhError):
         mergereview.issue_comments("o/r", 1)
 
@@ -78,7 +77,7 @@ def test_files_count_includes_deletions_and_later_workflows(monkeypatch, bad):
         if "/files" in argv[2]:
             return response([rows[:100], rows[100:] if not bad else []])
         return response({"changed_files": 101})
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     result = mergedecide.enforcement_diff_paths("o/r", 1)
     assert result["readable"] is (not bad)
     if not bad:
@@ -106,7 +105,7 @@ def test_actual_base_policy_wrong_app_green_cannot_mask_required_app(monkeypatch
                 "name": "build / check", "app": {"id": 99}, "head_sha": HEAD,
                 "status": "completed", "conclusion": "success"}]}])
         raise AssertionError(endpoint)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     result = mergedecide._check_contexts("o/r", HEAD, base="release/2", sleep=lambda _: None)
     assert not result.met
     assert "missing" in result.evidence
@@ -122,7 +121,7 @@ def test_later_ruleset_policy_is_seen_or_refused(monkeypatch, malformed):
         if "/rules/" in argv[2]:
             return response([rules, [None if malformed else rule]])
         return response([{"contexts": [], "checks": []}])
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     if malformed:
         with pytest.raises(mergeauth.SourceError):
             mergeauth.required_checks_for_branch("o/r", "release/2")
@@ -136,7 +135,7 @@ def test_branch_protection_is_single_complete_object_not_first_page(monkeypatch)
             return response([[]])
         return response([{"contexts": [], "checks": []},
                          {"contexts": ["build"], "checks": [{"context": "build", "app_id": 42}]}])
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     with pytest.raises(mergeauth.SourceError):
         mergeauth.required_checks_for_branch("o/r", "release/2")
 
@@ -156,14 +155,14 @@ def test_actual_base_incomplete_app_policy_cannot_degrade_to_any_app(monkeypatch
             return response([{"total_count": 1, "jobs": [{"id": 1, "run_id": 1, "head_sha": HEAD,
                 "name": "build / check", "status": "completed", "conclusion": "success"}]}])
         raise AssertionError(endpoint)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     result = mergedecide._check_contexts("o/r", HEAD, base="release/2", sleep=lambda _: None)
     assert result.blocked and not result.met
 
 
 @pytest.mark.parametrize("pages", [[[], [{"id": 1}]], [[{"id": 1}], None], [[{"id": 1}, {}]]])
 def test_malformed_or_truncated_comment_pages_refuse(monkeypatch, pages):
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: response(pages))
+    monkeypatch.setattr(gh_run, "run", lambda *a, **kw: response(pages))
     with pytest.raises(mergereview.ReviewGhError):
         mergereview.issue_comments("o/r", 1)
 
@@ -174,7 +173,7 @@ def test_later_negative_vetoes_same_head_trusted_positive_with_shared_login(monk
     negative = {"id": 101, "user": {"login": "owner"}, "body": f"## QA review\nREQUEST CHANGES {HEAD}"}
     monkeypatch.setattr(mergereview, "pr_author", lambda *a: "owner")
     monkeypatch.setattr(mergedecide.mergeprovenance, "trusted_review", lambda *a: True)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: response([rows, [negative]]))
+    monkeypatch.setattr(gh_run, "run", lambda *a, **kw: response([rows, [negative]]))
     result = mergedecide._check_review("o/r", 1, HEAD, sleep=lambda _: None)
     assert not result.met and "blocking verdict" in result.evidence
 
@@ -195,5 +194,5 @@ def test_required_job_in_later_workflow_page_is_not_lost(monkeypatch):
                  "name": "build / check" if run_id == 101 else "unrelated",
                  "status": "completed", "conclusion": "success"}]
         return response([{"total_count": 1, "jobs": jobs}])
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     assert mergedecide._check_contexts("o/r", HEAD, sleep=lambda _: None).met

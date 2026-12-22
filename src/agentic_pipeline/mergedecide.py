@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import mergeauth, mergereview, mergerepo, mergeprovenance
+from . import gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
 from .mergereview import ReviewGhError
 from .mergerepo import PullNumberError
@@ -486,7 +486,10 @@ def _repo_slug(repo_path: Path) -> str:
 def _check_pr_body(repo: str, number: int, head: str) -> Condition:
     """D-M1(e): the body carries ## Requirements + ## Acceptance (case-insens)."""
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", "body"]
-    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
+    try:
+        proc = gh_run.run(argv)
+    except subprocess.TimeoutExpired as exc:
+        raise SourceError(f"gh {' '.join(argv)}: {gh_run.timeout_message(exc)}") from exc
     if proc.returncode != 0:
         raise SourceError(
             f"gh {' '.join(argv)}: {(proc.stderr or '').strip()}"
@@ -628,12 +631,15 @@ def merge_exec(
         out["refused"] = f"final head/base unreadable: {exc}"
         return out
 
-    gh = subprocess.run(
-        ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
-         "--match-head-commit", before],
-        capture_output=True, text=True, encoding="utf-8", check=False,
-    )
-    if gh.returncode != 0:
+    # A merge that timed out may or may not have happened: it is never repeated, the state is read.
+    timed_out = ""
+    try:
+        gh = gh_run.run(
+            ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
+             "--match-head-commit", before])
+    except subprocess.TimeoutExpired as exc:
+        timed_out = f"gh pr merge {number}: {gh_run.timeout_message(exc)}"
+    if not timed_out and gh.returncode != 0:
         out["refused"] = (
             f"gh pr merge {number} --rebase exited {gh.returncode}: "
             f"{(gh.stderr or '').strip()}"
@@ -641,7 +647,22 @@ def merge_exec(
         return out
 
     from .mergeauth import merge_sha_after_rebase
-    landed = merge_sha_after_rebase(repo, number, before, sleep=sleep)
+    try:
+        landed = merge_sha_after_rebase(repo, number, before, sleep=sleep)
+    except SourceError as exc:
+        if not timed_out:
+            raise
+        landed = None
+        out["reread_error"] = str(exc)
+    if landed is None and timed_out:
+        out["refused"] = (
+            f"{timed_out}; the result is unknown: a re-read did not show PR #{number} as merged. "
+            "The merge was not repeated; check the PR on GitHub before running it again"
+        )
+        out["result_unknown"] = True
+        return out
+    if timed_out:
+        out["note"] = f"{timed_out}; a re-read shows the PR merged"
     if landed is None:
         out["refused"] = (
             f"merge command exited 0 but the PR state never advanced off "
@@ -664,10 +685,16 @@ def merge_exec(
         return out
     missing = []
     for path in paths:
-        proc = subprocess.run(
-            ["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
-            capture_output=True, check=False,  # only the return code is used
-        )
+        try:
+            proc = gh_run.run(["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
+                              errors="replace")  # only the return code is used
+        except subprocess.TimeoutExpired as exc:
+            out["refused"] = (
+                f"merged in name, but {path} could not be checked ({gh_run.timeout_message(exc)}), "
+                f"so the landing of {landed[:12]} is unasserted"
+            )
+            out["land_sha"] = landed
+            return out
         if proc.returncode != 0:
             missing.append(path)
     if missing:

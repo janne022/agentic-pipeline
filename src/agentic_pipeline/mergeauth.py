@@ -19,6 +19,8 @@ import subprocess
 import time
 from typing import Callable
 
+from . import gh_run
+
 UNSET = "unset"
 BARRIER = "barrier"
 BLOCKED = "blocked"
@@ -29,12 +31,19 @@ class SourceError(Exception):
     """An evidence source could not be read. The message names the source."""
 
 
+class SourceTimeout(SourceError):
+    """A read did not finish in time (#771); it may be read again."""
+
+
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
 def _run_gh(args: list[str]) -> str:
-    proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False)
+    try:
+        proc = gh_run.run(args)
+    except subprocess.TimeoutExpired as exc:
+        raise SourceTimeout(f"gh {' '.join(args)}: {gh_run.timeout_message(exc)}") from exc
     if proc.returncode != 0:
         stderr = (proc.stderr or "").strip()
         if not stderr:
@@ -119,7 +128,12 @@ def pr_mergeability(
     for attempt in range(1, rounds + 1):
         if attempt == 1 and initial_wait:
             sleep(initial_wait)
-        data = _load(_run_gh(argv))
+        try:
+            data = _load(_run_gh(argv))
+        except SourceTimeout as exc:
+            receipts.append(f"{gh_run.TIMED_OUT}: {exc}")
+            sleep(3.0)
+            continue
         raw_m = data.get("mergeable")
         raw_s = data.get("mergeStateStatus")
         if raw_m is not None:
@@ -372,7 +386,10 @@ def merge_sha_after_rebase(
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", fields]
     for _ in range(rounds):
         sleep(4.0)
-        data = _load(_run_gh(argv))
+        try:
+            data = _load(_run_gh(argv))
+        except SourceTimeout:
+            continue
         merged_at = data.get("mergedAt")
         oid = (data.get("mergeCommit") or {}).get("oid")
         if merged_at and oid and oid != before_sha:
