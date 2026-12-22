@@ -12,11 +12,10 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import time
 from typing import Any
 import uuid
 
-from . import test_correction
+from . import lease_clock, test_correction
 from ._controller_git import git_text
 from .acceptance_executor import digest, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
@@ -129,7 +128,11 @@ class _VerificationMixin:
         A reservation past ``expires_at`` is stale (its verifier crashed) and is dropped, the
         same way an ACTIVE lease past its TTL is expired.
         """
-        conn.execute("DELETE FROM verification_reservations WHERE expires_at <= ?", (time.time(),))
+        reading = lease_clock.read()
+        for r in conn.execute("SELECT reservation_id, reserved_at, expires_at FROM verification_reservations").fetchall():
+            if lease_clock.is_over(conn, r["reservation_id"], r["reserved_at"], r["expires_at"], reading):
+                conn.execute("DELETE FROM verification_reservations WHERE reservation_id = ?", (r["reservation_id"],))
+                lease_clock.forget(conn, r["reservation_id"])
         for held in conn.execute("SELECT canonical_worktree FROM verification_reservations"):
             if _worktree_paths_overlap(held["canonical_worktree"], worktree):
                 raise ControllerError("worktree_verification_in_progress", "$.canonical_worktree",
@@ -155,11 +158,13 @@ class _VerificationMixin:
                                               category="INFRA_WAIT", retryable=True,
                                               required_action="release or expire the worker lease before verifying")
                 reservation_id = "vres-" + str(uuid.uuid4())
-                now = time.time()
+                now, boot = lease_clock.read()
+                lifetime = verification_reservation_ttl(self._verification_timeout)
                 conn.execute(
                     "INSERT INTO verification_reservations VALUES (?, ?, ?, ?, ?, ?)",
-                    (reservation_id, feature_id, milestone_id, worktree, now, now + verification_reservation_ttl(self._verification_timeout)),
+                    (reservation_id, feature_id, milestone_id, worktree, now, now + lifetime),
                 )
+                lease_clock.record(conn, reservation_id, boot, lifetime)
                 conn.execute("COMMIT")
                 return reservation_id
             except BaseException:
@@ -169,6 +174,7 @@ class _VerificationMixin:
     def _release_verification(self, reservation_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM verification_reservations WHERE reservation_id = ?", (reservation_id,))
+            lease_clock.forget(conn, reservation_id)
 
     def _writers_terminated(self, lease: dict[str, Any] | sqlite3.Row) -> bool:
         return (self.supervisor is not None and lease["status"] != "ACTIVE"

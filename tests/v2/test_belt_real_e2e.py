@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import _controller_dispatch as _dispatch, belt, belt_claude
+from agentic_pipeline import _controller_dispatch as _dispatch, belt, belt_claude, lease_clock
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo
 from test_verify_slug_cases import REFUSED, SAVED, TESTS, _contract
 
@@ -105,13 +105,16 @@ def test_belt_verifies_slug_cases_from_the_stored_contract(tmp_path):
 
 
 class _Clock:
-    """The controller's lease clock, moved by hand: ``time.time()`` plus ``offset``."""
+    """The controller's lease clock, moved by hand: real time passing moves the wall and the boot clock."""
 
     def __init__(self) -> None:
         self.offset = 0.0
 
     def time(self) -> float:
         return time.time() + self.offset
+
+    def clock_gettime(self, clock_id: int) -> float:
+        return time.clock_gettime(clock_id) + self.offset
 
     def __getattr__(self, name):
         return getattr(time, name)
@@ -132,6 +135,7 @@ class _LongWorker(_Implementer):
 def _long_run(tmp_path, monkeypatch, *, worker_hours, wait_hours):
     clock = _Clock()
     monkeypatch.setattr(_dispatch, "time", clock)
+    monkeypatch.setattr(lease_clock, "time", clock)
     _, ctrl, run = _rig(tmp_path, max_observe_polls=belt._polls(wait_hours))
     run.implementer = _LongWorker(run.implementer.worktree, TESTS, clock=clock, hours=worker_hours)
     return ctrl, run

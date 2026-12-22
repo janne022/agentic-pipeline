@@ -7,6 +7,12 @@
  ],
  [
   "index",
+  "sqlite_autoindex_boot_deadlines_1",
+  "boot_deadlines",
+  null
+ ],
+ [
+  "index",
   "sqlite_autoindex_evidence_records_1",
   "evidence_records",
   null
@@ -112,6 +118,12 @@
   "sqlite_autoindex_verification_reservations_1",
   "verification_reservations",
   null
+ ],
+ [
+  "table",
+  "boot_deadlines",
+  "boot_deadlines",
+  "CREATE TABLE boot_deadlines (\n    holder_id TEXT PRIMARY KEY,\n    boot_id TEXT,\n    boot_deadline REAL\n)"
  ],
  [
   "table",

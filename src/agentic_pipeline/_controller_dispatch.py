@@ -17,6 +17,7 @@ import time
 from typing import Any
 import uuid
 
+from . import lease_clock
 from ._controller_git import git_text
 from .acceptance_executor import digest
 from .model_routing import narrow_allowlist, trusted_allowlist
@@ -92,6 +93,12 @@ def _require_repair_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> 
     if row is None or not json.loads(row["details_json"]).get("defects"):
         raise ControllerError("repair_not_eligible", "$.defects", "defects recorded on the current head", None,
                               category="ACCEPTANCE_GAP", retryable=False)
+
+
+def _due_leases(conn: sqlite3.Connection, reading: lease_clock.Reading) -> list[sqlite3.Row]:
+    """The ACTIVE leases whose lifetime is over at ``reading`` (#753)."""
+    return [r for r in conn.execute("SELECT * FROM leases WHERE status = 'ACTIVE'").fetchall()
+            if lease_clock.is_over(conn, r["lease_id"], r["acquired_at"], r["expires_at"], reading)]
 
 
 class _DispatchMixin:
@@ -204,22 +211,23 @@ class _DispatchMixin:
                 raise
 
     def expire_leases(self, *, now_epoch: float | None = None) -> list[str]:
-        now = float(now_epoch if now_epoch is not None else time.time())
         expired_ids: list[str] = []
+        stopped: set[str] | None = None
         if self.process_supervisor is not None:
+            reading = lease_clock.read(now_epoch)
             with self._connect() as conn:
-                due = conn.execute("SELECT feature_id, milestone_id, lease_id FROM leases "
-                                   "WHERE status = 'ACTIVE' AND expires_at <= ?", (now,)).fetchall()
+                due = _due_leases(conn, reading)
+            stopped = {d["lease_id"] for d in due}
             for d in due:
                 self._terminate_supervised_before_txn(d["feature_id"], d["milestone_id"], d["lease_id"],
                                                       idempotency_key=None, expected_revision=None)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                rows = conn.execute(
-                    "SELECT * FROM leases WHERE status = 'ACTIVE' AND expires_at <= ?",
-                    (now,),
-                ).fetchall()
+                if stopped is None:
+                    reading = lease_clock.read(now_epoch)  # inside the write transaction: no newer lease exists
+                now = reading[0]
+                rows = [r for r in _due_leases(conn, reading) if stopped is None or r["lease_id"] in stopped]
                 for l_row in rows:
                     lid = l_row["lease_id"]
                     fid = l_row["feature_id"]
@@ -352,7 +360,8 @@ class _DispatchMixin:
                 self._require_product_direction(conn, f_row, milestone_id, worker_id)
                 self._require_spec_verification(conn, f_row, worker_id.strip())
                 self._require_failure_decision_clear(conn, f_row, milestone_id)
-                now = time.time()
+                now, boot = lease_clock.read()
+                lifetime = max(1, int(ttl_seconds))
                 lease_id = "lease-" + str(uuid.uuid4())
                 try:
                     conn.execute(
@@ -371,9 +380,10 @@ class _DispatchMixin:
                             worker_id.strip(),
                             run_id.strip(),
                             now,
-                            now + max(1, int(ttl_seconds)),
+                            now + lifetime,
                         ),
                     )
+                    lease_clock.record(conn, lease_id, boot, lifetime)
                 except sqlite3.IntegrityError as exc:
                     raise ControllerError(
                         "worktree_lease_busy",
@@ -408,7 +418,7 @@ class _DispatchMixin:
                     "run_id": run_id.strip(),
                     "status": "ACTIVE",
                     "acquired_at": now,
-                    "expires_at": now + max(1, int(ttl_seconds)),
+                    "expires_at": now + lifetime,
                     **({"repair": True} if repair else {}),
                 }
                 res = {"lease": lease_obj, "state": state}
@@ -451,7 +461,7 @@ class _DispatchMixin:
             or l_row["milestone_id"] != milestone_id
             or m_row is None
             or m_row["active_lease_id"] != lease_id
-            or float(l_row["expires_at"]) <= time.time()
+            or lease_clock.is_over(conn, lease_id, l_row["acquired_at"], l_row["expires_at"], lease_clock.read())
         ):
             raise ControllerError(
                 "stale_or_fenced_lease",
@@ -465,6 +475,14 @@ class _DispatchMixin:
         feature = self._require_feature_row(conn, feature_id)
         self._require_worktree_available(conn, feature["canonical_worktree"], excluding_lease=lease_id, owner=feature_id)
         return l_row
+
+    def latest_lease_end(self, feature_id: str) -> float | None:
+        """When the feature's last ACTIVE lease ends, as a wall-clock instant seen now; None without one."""
+        reading = lease_clock.read()
+        with self._connect() as conn:
+            return max((lease_clock.ends_at(conn, r["lease_id"], r["acquired_at"], r["expires_at"], reading)
+                        for r in conn.execute("SELECT * FROM leases WHERE feature_id = ? AND status = 'ACTIVE'",
+                                              (feature_id,)).fetchall()), default=None)
 
     def _historical_worker_receipt(self, conn: sqlite3.Connection, feature_id: str, milestone_id: str,
                                    lease_id: str, cached: dict[str, Any], reason: str) -> dict[str, Any]:

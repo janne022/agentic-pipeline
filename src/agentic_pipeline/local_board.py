@@ -422,7 +422,7 @@ def _widget_entry(controller, feature_id, now):
     events = [{**board_event(e), "ignored": bool(e["details"].get("ignored"))}
               for e in controller.list_events(feature_id, limit=WIDGET_EVENT_WINDOW)]
     feature = board_feature(state, controller)
-    feature["lease_expires_at"] = max((float(lease["expires_at"]) for lease in state["active_leases"]), default=None)
+    feature["lease_expires_at"] = controller.latest_lease_end(feature_id)
     return state, feature, events, widget_state(feature, events, now)
 
 

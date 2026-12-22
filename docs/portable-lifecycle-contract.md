@@ -135,6 +135,30 @@ writer terminated, and the hold survives a controller restart (see
 guard. It does not quarantine file contents or make a replacement worker safe
 against unmanaged writers, other databases or filesystem aliases.
 
+### Lease and reservation lifetimes (#753)
+
+A lease and a verification reservation end after their lifetime (TTL). `expires_at`
+holds the end as a wall-clock time. On Linux the controller also stores the boot id
+and the `CLOCK_BOOTTIME` deadline, in the `boot_deadlines` table. One rule decides
+expiry everywhere (`lease_clock.ends_at`: `expire_leases`, the active-lease check,
+reservations and the widget):
+
+| Situation | Clock that decides |
+| --- | --- |
+| Linux, same boot id as stored | `CLOCK_BOOTTIME` only. A wall-clock change in either direction does not move the end; suspended time counts. |
+| Another boot id (reboot, another machine) | wall clock (`expires_at`) |
+| No stored row, or a null, non-numeric or infinite value, or a deadline further away than the lifetime | wall clock |
+| Windows, macOS, or a boot id that cannot be read | wall clock |
+| An injected `now` (`expire-leases --now-epoch`) | that time against `expires_at`; the boot clock is not read |
+
+So on Linux a lease can be live after `expires_at`, or over before it, when the wall
+clock changed. Recorded times (`expires_at`, `expired_at`, journal stamps) stay wall
+clock. Accepted gaps: where the clock stops while the machine does not run (a paused
+virtual machine, which can include WSL2 while the Windows host sleeps), that time does
+not count towards the lifetime; processes in different Linux time namespaces that
+share one database read different boot clocks. A station of an older version still
+reads and writes the database: it ignores the table and uses `expires_at`.
+
 ### Trusted process supervision (Linux)
 
 A controller constructed with a `ProcessSupervisor`

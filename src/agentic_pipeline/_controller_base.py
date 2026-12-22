@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 from ._controller_git import git_text, run_git
 from .process_supervisor import ProcessSupervisor
-from . import failure_policy, spec_verification, test_correction
+from . import failure_policy, lease_clock, spec_verification, test_correction
 from .acceptance_executor import verify_artifacts
 from .testing_contracts import (
     ID,
@@ -699,7 +699,7 @@ CREATE TABLE IF NOT EXISTS product_direction_approvals (
     feature_id TEXT,
     PRIMARY KEY (artifact_hash, approver)
 );
-""" + spec_verification.SCHEMA + test_correction.SCHEMA + failure_policy.SCHEMA
+""" + spec_verification.SCHEMA + test_correction.SCHEMA + failure_policy.SCHEMA + lease_clock.SCHEMA
 
 PRODUCT_DIRECTION_FILES = ("PRODUCT.md", "DESIGN.md", "design/APPROVED.md")
 
