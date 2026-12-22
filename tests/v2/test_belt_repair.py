@@ -72,8 +72,8 @@ def _head(repo: Path) -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
 
-def _repair_rig(tmp_path, *verdicts, commit_repair=True):
-    ctrl, run, repo = _rig(tmp_path)
+def _repair_rig(tmp_path, *verdicts, commit_repair=True, prepare=None):
+    ctrl, run, repo = _rig(tmp_path, prepare=prepare)
     run.implementer = _RepairWorker(repo, commit_repair)
     run.qa = _QA(*verdicts)
     return ctrl, run, repo

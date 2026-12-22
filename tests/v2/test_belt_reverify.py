@@ -79,10 +79,12 @@ class _Scripted(belt_claude.ClaudeVerifier):
         return {"layer": self.cur[0], "failing_ids": list(self.cur[1])} if self.cur else None
 
 
-def _rig(tmp_path, *, fail=None, stop_verify_at=None, stop_worker_at=None):
+def _rig(tmp_path, *, fail=None, stop_verify_at=None, stop_worker_at=None, prepare=None):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     shutil.copytree(ROOT / "skills", repo / "skills")
+    if prepare is not None:
+        prepare(repo)  # more files of the base commit
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "skills"], cwd=repo, check=True)
     base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
