@@ -80,6 +80,17 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   targeted review finds defects: the controller allows one repair round. A repair
   lease needs the worktree at the recorded head; a `stale_dependency_worktree` stop
   means an earlier repair run left commits or edits there that were never recorded.
+  A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
+  `apipe controller expire-leases`, then `apipe run` again; the pushed head is kept
+  and no second repair worker starts for it. On the repaired head only an
+  infrastructure failure (a controller wait included) is verified again by the next
+  run, without a worker; the same one twice, or any other failure, stops for good.
+- **Reviewer without a verdict (#746).** A reviewer run that times out, crashes,
+  hits a usage limit, or returns no readable `VERDICT` line is not a review result:
+  nothing is recorded and the next `apipe run` starts a new reviewer, for the first
+  review and the targeted one. After three such runs on one head (usage limits do
+  not count) the run stops with `budget_exhausted` and starts no further reviewer.
+  A `REQUEST_CHANGES`, or a verdict on another head, is recorded as a defect.
 - **Testing skills.** The `testing-*` skills come from the target's `skills/`, else
   from the pipeline's source checkout, else from the installed wheel. If none has
   them the run exits 2 with `testing_skills_missing` and the paths it looked at,
