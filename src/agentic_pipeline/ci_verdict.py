@@ -21,6 +21,8 @@ class CIVerdict:
     failed_jobs: tuple[dict, ...] = ()
     diagnostic: str = ""
     retry_after: int | None = None
+    #: #744: the state is ``pending`` only because ``_classify`` did not recognise a read error.
+    unrecognised_error: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -41,10 +43,12 @@ def _safe_error(error: BaseException) -> str:
         r"bearer[ \t]+[^\s,;]+|[^\s,;]+)",
         r"\1[redacted]", text,
     )
-    return re.sub(r"(?i)\bbearer[ \t]+[^\s,;]+", "Bearer [redacted]", text)[:1200]
+    text = re.sub(r"(?i)\bbearer[ \t]+[^\s,;]+", "Bearer [redacted]", text)
+    return _GH_TOKEN.sub("[redacted]", text)[:1200]
 
 
-_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})|(?i:bearer)[ \t]+[^ \t,;]+")
+_GH_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+_NAME_TOKEN = re.compile(_GH_TOKEN.pattern + r"|(?i:bearer)[ \t]+[^ \t,;]+")
 _PREFIX = re.compile(r"base '[A-Za-z0-9_./-]+' required checks at head [0-9a-f]{12}: ")
 _ENUM = r"(?:'[a-z_]+'|None)"
 _DETAIL = re.compile(r"never run or missing required app|commit status '[a-z_]+'|"
@@ -140,7 +144,8 @@ def verdict(repo: str, number: int) -> dict:
             if state == "auth_error":
                 diagnostic = _profile_error(diagnostic)
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
-                                diagnostic, 60 if state == "transient_error" else None)
+                                diagnostic, 60 if state == "transient_error" else None,
+                                unrecognised_error=state == "pending")
         elif condition.met and not required:
             receipt = CIVerdict("pending", head, base, diagnostic="Required-check policy is empty; review cannot be authorized")
         elif condition.met:
@@ -169,4 +174,5 @@ def verdict(repo: str, number: int) -> dict:
         if state == "auth_error":
             message = _profile_error(message)
         return CIVerdict(state, head, base, diagnostic=message,
-                         retry_after=60 if state == "transient_error" else None).to_dict()
+                         retry_after=60 if state == "transient_error" else None,
+                         unrecognised_error=state == "pending").to_dict()

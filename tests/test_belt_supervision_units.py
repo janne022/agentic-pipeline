@@ -198,6 +198,11 @@ class _Supervisor:
         self.closed = True
 
 
+@pytest.fixture(autouse=True)
+def _no_real_gh(monkeypatch):
+    monkeypatch.setattr(belt, "check_gh", lambda: None)  # #744: tested in test_belt_gh_check.py
+
+
 def _args(tmp_path, **extra):
     return argparse.Namespace(harness="claude", project=None, db=tmp_path / "c.db", feature="feat", as_json=False,
                               **extra)

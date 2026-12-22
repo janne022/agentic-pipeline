@@ -37,7 +37,8 @@ reason                 trigger
 product_direction      direction required and not ``approved``
 owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/CANCELLED,
                        a ``decision_required`` that is not a spec ambiguity, an unknown
-                       feature state, or ``max_qa_rounds`` review rounds with defects
+                       feature state, ``max_qa_rounds`` review rounds with defects, or CI that
+                       cannot be read ``CI_READ_ERROR_LIMIT`` times in a row (#744)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684)
@@ -47,7 +48,7 @@ oracle_correction      ``plan_retry`` says ``test_correction_required``
 Waiting (exit 3) is not a stop: a worker still running after ``max_observe_polls`` or CI
 still pending after ``max_ci_polls`` (``apipe run`` sets them from ``--worker-wait-hours`` and
 ``--ci-wait-hours``, 4 hours each by default). Exit codes: 0 merge decision, 1 stop, 3 waiting or a
-worktree hold, 2 configuration error (``BeltConfigError``).
+worktree hold, 2 configuration error (``BeltConfigError``, including ``gh_unsuitable``, #744).
 
 Process supervision (#666)
 --------------------------
@@ -79,6 +80,8 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -94,6 +97,7 @@ WAIT_CATEGORIES = ("INFRA_WAIT", "CI_WAIT")  # controller error categories that 
 PARKED_STATES = ("PAUSED", "BLOCKED_EXTERNAL", "DRAFT", "CONTRACT_APPROVED", "CANCELLED")
 WORK_STATES = ("READY", "ACTIVE", "QA_DEFECTS")
 POLL_SECONDS = 30
+CI_READ_ERROR_LIMIT = 3  # #744: consecutive CI reads that fail (not pending, not transient) before the belt stops
 # The worker prompt reaches the harness as one command-line argument. Linux caps one argument at 128 KiB
 # (MAX_ARG_STRLEN = 131072 bytes including the terminating NUL), counted in UTF-8 bytes.
 PROMPT_LIMIT_BYTES = 128 * 1024 - 1
@@ -242,6 +246,32 @@ def check_preflight(preflight: Callable[[str, Path], dict], harness: str, projec
     if bad:
         raise BeltConfigError("agent_role_preflight_failed", "; ".join(bad))
     return tuple(f"unknown agent role {r!r} (not a pipeline role)" for r in report.get("unknown") or [])
+
+
+def check_gh() -> None:
+    """#744: refuse a ``gh`` that cannot read CI. Every paginated read uses ``gh api --paginate --slurp``.
+
+    The capability is tested, not a version number.
+    """
+    advice = ("install the official gh release (https://github.com/cli/cli/releases) and put it first on PATH; "
+              "no worker was started")
+    path = shutil.which("gh")
+    if path is None:
+        raise BeltConfigError("gh_unsuitable", f"no gh on PATH (found version: none), so `gh api --slurp` "
+                                               f"is missing; {advice}")
+
+    def output(*args: str) -> str:
+        try:
+            done = subprocess.run([path, *args], capture_output=True, text=True, errors="replace", timeout=60,
+                                  check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout if done.returncode == 0 else ""
+
+    if re.search(r"--slurp\b", output("api", "--help")):
+        return
+    version = (output("--version").splitlines() or ["unknown"])[0]
+    raise BeltConfigError("gh_unsuitable", f"{path} (found version: {version}) has no `gh api --slurp` option; {advice}")
 
 
 DEFAULT_QUOTA = {"max_calls": 400, "max_wall_time_seconds": 14400.0, "max_tokens": 2_000_000}
@@ -845,13 +875,26 @@ class Belt:
         pr = self._pr()
         if pr is None:
             return self._no_pr()
+        unreadable, diagnostic = 0, ""
         for i in range(self.max_ci_polls):
             res = self.ctl.observe_ci(self.fid, pr_number=pr, observer=self.ci.observe)
             if res.get("admitted") or res.get("observed_state") == "failed":
                 return None  # admitted: go to QA; failed: the loop schedules the implementer again
+            diagnostic = str(res.get("diagnostic") or "")  # already redacted by the controller
+            broken = res.get("unrecognised_error") or res.get("observed_state") == "auth_error"
+            unreadable = unreadable + 1 if broken else 0
+            if unreadable >= CI_READ_ERROR_LIMIT:  # #744: a broken reader is not pending CI
+                return self._stop(
+                    "owner_decision", None,
+                    f"CI for PR #{pr} cannot be read ({unreadable} consecutive failed reads): {diagnostic}",
+                    "fix what the CI reader reports (the gh installation, authentication or access), "
+                    "then run apipe run again",
+                    {"stop": "ci_unreadable", "pr_number": pr, "observed_state": res.get("observed_state"),
+                     "observations": unreadable, "diagnostic": diagnostic})
             if i + 1 < self.max_ci_polls:
                 self.sleep(POLL_SECONDS)
-        return RunResult("waiting", waiting_on=f"CI for PR #{pr} is still pending")
+        why = f"CI for PR #{pr} is still pending"
+        return RunResult("waiting", waiting_on=f"{why}; last diagnostic: {diagnostic}" if diagnostic else why)
 
     def _request_qa(self, f: dict) -> RunResult | None:
         pr = self._pr()
@@ -940,6 +983,7 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
             raise BeltConfigError("worktree_mismatch",
                                   f"--project {args.project} is not the feature's worktree {project}; "
                                   f"run from there or omit --project")
+        check_gh()  # #744: before a hold is released or a worker can start
         for rel in controller.release_stranded_worker_holds(args.feature, actor="belt"):  # #735: only on proof
             ended = ", ".join("pid %s (%s)" % (w["pid"], w["how"]) for w in rel["workers"])
             print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: recorded worker {ended} ended",
