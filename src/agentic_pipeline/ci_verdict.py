@@ -86,13 +86,51 @@ def _profile_error(message: str) -> str:
     return f"profile {profile}: {message}"
 
 
-def _classify(message: str) -> str:
-    text = message.lower()
-    if mergeauth._retryable(text):
+# #765: a lasting error wins over any network word.
+_CERTIFICATE_ERRORS = ("x509:", "tls: failed to verify certificate", "tls: bad certificate")
+_LASTING_ERRORS = ("unknown flag", "http 404", "could not resolve to a", "invalid json from gh",
+                   "invalid paginated json")
+# Rate limits that mergeauth does not retry. Like its markers, they win over the HTTP 403 they can come with.
+_RATE_LIMITS = ("api rate limit already exceeded",)
+_NETWORK_ERRORS = (
+    # broad on purpose: an outage has many spellings, and names are removed before matching
+    "timed out", "timeout", "connection", "http 5", "http 408",
+    # what gh and Go's HTTP client print without one of those words
+    "unexpected eof", '": eof', "broken pipe", "no route to host", "network is unreachable",
+    "unreachable network", "unreachable host", "server sent goaway", "graceful shutdown goaway",
+    "client conn is closed", "stream error: stream id", "context deadline exceeded",
+    # DNS: gh replaces a Go DNSError with "error connecting to <host>"
+    "error connecting to ", "server misbehaving", "temporary failure in name resolution",
+    # proxy CONNECT status texts
+    "bad gateway", "service unavailable",
+)
+
+
+def _error_text(message: str, repo: str) -> str:
+    """The message without what we sent: command line, URLs, endpoints, repository and branch names.
+
+    A name such as ``connection-timeout`` must not make its own error look transient. Check names are
+    only in unblocked evidence, which is never classified.
+    """
+    text = re.sub(r"\bgh (?:api|pr) [^\n]*?: |\bCommand '\[[^\n]*?\]'", " ", message)
+    text = re.sub(r"""https?://[^\s"')]+|\brepos/\S+""", "url", text)
+    text = re.sub(r"""\bbase (['"])[^\n]*?\1 """, "base ", text)
+    if repo:
+        text = re.sub(rf"(?i)(?<![\w./-]){re.escape(repo)}(?![\w/-])", "repository", text)
+    return text.lower()
+
+
+def _classify(message: str, repo: str = "") -> str:
+    text = _error_text(message, repo)
+    if any(marker in text for marker in _CERTIFICATE_ERRORS):
+        return "pending"  # waiting does not repair a certificate, even one a proxy presents
+    if mergeauth._retryable(text) or any(marker in text for marker in _RATE_LIMITS):
         return "transient_error"
     if any(code in text for code in ("http 401", "http 403", "resource not accessible", "bad credentials")):
         return "auth_error"
-    if any(code in text for code in ("timed out", "timeout", "connection", "http 5")):
+    if any(marker in text for marker in _LASTING_ERRORS):
+        return "pending"
+    if any(marker in text for marker in _NETWORK_ERRORS):
         return "transient_error"
     return "pending"
 
@@ -139,7 +177,7 @@ def verdict(repo: str, number: int) -> dict:
                 condition = mergedecide.Condition("a-required-contexts", False,
                                                  "workflow run still pending at current head")
         if condition.blocked:
-            state = _classify(condition.evidence)
+            state = _classify(condition.evidence, repo)
             diagnostic = _safe_error(Exception(condition.evidence))
             if state == "auth_error":
                 diagnostic = _profile_error(diagnostic)
@@ -170,7 +208,7 @@ def verdict(repo: str, number: int) -> dict:
         return receipt.to_dict()
     except Exception as exc:
         message = _safe_error(exc)
-        state = _classify(message)
+        state = _classify(message, repo)
         if state == "auth_error":
             message = _profile_error(message)
         return CIVerdict(state, head, base, diagnostic=message,
