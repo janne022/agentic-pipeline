@@ -102,9 +102,13 @@ resolve alike (relative, `tsconfig` `paths`/`baseUrl`). A `require(x)` or `impor
 with a non-literal argument is printed as `not checked: <file>:<line> (require |
 dynamic import)` and is not an edge.
 
-A Python file that does not parse at head is printed as
-`not checked: <file> (unparsable)` when the change touches it; the extractor's edges for
-it, if any, are still used.
+A changed Python file that does not parse at head is printed as
+`not checked: <file> (unparsable)`, and no imports are guessed for it. When a contract
+can be broken from that file (it is in a layer, in a `forbidden` rule's `from` or in an
+`independent` group) the gate FAILS and says the file could not be checked: a note alone
+would let a forbidden import through behind a syntax error. "Parse" means with the Python
+that runs the gate. An unchanged file that does not parse is not listed, and the
+extractor's edges for it, if any, are still used.
 
 ### The not-checked rule
 
