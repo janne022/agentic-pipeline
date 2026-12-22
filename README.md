@@ -1323,9 +1323,13 @@ stack's toolchain, per the Stacks section above.
 
 `pr-checklist` requires the `## Requirements` and `## Acceptance` headings in
 the PR body, and fails a ready (non-draft) PR with an unticked `- [ ]` item
-(any list marker, numbered or indented) under `## Acceptance`, listing the open
-items. A draft gets a note instead. Boxes in other sections, fenced code or HTML
-comments do not count; a fence or comment that is never closed hides nothing.
+(any list marker, numbered, indented, stacked, or with the box on the next line)
+under `## Acceptance`, listing the open items with their line numbers. A draft
+gets a note instead. Boxes in other sections, fenced code or HTML comments do not
+count; a fence or comment that is never closed hides nothing. The gate is not a
+Markdown parser: an item counts when either pairing of the fence and comment
+markers shows it, so an unclear body counts as open. `mergedecide` applies the
+same check as for a ready PR.
 There is no bypass marker: move an item that cannot be ticked in this PR out of
 Acceptance. The draft state comes from the `pull_request` event, and anything
 but `draft: true` counts as ready. Where it is unknown (`apipe check
