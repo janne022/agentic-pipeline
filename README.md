@@ -26,7 +26,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
-| `advise` | Read-only evidence bundle for a migration or architecture decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `advise` | Read-only evidence bundle for a migration or architecture decision. | default |  |
 | `agent doctor` | Check the role config against the manifest. | default |  |
 | `agent init` | Write the rendered role config for a harness. | default |  |
 | `architecture export` | Export the manifest architecture contracts for a target. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -39,13 +39,13 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `ci-wait observe` | Native CI wait (observe). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ci-wait tick` | Native CI wait (tick). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `controller` | Durable workflow controller, leases and recovery. | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `conventions` | Report declared toolchain defaults against detected artifacts (advisory). | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `conventions` | Report declared toolchain defaults against detected artifacts (advisory). | default |  |
 | `decisions check` | Check the decision index matches the record files. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions get` | Print one decision record. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions index` | Regenerate .apipe/decisions.json. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions list` | List decision records. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions set` | Write a decision record beside its feature. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `deps scan` | Verify dependency decision records offline. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `deps scan` | Verify dependency decision records offline. | default |  |
 | `docs agents` | Generate AGENTS.md per service. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `ext` | Manage pipeline extensions. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `features readme` | Check or rewrite the generated feature list in README.md. | checkout-only |  |
@@ -57,7 +57,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `graph view` | Project the graph into agent-readable views. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `handoff` | Print a bounded next-session brief (PRs, issues, worktrees, refusals). | default |  |
 | `harnesses` | Report installed agent harness versions. | internal |  |
-| `impact` | Bounded blast-radius closure of a change (advisory). | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `impact` | Bounded blast-radius closure of a change (advisory). | default |  |
 | `init` | Propose a manifest and vendor the gate modules. | default |  |
 | `install claude` | Install the Claude Code mode into a target repo. | default |  |
 | `install doctor` | Check an install. | default |  |
@@ -67,7 +67,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `opencode capabilities` | Report OpenCode version, operations and unsupported claims. | internal |  |
 | `opencode config` | Print or write the OpenCode role configuration. | internal |  |
 | `opencode version` | Read the installed OpenCode version. | internal |  |
-| `probe facts` | Report facts and decisions about a scope before work starts. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `probe facts` | Report facts and decisions about a scope before work starts. | default |  |
 | `refactor` | Rename refactor with its own flag surface. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report delegation` | Which agent made how many tool calls and edits per session. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report guard` | Count guard refusals per rule from the activity ledger. | default |  |
@@ -78,13 +78,13 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |
-| `spec lint` | Advisory findings for a planned contract. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `spec lint` | Advisory findings for a planned contract. | default |  |
 | `ticket` | Durable task tickets: bounded subagent briefs and fixed-shape report checks. | default |  |
 | `tournament log` | Append one prototype tournament record to the tournament log. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `trace` | Requirement-to-evidence ledger for a controller feature. | hermes-only |  |
 | `update` | Update the installed station from its source. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `ux-report` | Advisory flow-cost and clutter counts, not a gate. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `worktrees` | List git worktrees, classify them, prune merged ones. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `ux-report` | Advisory flow-cost and clutter counts, not a gate. | default |  |
+| `worktrees` | List git worktrees, classify them, prune merged ones. | default |  |
 
 </details>
 
@@ -92,12 +92,12 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
-| `decisions_get` | Read one decision record. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `decisions_list` | List decision records. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `graph_definition` | Find a symbol definition in the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `graph_imports` | List imports of a file from the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `graph_neighbors` | List graph neighbours of a node. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `graph_references` | Find references to a symbol in the repo graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `decisions_get` | Read one decision record. | default |  |
+| `decisions_list` | List decision records. | default |  |
+| `graph_definition` | Find a symbol definition in the repo graph. | default |  |
+| `graph_imports` | List imports of a file from the repo graph. | default |  |
+| `graph_neighbors` | List graph neighbours of a node. | default |  |
+| `graph_references` | Find references to a symbol in the repo graph. | default |  |
 | `test_corrections_list` | List open test-correction requests of a feature. | hermes-only |  |
 
 </details>
