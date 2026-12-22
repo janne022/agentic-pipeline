@@ -162,8 +162,7 @@ def test_branch_started_at_a_merged_side_commit_is_kept(repo):
     add_wt(repo, "done", merged=True)
     path = fresh_wt(repo, "follow-up", "done")
     advance_base(repo)
-    report = wt.collect(repo, "main")
-    assert status_of(report)["follow-up"] == "no commits yet"
+    assert_kept_without_commits(repo, path)
 
 
 def test_restarted_branch_name_forgets_its_old_commits(repo):
