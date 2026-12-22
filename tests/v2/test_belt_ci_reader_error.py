@@ -91,3 +91,28 @@ def test_another_observation_resets_the_count_and_waits(tmp_path, monkeypatch, b
 def test_transient_errors_and_real_pending_wait_as_before(tmp_path, monkeypatch, step):
     _, run, result, reviews = _run(tmp_path, monkeypatch, [step], max_ci_polls=5)
     assert result.outcome == "waiting" and result.exit_code == 3 and run.ci.observed == 5 and reviews == []
+
+
+_GET = 'gh pr view 7: Post "https://api.github.com/graphql": '
+OUTAGE = [_GET + "unexpected EOF",
+          "gh pr view 7: error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+          _GET + "dial tcp 140.82.121.6:443: connect: network is unreachable",
+          _GET + "dial tcp 140.82.121.6:443: connect: no route to host",
+          _GET + "EOF"]
+
+
+def test_ten_network_errors_then_green_ci_go_on_to_qa(tmp_path, monkeypatch):
+    script = OUTAGE * 2 + ["passed"]
+    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, script, max_ci_polls=20)
+    assert result.outcome == "merge_decision" and reviews == [1], result.render()
+    assert run.ci.observed > 10
+
+
+def test_an_outage_that_never_ends_stops_at_the_wait_limit_with_the_last_error(tmp_path, monkeypatch):
+    script = [OUTAGE[0]] * 11 + [OUTAGE[3]]
+    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, script, max_ci_polls=12)
+    assert result.outcome == "waiting" and result.exit_code == 3, result.render()
+    assert run.ci.observed == 12 and reviews == []
+    assert "last diagnostic: " in result.waiting_on and "no route to host" in result.waiting_on
+    assert "unexpected EOF" not in result.waiting_on
+    assert ctrl.get_feature(FID)["ci_state"] not in ("SUCCESS", "FAILED")  # unreadable is neither

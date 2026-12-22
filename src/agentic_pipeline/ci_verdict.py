@@ -86,13 +86,35 @@ def _profile_error(message: str) -> str:
     return f"profile {profile}: {message}"
 
 
+# #765: what gh and Go's HTTP client print. The command and its URL are part of the message, so every
+# marker holds a space or a colon: a repository or branch name cannot match one.
+_CERTIFICATE_ERRORS = ("x509:", "tls: failed to verify certificate", "tls: bad certificate")
+_NETWORK_ERRORS = (
+    # connection lost or never made (Linux errno texts, then Winsock)
+    "unexpected eof", '": eof', "connection reset by peer", "connection refused", "connection timed out",
+    "broken pipe", "no route to host", "network is unreachable", "use of closed network connection",
+    "server closed idle connection", "client connection lost", "server sent goaway", "stream error: stream id",
+    "forcibly closed by the remote host", "actively refused it", "did not properly respond",
+    "unreachable network", "unreachable host",
+    # timeouts
+    "i/o timeout", "tls handshake timeout", "client.timeout exceeded", "timeout awaiting response headers",
+    "context deadline exceeded", "operation timed out", "result of a timeout",
+    # DNS: gh replaces a Go DNSError with "error connecting to <host>"
+    "error connecting to ", "server misbehaving", "temporary failure in name resolution",
+    # gateways and proxies
+    "bad gateway", "service unavailable", "gateway timeout", "http 5",
+)
+
+
 def _classify(message: str) -> str:
     text = message.lower()
+    if any(marker in text for marker in _CERTIFICATE_ERRORS):
+        return "pending"  # waiting does not repair a certificate, even one a proxy presents
     if mergeauth._retryable(text):
         return "transient_error"
     if any(code in text for code in ("http 401", "http 403", "resource not accessible", "bad credentials")):
         return "auth_error"
-    if any(code in text for code in ("timed out", "timeout", "connection", "http 5")):
+    if any(marker in text for marker in _NETWORK_ERRORS):
         return "transient_error"
     return "pending"
 

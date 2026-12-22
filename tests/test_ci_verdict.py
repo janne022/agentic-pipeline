@@ -347,3 +347,100 @@ def test_token_shaped_check_name_is_scrubbed():
     name = "ghp_" + "a" * 30
     text = f"{name}, unit: completed/success at head {HEAD12}"
     assert name not in ci_verdict._safe_evidence(text, [name, "unit"])
+
+
+# #765: texts as the named source prints them; `gh ...:` is the prefix mergeauth/mergerepo add.
+_GET = 'gh api repos/o/r/actions/runs?head_sha=abc: Get "https://api.github.com/repos/o/r/actions/runs": '
+_POST = 'gh pr view 7 --repo o/r --json headRefOid: Post "https://api.github.com/graphql": '
+_DIAL = _POST + "dial tcp 140.82.121.6:443: "
+_READ = _GET + "read tcp 10.0.0.2:51544->140.82.121.6:443: "
+
+TRANSIENT = [
+    ("Go io.ErrUnexpectedEOF", _GET + "unexpected EOF"),
+    ("Go io.EOF in net/url.Error", _POST + "EOF"),
+    ("Go syscall ECONNRESET", _READ + "read: connection reset by peer"),
+    ("Go syscall ECONNREFUSED", _DIAL + "connect: connection refused"),
+    ("Go syscall EHOSTUNREACH", _DIAL + "connect: no route to host"),
+    ("Go syscall ENETUNREACH", _DIAL + "connect: network is unreachable"),
+    ("Go syscall ETIMEDOUT", _DIAL + "connect: connection timed out"),
+    ("Go syscall EPIPE", _READ + "write: broken pipe"),
+    ("Go net/http tlsHandshakeTimeoutError", _GET + "net/http: TLS handshake timeout"),
+    ("Go internal/poll ErrDeadlineExceeded", _DIAL + "i/o timeout"),
+    ("Go net/http Client.Timeout",
+     _GET + "net/http: request canceled (Client.Timeout exceeded while awaiting headers)"),
+    ("Go net/http response header timeout", _GET + "net/http: timeout awaiting response headers"),
+    ("Go context.DeadlineExceeded", _GET + "context deadline exceeded"),
+    ("Go net/http h2 ping failure", _GET + "http2: client connection lost"),
+    ("Go net/http h2 GOAWAY",
+     _GET + 'http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=""'),
+    ("Go net/http h2 StreamError", _GET + "stream error: stream ID 1; CANCEL; received from peer"),
+    ("Go net/http errServerClosedIdle", _GET + "http: server closed idle connection"),
+    ("Go net.ErrClosed", _READ + "use of closed network connection"),
+    ("gh internal/ghcmd printError on *net.DNSError",
+     "gh pr view 7: error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"),
+    ("Go net DNSError, resolver failure", _POST + "dial tcp: lookup api.github.com on 10.0.0.1:53: server misbehaving"),
+    ("glibc EAI_AGAIN via Go cgo resolver",
+     _POST + "dial tcp: lookup api.github.com: Temporary failure in name resolution"),
+    ("Go net/http proxyconnect OpError", _GET + "proxyconnect tcp: dial tcp 10.0.0.9:3128: connect: connection refused"),
+    ("Go net/http CONNECT status, 502", _GET + "Bad Gateway"),
+    ("Go net/http CONNECT status, 503", _GET + "Service Unavailable"),
+    ("Go net/http CONNECT status, 504", _GET + "Gateway Timeout"),
+    ("gh api HTTPError 500", "gh api repos/o/r: gh: Server Error (HTTP 500)"),
+    ("gh go-gh HTTPError 502", "gh pr view 7: HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)"),
+    ("GitHub GraphQL timeout message",
+     "gh pr view 7: GraphQL: Something went wrong while executing your query. This may be the result of a timeout"),
+    ("Windows WSAECONNRESET", _READ + "wsarecv: An existing connection was forcibly closed by the remote host."),
+    ("Windows WSAECONNREFUSED",
+     _DIAL + "connectex: No connection could be made because the target machine actively refused it."),
+    ("Windows WSAETIMEDOUT", _DIAL + "connectex: A connection attempt failed because the connected party did not "
+     "properly respond after a period of time."),
+    ("Windows WSAENETUNREACH", _DIAL + "connectex: A socket operation was attempted to an unreachable network."),
+    ("Windows WSAEHOSTUNREACH", _DIAL + "connectex: A socket operation was attempted to an unreachable host."),
+]
+
+NOT_TRANSIENT = [
+    ("cobra unknown flag", "gh api repos/o/r --paginate --slurp: unknown flag: --slurp\n\n"
+     "Usage:  gh api <endpoint> [flags]", "pending"),
+    ("gh not logged in", "gh pr view 7: To get started with GitHub CLI, please run:  gh auth login", "pending"),
+    ("gh api 401", "gh api repos/o/r: gh: Bad credentials (HTTP 401)", "auth_error"),
+    ("gh api 403", "gh api repos/o/r: gh: Resource not accessible by integration (HTTP 403)", "auth_error"),
+    ("Go net/http CONNECT status, 407", _GET + "Proxy Authentication Required", "pending"),
+    ("gh GraphQL missing repository",
+     "gh pr view 7: GraphQL: Could not resolve to a Repository with the name 'o/r'. (repository)", "pending"),
+    ("gh GraphQL missing PR", "gh pr view 999: GraphQL: Could not resolve to a PullRequest with the number of 999. "
+     "(repository.pullRequest)", "pending"),
+    ("gh api 404", "gh api repos/o/r: gh: Not Found (HTTP 404)", "pending"),
+    ("unreadable output", "invalid JSON from gh: Expecting value: line 1 column 1 (char 0)", "pending"),
+    ("gh no stderr", "gh api repos/o/r: gh exited non-zero with no stderr", "pending"),
+    ("names that look like network words",
+     "gh api repos/o/connection-timeout/rules/branches/eof: gh: Not Found (HTTP 404)", "pending"),
+    ("Go crypto/x509 unknown authority",
+     _GET + "tls: failed to verify certificate: x509: certificate signed by unknown authority", "pending"),
+    ("Go crypto/x509 expired",
+     _GET + "x509: certificate has expired or is not yet valid: current time is after notAfter", "pending"),
+    ("Go crypto/x509 wrong host", _GET + "x509: certificate is valid for proxy.local, not api.github.com", "pending"),
+    ("certificate error from a proxy",
+     _GET + "proxyconnect tcp: tls: failed to verify certificate: x509: certificate signed by unknown authority",
+     "pending"),
+    ("Go crypto/tls alert", _GET + "remote error: tls: bad certificate", "pending"),
+    ("Go net/http proxy is not TLS", _GET + "proxyconnect tcp: tls: first record does not look like a TLS handshake",
+     "pending"),
+]
+
+
+@pytest.mark.parametrize("message", [m for _, m in TRANSIENT], ids=[s for s, _ in TRANSIENT])
+def test_network_errors_are_transient(monkeypatch, message):
+    def fail(*_args):
+        raise SourceError(message)
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", fail)
+    receipt = ci_verdict.verdict("o/r", 7)
+    assert (receipt["state"], receipt["unrecognised_error"], receipt["retry_after"]) == ("transient_error", False, 60)
+
+
+@pytest.mark.parametrize("message, state", [(m, s) for _, m, s in NOT_TRANSIENT], ids=[s for s, _, _ in NOT_TRANSIENT])
+def test_lasting_errors_are_not_transient(monkeypatch, message, state):
+    def fail(*_args):
+        raise SourceError(message)
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", fail)
+    receipt = ci_verdict.verdict("o/r", 7)
+    assert (receipt["state"], receipt["unrecognised_error"]) == (state, state == "pending")
