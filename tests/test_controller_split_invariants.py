@@ -296,8 +296,24 @@ def _patched_globals_in_source(source: str) -> set[str]:
                 return tail
         return None
 
+    def is_module(expr: ast.expr) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in aliases
+        return isinstance(expr, ast.Attribute) and ast.unparse(expr) == _CONTROLLER_MODULE
+
     found: set[str] = set()
     for node in ast.walk(tree):
+        # `controller.X = ...`, `controller.X += ...`, `del controller.X`
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, ast.Delete):
+            targets = list(node.targets)
+        for t in targets:
+            if isinstance(t, ast.Attribute) and is_module(t.value):
+                found.add(t.attr)
         if not (isinstance(node, ast.Call) and node.args):
             continue
         fn = node.func
@@ -352,6 +368,42 @@ def t(monkeypatch):
     patch("agentic_pipeline.controller.Controller.method")
 '''
     assert _patched_globals_in_source(source) == {f"s{i}" for i in range(1, 10)}
+
+
+def test_patched_globals_scanner_finds_direct_assignment_forms():
+    source = '''
+from agentic_pipeline import controller
+import agentic_pipeline.controller
+
+controller.a1 = 1
+controller.a2 += 1
+del controller.a3
+agentic_pipeline.controller.a4 = 1
+other.not_global = 1
+controller.Controller.attr = 1
+'''
+    assert _patched_globals_in_source(source) == {"a1", "a2", "a3", "a4"}
+
+
+def test_patched_globals_scanner_ignores_unrelated_patches():
+    source = '''
+from unittest import mock
+from unittest.mock import patch
+mock.patch("agentic_pipeline.other.X")
+patch.object(thing, "Y")
+mock.patch("os.path.exists")
+'''
+    assert _patched_globals_in_source(source) == set()
+
+
+def test_patched_globals_scanner_ignores_a_local_named_controller():
+    source = '''
+def t(tmp):
+    controller = Controller(tmp)
+    controller.x = 1
+    del controller.y
+'''
+    assert _patched_globals_in_source(source) == set()
 
 
 def test_append_journal_scanner_accepts_and_refuses_forms():

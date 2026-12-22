@@ -5,7 +5,7 @@ title: Requirement-to-evidence traceability ledger (apipe trace)
 status: current
 covers:
   - src/agentic_pipeline/traceability.py
-fingerprint: sha256:2f46f5700b7c64995b7ab0ddf4e6c5f444d3ad506988bef47620834d6d1bb979
+fingerprint: sha256:d3305470cef99db0758f35441a06c069038e3c4ade182367b7b9df894ca7f912
 ---
 
 `apipe trace <feature>` prints a read-only ledger that joins each requirement of a

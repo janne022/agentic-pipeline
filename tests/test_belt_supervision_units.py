@@ -227,6 +227,9 @@ def test_run_cli_hands_the_controllers_supervised_spawn_to_the_adapter_and_sets_
         def get_feature(self, fid):
             return {"canonical_worktree": str(wt)}
 
+        def release_stranded_worker_holds(self, fid, actor):
+            return []
+
     class FakeBelt:
         def __init__(self, *a, **kw):
             seen["belt"] = kw
@@ -269,6 +272,9 @@ def test_run_cli_reports_a_worktree_hold_with_the_documented_limit(tmp_path, mon
         def get_feature(self, fid):
             return {"canonical_worktree": str(wt)}
 
+        def release_stranded_worker_holds(self, fid, actor):
+            return []
+
     class RefusedBelt:
         def __init__(self, *a, **kw):
             pass
@@ -297,6 +303,9 @@ def test_other_controller_errors_are_one_operator_message_not_a_traceback(tmp_pa
         def get_feature(self, fid):
             return {"canonical_worktree": str(wt)}
 
+        def release_stranded_worker_holds(self, fid, actor):
+            return []
+
     class Broken:
         def __init__(self, *a, **kw):
             pass
@@ -324,3 +333,37 @@ def test_the_lease_ttl_is_the_worker_wait_plus_the_margin(tmp_path):
     assert ttl(belt._polls(4)) == 4 * 3600 + belt.LEASE_MARGIN_SECONDS
     assert ttl(belt._polls(6)) == 6 * 3600 + belt.LEASE_MARGIN_SECONDS
     assert ttl(belt._polls(0.5)) == 1800 + belt.LEASE_MARGIN_SECONDS
+
+
+def test_run_cli_reports_a_released_hold_and_goes_on(tmp_path, monkeypatch, capsys):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    calls = []
+
+    class Ctl:
+        def __init__(self, db, process_supervisor=None):
+            pass
+
+        def get_feature(self, fid):
+            return {"canonical_worktree": str(wt)}
+
+        def release_stranded_worker_holds(self, fid, actor):
+            calls.append((fid, actor))
+            return [{"lease_id": "L1", "feature_id": fid, "workers": [{"pid": 7, "how": "no_such_pid"}]}]
+
+    class DoneBelt:
+        def __init__(self, *a, **kw):
+            pass
+
+        def run(self, fid):
+            return belt.RunResult("waiting", waiting_on="x", feature_id=fid)
+
+    monkeypatch.setattr(belt, "make_supervisor", _Supervisor)
+    monkeypatch.setattr(belt, "Controller", Ctl)
+    monkeypatch.setattr(belt, "Belt", DoneBelt)
+    monkeypatch.setattr(belt.agent_render, "validate", lambda *_: {})
+    monkeypatch.setitem(belt.ADAPTERS, "claude", lambda project, **kw: belt.Ports(1, 2, 3, 4, 5))
+    belt.run_cli(_args(tmp_path))
+    assert calls == [("feat", "belt")]
+    err = capsys.readouterr().err
+    assert "released the worktree hold of lease L1" in err and "pid 7 (no_such_pid)" in err

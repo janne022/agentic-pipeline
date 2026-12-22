@@ -5,10 +5,10 @@ title: Test-suite cost measurements and the focused local test command
 status: current
 covers:
   - tests/conftest.py
-  - tests/test_graph_reference_scan_cost.py
+  - tests/graph_fixture/test_graph_reference_scan_cost.py
   - tests/test_e2e_cleanup_paths.py
   - tests/test_merge_freshness.py
-fingerprint: sha256:d5b06c66ce8aba3f9021cbf095bb2e7eea1f7e70b6f0c18e2fa6f7dc2535e51d
+fingerprint: sha256:45fdd623cb8f54ab5472786e8963ead18b4068e69326ef766a26a7a4498ed848
 ---
 
 A consolidated record of the test-suite timing measurements taken for issue #128
@@ -81,7 +81,7 @@ To run only the tests for the surfaces the #128 work touched, without paying for
 whole suite or the first graph index build:
 
 ```bash
-uv run pytest -q tests/test_graph_reference_scan_cost.py tests/test_e2e_cleanup_paths.py tests/test_merge_freshness.py
+uv run pytest -q tests/graph_fixture/test_graph_reference_scan_cost.py tests/test_e2e_cleanup_paths.py tests/test_merge_freshness.py
 ```
 
 To see where time goes in any selection, add `--durations=30`:
@@ -117,7 +117,7 @@ focused file list changes.
 ## Verification
 
 ```bash
-uv run pytest -q tests/test_graph_reference_scan_cost.py tests/test_e2e_cleanup_paths.py tests/test_merge_freshness.py
+uv run pytest -q tests/graph_fixture/test_graph_reference_scan_cost.py tests/test_e2e_cleanup_paths.py tests/test_merge_freshness.py
 ```
 
 Result: 16 passed in 0.67s on Linux (WSL), 2026-11-15, at origin/main 2f3ba14e6b.

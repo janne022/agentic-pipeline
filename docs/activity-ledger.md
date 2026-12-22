@@ -9,7 +9,7 @@ covers:
   - src/agentic_pipeline/usage_report.py
   - tests/test_report_usage.py
   - src/agentic_pipeline/feature_surfaces.py
-fingerprint: sha256:1c09379c9fc25fcda58c795da6666ad68ea8bdd0ed50d324bb90dd7581b0e6b1
+fingerprint: sha256:774a92b1b2aa5d426b905d99e77531d13fc2809d9c5a276c2f206ee6369a85dc
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.

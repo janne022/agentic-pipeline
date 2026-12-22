@@ -5,7 +5,7 @@ title: Extending the pipeline for your repo
 status: current
 covers:
   - src/agentic_pipeline/extensions.py
-fingerprint: sha256:d445413dc99bf336733cf1af8f4478e1b775762ab6af24e4bc3cac784216946b
+fingerprint: sha256:b2130a1418fa4c6fd6def0e513800c4262b8acede188c14264f75faa13b28b3a
 ---
 
 # Extending the pipeline for your repo

@@ -676,7 +676,7 @@ class ClaudeAdapter:
             record["result"] = {
                 "subtype": _bounded(event.get("subtype"), 100), "is_error": event.get("is_error"),
                 "session_id": event.get("session_id"), "text": self._result_text(event),
-                "harness_limit": self._harness_limit(event),
+                "harness_limit": self._harness_limit(event), "usage": self._usage(event),
             }
             denials = event.get("permission_denials")
             for denial in denials[:50] if isinstance(denials, list) else ():
@@ -684,6 +684,36 @@ class ClaudeAdapter:
                     record["denied_requests"].append({"tool": _bounded(denial.get("tool_name"), 100)})
         elif kind == "_malformed":
             record["malformed"] += 1
+
+    @staticmethod
+    def _usage(event: Mapping[str, Any]) -> dict[str, Any]:
+        """#670: what the final result event reports; a field the harness did not report is absent, never 0."""
+
+        def num(value: Any, kind: type) -> Any:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                return None
+            return kind(value)
+
+        usage: dict[str, Any] = {}
+        ms = num(event.get("duration_ms"), float)
+        if ms is not None:
+            usage["wall_time_seconds"] = ms / 1000.0
+        for key, name in (("num_turns", "turns"),):
+            if (v := num(event.get(key), int)) is not None:
+                usage[name] = v
+        if (cost := num(event.get("total_cost_usd"), float)) is not None:
+            usage["cost_usd"] = cost
+        tokens = event.get("usage")
+        if isinstance(tokens, Mapping):
+            for key, name in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"),
+                              ("cache_read_input_tokens", "cache_read_tokens"),
+                              ("cache_creation_input_tokens", "cache_creation_tokens")):
+                if (v := num(tokens.get(key), int)) is not None:
+                    usage[name] = v
+        models = event.get("modelUsage")
+        if isinstance(models, Mapping) and models:
+            usage["model"] = _bounded(next(iter(models)), 100)
+        return usage
 
     @staticmethod
     def _harness_limit(event: Mapping[str, Any]) -> str | None:
@@ -761,6 +791,8 @@ class ClaudeAdapter:
         }
         if result and result.get("harness_limit"):
             observation["harness_limit"] = result["harness_limit"]
+        if result and result.get("usage"):
+            observation["usage"] = dict(result["usage"])
         self._observed[record["run_id"]] = observation
         return observation
 

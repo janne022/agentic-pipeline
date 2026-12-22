@@ -644,24 +644,6 @@ text = "def_assemble(header:list[str],secs,keep:list[int])->str:"
 count = 1
 
 [[finding]]
-rule = "F841"
-file = "src/agentic_pipeline/impact.py"
-text = "delimiter=line[match.start()]"
-count = 1
-
-[[finding]]
-rule = "F841"
-file = "src/agentic_pipeline/impact.py"
-text = "module_of={v:kfork,vinmodules.items()}"
-count = 1
-
-[[finding]]
-rule = "F841"
-file = "src/agentic_pipeline/impact.py"
-text = "stem=f[:-len(\".py\")]"
-count = 1
-
-[[finding]]
 rule = "BLE001"
 file = "src/agentic_pipeline/install_claude.py"
 text = "exceptException:"

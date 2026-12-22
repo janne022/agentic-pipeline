@@ -35,6 +35,15 @@ from ._controller_base import (
 )
 
 
+def _manifest_bdd_runner(root: Path) -> str | None:
+    """`conventions.bdd_runner` of the target's manifest; None when it is absent or unreadable (#716)."""
+    from .manifest import ManifestError, load_validate
+    try:
+        return load_validate(root / ".apipe" / "pipeline.yaml").conventions.bdd_runner
+    except (ManifestError, OSError):
+        return None
+
+
 def _milestone_contract_part(contract_json: str | None, requirement_ids: list[str], case_ids: list[str],
                              milestone_id: str) -> dict[str, Any]:
     """The milestone's part of the approved, stored contract (#661); `problem` names what is missing."""
@@ -466,6 +475,7 @@ class _DispatchMixin:
             m_row["risk"],
             m_row["architecture"],
             bool(m_row["visible_behavior"]),
+            bdd_runner=_manifest_bdd_runner(self.root),
         )
         worktree = Path(f_row["canonical_worktree"])
         current_head = f_row["head_sha"]
@@ -1055,6 +1065,99 @@ class _DispatchMixin:
                 conn.execute("ROLLBACK")
                 raise
         return result
+
+    def release_stranded_worker_holds(self, feature_id: str, *, actor: str) -> list[dict[str, Any]]:
+        """Release worktree holds whose recorded supervised worker provably ended (#735).
+
+        A hold is a lease whose supervised root belongs to a supervisor instance that no longer exists (a belt or
+        controller process that exited). Such a root cannot be verified by this instance, so the ordinary release
+        keeps the hold. Here a lease is released only when every one of its ACTIVE supervised process rows is
+        another instance's and ``prove_root_ended`` proves each one gone (no such pid, or a different start time),
+        with nothing left in its session or process group. Anything else leaves the hold untouched.
+        One transaction per lease: the rows become CLEANED with the proof, a still ACTIVE lease is FENCED (its
+        milestone returns to CHECKPOINTED, as at expiry), the feature revision advances and a
+        ``RUN_EXITED_WITHOUT_TERMINAL`` event records actor, pid, start time and how the end was proven.
+        Returns one entry per released lease.
+        """
+        from .process_supervisor import prove_belt_ended, prove_root_ended
+        self.stranded_hold_notes: list[str] = []  # why a hold was kept although a root looked stranded
+        with self._connect() as conn:
+            worktree = self._require_feature_row(conn, feature_id)["canonical_worktree"]
+            candidates = [r["lease_id"] for r in conn.execute("SELECT lease_id, canonical_worktree FROM leases")
+                          if _worktree_paths_overlap(r["canonical_worktree"], worktree)]
+        released: list[dict[str, Any]] = []
+        own = getattr(self.process_supervisor, "instance_id", None)
+        for lease_id in candidates:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    entry = self._release_stranded_lease(conn, lease_id, actor, own, prove_root_ended, prove_belt_ended)
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            if entry is not None:
+                released.append(entry)
+        return released
+
+    def _release_stranded_lease(self, conn: sqlite3.Connection, lease_id: str, actor: str, own: str | None,
+                                prove: Any, prove_belt: Any) -> dict[str, Any] | None:
+        lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+        rows = conn.execute("SELECT * FROM owned_resources WHERE lease_id = ? AND resource_type = 'process' "
+                            "AND status = 'ACTIVE'", (lease_id,)).fetchall()
+        if lease is None or not rows or self._writers_terminated(lease):
+            return None
+        proofs: list[tuple[sqlite3.Row, dict[str, Any], dict[str, Any]]] = []
+        for row in rows:
+            try:
+                meta = json.loads(row["metadata_json"] or "{}")
+            except ValueError:
+                meta = None
+            if not isinstance(meta, dict):
+                self.stranded_hold_notes.append(f"resource row {row['resource_key']} of lease {lease_id} has unreadable "
+                                                f"metadata; the hold is kept")
+                return None
+            if not _is_supervised_metadata(row["metadata_json"]) or own is None or meta.get("supervisor_instance") == own:
+                return None  # not a supervised root, or this instance's own: its ordinary release applies
+            proof = prove(meta)
+            if proof is None:
+                return None
+            # The belt process that owns the hold must have ended too, else it may still verify or retry (#735).
+            belt_proof = prove_belt(meta)
+            if belt_proof is None:
+                return None
+            proofs.append((row, meta, {**proof, "belt": belt_proof}))
+        f_row = self._require_feature_row(conn, lease["feature_id"])
+        now = time.time()
+        for row, meta, proof in proofs:
+            meta["termination"] = {"outcome": "foreign_proven_ended", "actor": actor, "proof": proof,
+                                   "supervisor_instance": meta.get("supervisor_instance"), "released_at": now}
+            conn.execute("UPDATE owned_resources SET status = 'CLEANED', cleaned_at = ?, metadata_json = ? "
+                         "WHERE resource_key = ?", (now, json.dumps(meta, sort_keys=True), row["resource_key"]))
+        if lease["status"] == "ACTIVE":
+            conn.execute("UPDATE leases SET status = 'FENCED', fenced_reason = 'stranded_worker_ended' WHERE lease_id = ?",
+                         (lease_id,))
+            conn.execute("UPDATE milestones SET active_lease_id = NULL, state = CASE WHEN state IN ('LEASED', 'RUNNING') "
+                         "THEN 'CHECKPOINTED' ELSE state END WHERE feature_id = ? AND milestone_id = ? "
+                         "AND active_lease_id = ?", (lease["feature_id"], lease["milestone_id"], lease_id))
+        new_rev = int(f_row["revision"]) + 1
+        conn.execute("UPDATE features SET revision = ?, updated_at = ? WHERE feature_id = ?",
+                     (new_rev, _now_iso(), lease["feature_id"]))
+        state = self._serialize_feature(conn, lease["feature_id"])
+        workers = [{"pid": p["pid"], "start_time": p["start_time"], "how": p["how"],
+                    "resource_id": r["resource_id"], "belt": p["belt"]} for r, _, p in proofs]
+        self._append_journal(
+            conn, feature_id=lease["feature_id"], milestone_id=lease["milestone_id"],
+            event_type="RUN_EXITED_WITHOUT_TERMINAL",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+            actor_role="controller", run_id=lease["run_id"], lease_id=lease_id,
+            expected_revision=f_row["revision"], new_revision=new_rev, source_head_sha=f_row["head_sha"],
+            contract_hash=f_row["contract_sha256"], evidence_ids=[],
+            idempotency_key="stranded-hold-release-" + str(uuid.uuid4()),
+            payload_for_idempotency={"op": "release_stranded_worker_hold", "lease_id": lease_id},
+            details={"outcome": "stranded_hold_released", "actor": actor, "workers": workers,
+                     "lease_status_before": lease["status"]},
+            result_snapshot=state)
+        return {"lease_id": lease_id, "feature_id": lease["feature_id"], "workers": workers}
 
     def resolve_milestone_routing(
         self,
