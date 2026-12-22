@@ -302,6 +302,24 @@ token with no known prefix.
 }
 ```
 
+## Decision records in CI
+
+When the repository has decision records (a `docs/decisions/*.md` with
+frontmatter), `apipe ci-template` adds a "Check decision records" step to the
+`decision-citation` job. It fails on a record that does not parse and on a
+`.apipe/decisions.json` that does not match the records (fix the second with
+`apipe decisions index --write`). A repository without records gets no step, so
+regenerate the workflow after adding the first one.
+
+- Vendored gates run `.apipe/pipeline/decisionscheck.py`. A target adopted
+  before that file existed re-runs `apipe init` to get it; until then the step
+  fails. This form does not check `enforced_by`; `apipe decisions check` does.
+- With pinned gates (below) the step runs `apipe decisions check` from the
+  pinned wheel.
+
+As with the vendored gates, the vendored check is code from the pull request's
+own tree, so a pull request can edit it.
+
 ## How command gates get their environment
 
 `apipe init` proposes JS/TS gates from the target's `package.json` scripts
