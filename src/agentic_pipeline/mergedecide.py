@@ -641,7 +641,7 @@ def merge_exec(
              "--match-head-commit", before])
     except subprocess.TimeoutExpired as exc:
         failed, unfinished = f"gh pr merge {number}: {gh_run.timeout_message(exc)}", True
-    except Exception as exc:  # e.g. output that is not UTF-8: what the command did is not known
+    except (OSError, ValueError) as exc:  # e.g. output that is not UTF-8: what it did is not known
         failed, unfinished = f"gh pr merge {number} did not report: {type(exc).__name__}: {exc}", True
     else:
         if gh.returncode != 0:
@@ -701,7 +701,8 @@ def merge_exec(
                               errors="replace")  # only the return code is used
             if proc.returncode != 0:
                 missing.append(checking)
-    except Exception as exc:  # the merge happened: an error here must not lose that
+    # the merge happened: an error here must not lose that
+    except (SourceError, OSError, ValueError, subprocess.SubprocessError) as exc:
         why = (gh_run.timeout_message(exc) if isinstance(exc, subprocess.TimeoutExpired)
                else f"{type(exc).__name__}: {exc}")
         out["refused"] = (

@@ -399,7 +399,8 @@ def merge_sha_after_rebase(
             data = _load(_run_gh(argv))
             state, merged_at = data.get("state"), data.get("mergedAt")
             oid = (data.get("mergeCommit") or {}).get("oid")
-        except Exception as exc:  # any failed read leaves the state unknown
+        # any failed read leaves the state unknown: gh, its start, its bytes, its JSON, its shape
+        except (SourceError, OSError, ValueError, AttributeError) as exc:
             unknown = f"{type(exc).__name__}: {exc}"
             continue
         if merged_at and oid and oid != before_sha:
