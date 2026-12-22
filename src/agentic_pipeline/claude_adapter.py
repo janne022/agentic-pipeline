@@ -49,6 +49,7 @@ EOF_WAIT_SECONDS = 2.0  # how long observe waits for a reader to reach EOF once 
 MAX_TOOL_CALLS = 200
 MAX_FILES_TOUCHED = 100
 MAX_EXCERPT_CHARS = 2000
+MAX_REPORT_CHARS = 64 * 1024  # #745: a reviewer's final report is kept whole up to here, never cut
 MAX_LINE_BYTES = 1 << 20
 MAX_QUEUED_EVENTS = 10000
 
@@ -678,6 +679,7 @@ class ClaudeAdapter:
                 "session_id": event.get("session_id"), "text": self._result_text(event),
                 "harness_limit": self._harness_limit(event), "usage": self._usage(event),
             }
+            record["result"].update(self._report(record["role"], event))
             denials = event.get("permission_denials")
             for denial in denials[:50] if isinstance(denials, list) else ():
                 if isinstance(denial, Mapping):
@@ -731,6 +733,28 @@ class ClaudeAdapter:
             return _bounded(event.get("result"))
         errors = event.get("errors")
         return _bounded("; ".join(str(e) for e in errors[:20])) if isinstance(errors, list) else ""
+
+    @staticmethod
+    def _report(role: str, event: Mapping[str, Any]) -> dict[str, Any]:
+        """#745: the success result's length, and for the reviewer the whole text if it is within the limit.
+
+        The text is never cut: over the limit it is ``None``. Other roles keep only ``text`` (the excerpt).
+        """
+        if event.get("subtype") != "success" or event.get("is_error") is not False:
+            return {"report": None, "report_chars": None}
+        text = event.get("result") if isinstance(event.get("result"), str) else ""
+        keep = role == REVIEWER_ROLE and len(text) <= MAX_REPORT_CHARS
+        return {"report": text if keep else None, "report_chars": len(text)}
+
+    def final_report(self, run: str | Mapping[str, Any]) -> tuple[str | None, int | None]:
+        """``(complete report, its length)`` of the run's final success result.
+
+        The report is ``None`` when it is over ``MAX_REPORT_CHARS`` (the length then says so), when the run is
+        not the reviewer's, or when no complete report was recorded (no success result, an adopted or older
+        record). A caller must not fall back to the excerpt: that is a cut text.
+        """
+        result = self._run(run)["result"] or {}
+        return result.get("report"), result.get("report_chars")
 
     def observe(self, run: str | Mapping[str, Any]) -> dict[str, Any]:
         """Fold new stream events into the run and report state. Completion needs a clean success result."""
