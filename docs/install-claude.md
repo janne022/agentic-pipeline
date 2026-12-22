@@ -487,8 +487,17 @@ missing, already holds the shipped text (line endings ignored), or still holds
 what an earlier install wrote (a short hash per file in `.apipe/station.json`).
 Anything else is yours, and so is its whole skill folder: nothing in it is
 written, also with `--force`. The installer and `install doctor` name it in a
-note; neither fails because of it. To take the shipped version, remove the named
-files and run `apipe install claude --repo <target>` again. A record without
+note, with the shipped files it lacks; neither fails because of it. To take the
+shipped version, remove the named files and run
+`apipe install claude --repo <target>` again.
+
+The same holds for a folder with a path the installer will not write through: a
+symlink or Windows junction anywhere from `.claude` down to the file (also a
+dangling one), a file where a folder belongs or the reverse (a committed symlink
+checked out with `core.symlinks=false` is such a file), a hard-linked or
+read-only file that would need writing, or an unreadable one. The note names the
+path to fix; the rest of the install is done. These rules cover the first-party
+skills only, not the settings, the roles or the `--design` files. A record without
 hashes (written by an older station) keeps every differing file. `--design` and
 the vendored skills follow the rule above this section.
 
@@ -614,9 +623,9 @@ is derived only from a UI framework (`frontend`), a server framework
 
 `skills/pipeline-init` turns that JSON into a PR for a target repo: it asks the
 owner every open setting in one message, writes the answers under
-`conventions:` in `.apipe/pipeline.yaml` and writes the per-service
-`AGENTS.md` files (`apipe docs agents --write` when there are several
-services). Detection stays in `apipe init --json`. `apipe install claude`
+`conventions:` in `.apipe/pipeline.yaml` and, when `service_agent_files` is
+`on`, writes the per-service `AGENTS.md` files (`apipe docs agents --write` when
+there are several services). Detection stays in `apipe init --json`. `apipe install claude`
 installs this skill with the other first-party skills. Runner and package
 install commands are kept in the skill's `references/` files only.
 

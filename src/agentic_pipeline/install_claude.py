@@ -27,10 +27,12 @@ import os
 import re
 import shutil
 import shlex
+import stat
 import subprocess
 import sys
 import sysconfig
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -519,45 +521,141 @@ def _skill_dir(rel: str) -> str:
     return "/".join(rel.split("/")[:3])
 
 
-def _skill_state(target: Path, files: dict[str, tuple[bytes, bool]], recorded: dict[str, str]
-                 ) -> tuple[list[str], list[str], dict[str, list[str]]]:
-    """(missing, outdated, kept). A file is outdated while it is what an install wrote.
+def _is_link(st: os.stat_result) -> bool:
+    """A symlink, or a Windows junction, which `islink` does not report."""
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return stat.S_ISLNK(st.st_mode) or (junction is not None
+                                        and getattr(st, "st_reparse_tag", None) == junction)
 
-    Any other differing file is the user's, and so is its whole skill folder: kept maps the
-    folder to those files, and nothing in it is missing or outdated.
+
+def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
+    """(path, what it is) of the first part of `rel` below `target` that an install must not
+    write into or through; None when `rel` is a real file or can become one."""
+    parts = rel.split("/")
+    for i in range(1, len(parts) + 1):
+        here = "/".join(parts[:i])
+        try:
+            st = os.lstat(target / here)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return here, "not readable"
+        if _is_link(st):
+            return here, "a link"
+        if i < len(parts) and not stat.S_ISDIR(st.st_mode):
+            return here, "not a folder"
+    return None if stat.S_ISREG(st.st_mode) else (rel, "not a file")
+
+
+def _unwritable(target: Path, rel: str) -> tuple[str, str] | None:
+    """(path, why) when `rel`, which has no obstacle, cannot be written in place."""
+    path = target / rel
+    if path.exists():
+        if path.stat().st_nlink > 1:
+            return rel, "a hard link"
+        return None if os.access(path, os.W_OK) else (rel, "read-only")
+    parent = path.parent
+    while not parent.exists():
+        parent = parent.parent
+    if os.access(parent, os.W_OK | os.X_OK):
+        return None
+    return parent.relative_to(target).as_posix(), "read-only"
+
+
+@dataclass
+class SkillState:
+    """What an install may do with the shipped skill files, settled before its first write."""
+
+    missing: list[str] = field(default_factory=list)
+    outdated: list[str] = field(default_factory=list)
+    #: folder -> its files that differ and are the user's
+    kept: dict[str, list[str]] = field(default_factory=dict)
+    #: path that stops a write -> (what it is, the skill folders it stops)
+    blocked: dict[str, tuple[str, set[str]]] = field(default_factory=dict)
+    #: folder nothing is written in -> its shipped files that are not there
+    held: dict[str, list[str]] = field(default_factory=dict)
+
+
+def _skill_state(target: Path, files: dict[str, tuple[bytes, bool]], recorded: dict[str, str]
+                 ) -> SkillState:
+    """A file is outdated while it is what an install wrote.
+
+    Any other differing file is the user's, and so is its whole skill folder; so is a folder
+    with a path that cannot be written safely (a link, a file for a folder, read-only...).
+    Nothing in such a folder is missing or outdated.
     """
-    missing: list[str] = []
-    outdated: list[str] = []
-    kept: dict[str, list[str]] = {}
+    state = SkillState()
+    absent: dict[str, list[str]] = {}
+
+    def block(path: str, what: str, rel: str) -> None:
+        state.blocked.setdefault(path, (what, set()))[1].add(_skill_dir(rel))
+
     for rel, (want, _norm) in files.items():
+        folder = _skill_dir(rel)
+        if found := _obstacle(target, rel):
+            block(*found, rel)
+            continue
         path = target / rel
         if not path.exists():
-            missing.append(rel)
+            absent.setdefault(folder, []).append(rel)
+            if found := _unwritable(target, rel):
+                block(*found, rel)
+            else:
+                state.missing.append(rel)
             continue
-        have = path.read_bytes() if path.is_file() else None
-        if have is not None and _lf(have) == want:
+        try:
+            have = path.read_bytes()
+        except OSError:
+            block(rel, "not readable", rel)
             continue
-        if have is not None and recorded.get(rel) == _skill_hash(have):
-            outdated.append(rel)
+        if _lf(have) == want:
+            continue
+        if recorded.get(rel) != _skill_hash(have):
+            state.kept.setdefault(folder, []).append(rel)
+        elif found := _unwritable(target, rel):
+            block(*found, rel)
         else:
-            kept.setdefault(_skill_dir(rel), []).append(rel)
-    return ([r for r in missing if _skill_dir(r) not in kept],
-            [r for r in outdated if _skill_dir(r) not in kept], kept)
+            state.outdated.append(rel)
+    held = set(state.kept).union(*(folders for _, folders in state.blocked.values()))
+    state.held = {f: absent.get(f, []) for f in held}
+    state.missing = [r for r in state.missing if _skill_dir(r) not in held]
+    state.outdated = [r for r in state.outdated if _skill_dir(r) not in held]
+    return state
 
 
-def _kept_lines(target: Path, kept: dict[str, list[str]]) -> list[str]:
-    return [f"note: kept your own {folder} ({', '.join(r[len(folder) + 1:] for r in rels)}), "
-            "which differs from the shipped skill; to take the shipped version, remove "
-            f"{'that file' if len(rels) == 1 else 'those files'} and run "
-            f"`apipe install claude --repo {target}` again"
-            for folder, rels in sorted(kept.items())]
+def _kept_lines(target: Path, state: SkillState) -> list[str]:
+    again = f"run `apipe install claude --repo {target}` again"
+
+    def names(folder: str, rels: list[str]) -> str:
+        return ", ".join(r[len(folder) + 1:] for r in rels)
+
+    lines = []
+    for folder, rels in sorted(state.kept.items()):
+        gone = state.held[folder]
+        lines.append(
+            f"note: kept your own {folder} ({names(folder, rels)}), which differs from the "
+            "shipped skill" + (f"; also missing from it: {names(folder, gone)}" if gone else "")
+            + f"; to take the shipped version, remove "
+            f"{'that file' if len(rels) == 1 else 'those files'} and {again}")
+    for path, (what, folders) in sorted(state.blocked.items()):
+        gone = [r for f in sorted(folders) for r in state.held[f]]
+        lines.append(
+            f"note: kept {path}, which is {what}; nothing is written in "
+            f"{', '.join(sorted(folders))}"
+            + (f" (missing: {names(SKILLS_DIR, gone)})" if gone else "")
+            + f"; to take the shipped files, remove or replace {path} and {again}")
+    return lines
 
 
 def _design_skill_note(target: Path, root: Path | None) -> str | None:
     """One line naming the vendored design skills the target lacks: roles and skills name some."""
     sources = _design_source(root, SKILLS_DIR).glob("*/VENDORED.md")
-    absent = sorted(p.parent.name for p in sources
-                    if not (target / SKILLS_DIR / p.parent.name / "SKILL.md").is_file())
+    absent = []
+    for name in sorted(p.parent.name for p in sources):
+        rel = f"{SKILLS_DIR}/{name}/SKILL.md"
+        # behind an obstacle `--design` cannot install it, so it is not advised
+        if not _obstacle(target, rel) and not (target / rel).is_file():
+            absent.append(name)
     if not absent:
         return None
     return (f"note: design skills not installed: {', '.join(absent)}; "
@@ -792,7 +890,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         from . import station_update as su
         rec = su.read_record(target)
         recorded = _recorded_skills(rec)
-        smissing, soutdated, skept = _skill_state(target, sfiles, recorded)
+        sstate = _skill_state(target, sfiles, recorded)
         dfiles: dict[str, tuple[bytes, bool]] = {}
         dmissing: list[str] = []
         ddiffering: list[str] = []
@@ -872,17 +970,23 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             agent_render.init("claude", target, force=True)
     else:
         print("unchanged .claude/agents")
-    changed_skills = smissing + soutdated
+    changed_skills = sstate.missing + sstate.outdated
+    unwritten: set[str] = set()
     if changed_skills:
         print(f"{verb} first-party skills: {len(changed_skills)} of {len(sfiles)} files "
               f"in {SKILLS_DIR}/")
         if not dry_run:
             for rel in changed_skills:
-                (target / rel).parent.mkdir(parents=True, exist_ok=True)
-                (target / rel).write_bytes(sfiles[rel][0])
+                try:
+                    (target / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (target / rel).write_bytes(sfiles[rel][0])
+                except OSError as exc:  # what planning cannot see (a lock, an ACL, a full disk)
+                    unwritten.add(rel)
+                    print(f"warning: skill file not written: {rel} ({exc}); doctor reports it "
+                          "until an install writes it", file=sys.stderr)
     else:
         print("unchanged first-party skills")
-    for line in _kept_lines(target, skept):
+    for line in _kept_lines(target, sstate):
         print(line)
     if not design and (note := _design_skill_note(target, root)):
         print(note)
@@ -962,9 +1066,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print("next: review it and commit as .apipe/pipeline.yaml, then run "
               "`apipe ci-template --repo .` (or re-run `apipe install claude`)")
     now = su.station_state(root)
-    # a kept folder keeps what was recorded for it; everything else now holds the shipped text
+    # a kept folder keeps what was recorded for it; everything written holds the shipped text
     skills = recorded | {rel: _skill_hash(data) for rel, (data, _) in sfiles.items()
-                         if _skill_dir(rel) not in skept}
+                         if _skill_dir(rel) not in sstate.held and rel not in unwritten}
     short = now["commit"][:su.SHORT] if now["commit"] else None
     if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
                             rec.get("source"), rec.get("skills")) == (
@@ -1021,14 +1125,14 @@ def _skill_findings(target: Path, root: Path | None) -> tuple[list[str], list[st
     the user's own skills of a shipped name are only noted."""
     from . import station_update as su
     try:
-        missing, outdated, kept = _skill_state(target, skill_files(root),
-                                               _recorded_skills(su.read_record(target)))
+        state = _skill_state(target, skill_files(root),
+                             _recorded_skills(su.read_record(target)))
     except InstallError as exc:
         return [f"skills cannot be checked: {exc}"], []
     fix = f"apipe install claude --repo {target}"
-    return ([f"skill file missing: {r}; run `{fix}`" for r in missing]
-            + [f"skill file outdated: {r}; run `{fix}`" for r in outdated],
-            _kept_lines(target, kept))
+    return ([f"skill file missing: {r}; run `{fix}`" for r in state.missing]
+            + [f"skill file outdated: {r}; run `{fix}`" for r in state.outdated],
+            _kept_lines(target, state))
 
 
 def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
