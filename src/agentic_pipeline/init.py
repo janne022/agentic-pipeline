@@ -585,13 +585,12 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     return path
 
 
-# Every PR template a station version has written (SHA-256, LF line ends). A
-# file with one of these was not changed by the target and may be replaced. When
-# the template changes, ADD the new hash; never remove one.
+# Every PR template apipe has written since the rename (SHA-256, LF line ends);
+# nothing was published before it. A file with one of these was not changed by
+# the target and may be replaced. When the template changes, ADD the new hash;
+# never remove one.
 PR_TEMPLATE_SHA256 = (
-    "dd8695f493a01e11b48c6ac2b65ba19ddc3dac4eebda96ae5cddd8a9b39e4880",  # e632c2f2
-    "35decce7f40ce8a1f12e1f9a157b85f15a6853ba7c9c06e4a9d1630611a226fb",  # cb18f38a
-    "8df4f6b2acaf4633cf103da01c884d28cbd45ae8e2438f37af4255059ef8c2ac",  # 15274196
+    "8df4f6b2acaf4633cf103da01c884d28cbd45ae8e2438f37af4255059ef8c2ac",  # before #469
     "84a3ac886c5317c299099ae5c410c12a238f8725264d2c6886861bb771f1f688",  # #469
 )
 

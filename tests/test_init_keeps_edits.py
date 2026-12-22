@@ -13,7 +13,7 @@ from agentic_pipeline.cli import main
 from agentic_pipeline.init import VENDORED_MODULES
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pr_template"
-OLD_TEMPLATES = ("v1.md", "v2.md", "v3.md")
+OLD_TEMPLATES = ("before_469.md",)
 
 PROPOSED = ".apipe/pipeline.yaml.proposed"
 LABELS = ".apipe/labels.yaml.proposed"
