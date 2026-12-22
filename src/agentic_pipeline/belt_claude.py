@@ -41,8 +41,8 @@ from urllib.parse import quote
 
 from . import ci_verdict, mergedecide, testing_contracts, verify_sequence
 from .belt import ADAPTERS, HOLD_LIMIT, Ports
-from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, REVIEWER_ROLE, ClaudeAdapter, ClaudeAdapterError,
-                             RoleTransport)
+from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, MAX_REPORT_CHARS, REVIEWER_ROLE, ClaudeAdapter,
+                             ClaudeAdapterError, RoleTransport)
 
 Runner = Callable[[Sequence[str], Path], "tuple[int, str]"]
 
@@ -50,6 +50,7 @@ EXIT_WAIT_SECONDS = 30.0
 EXIT_POLL_SECONDS = 0.5
 QA_MAX_POLLS = 120
 QA_POLL_SECONDS = 5.0
+MAX_DEFECT_REPORT_CHARS = 16_000  # #745: chars of the review report one defect carries to the repair worker
 GIT_TIMEOUT_SECONDS = 60
 DEFAULT_STATE_DIR = Path(".apipe/artifacts/pipeline-v2/belt")  # the parent of the default --db, plus "belt"
 
@@ -523,6 +524,22 @@ def _no_review(head_sha: str, why: str) -> dict[str, Any]:
     return parse_review("", head_sha) | {"defects": [why], "no_verdict": why}
 
 
+def _with_report(review: dict[str, Any], report: str) -> dict[str, Any]:
+    """#745: put the report's findings where a repair worker reads them.
+
+    ``review_content`` is the whole report. Each defect ends with up to ``MAX_DEFECT_REPORT_CHARS`` of it instead
+    of ``parse_review``'s 600-character excerpt; a longer report keeps its start and its end and says how much
+    is left out. The verdict is already decided, from the whole report.
+    """
+    body = report.strip()
+    if len(body) > MAX_DEFECT_REPORT_CHARS:
+        half = MAX_DEFECT_REPORT_CHARS // 2
+        body = f"{body[:half]}\n[... {len(body) - 2 * half} characters omitted ...]\n{body[-half:]}"
+    short = " ".join(report.split())[:600]  # the excerpt parse_review appends
+    defects = [f"{d.removesuffix(short).rstrip()} {body}" for d in review["defects"]]
+    return {**review, "review_content": report, "defects": defects}
+
+
 class ClaudeQA:
     """Belt ``qa`` port: one read-only ``qa-judge`` run per review."""
 
@@ -560,10 +577,15 @@ class ClaudeQA:
                 return _no_review(head_sha, f"qa-judge hit a usage limit: {limit}") | extra | {"harness_limit": limit}
             if obs.get("state") != "completed":
                 return _no_review(head_sha, f"qa-judge run ended {obs.get('state')}; not an approval") | extra
-            text = self.adapter.build_receipt(run, outcome="completed", observed=obs).get("output_excerpt") or ""
+            text, size = self.adapter.final_report(run)  # #745: the whole report or nothing, never the excerpt
         except ClaudeAdapterError as exc:
             return _no_review(head_sha, f"qa-judge run failed: {exc}; not an approval")
-        return parse_review(text, head_sha) | extra
+        if text is None:
+            why = (f"report was too long: {size} characters, limit {MAX_REPORT_CHARS}; it was not read"
+                   if size is not None and size > MAX_REPORT_CHARS else
+                   f"run {run_id} has no complete final report recorded")
+            return _no_review(head_sha, f"qa-judge {why}; not an approval") | extra
+        return _with_report(parse_review(text, head_sha), text) | extra
 
 
 class ClaudeCI:

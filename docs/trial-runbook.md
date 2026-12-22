@@ -97,6 +97,9 @@ Work through this once before the first feature. Tick every line.
   `~/src/andaluz-casa-nextjs`), not under `/mnt/c`.
 - [ ] `uv --version` works (the guard hook needs `uv` on `PATH`; without it the
   hook errors and does not block).
+- [ ] `gh api --help` lists `--slurp`. `apipe run` refuses to start without it
+  (`gh_unsuitable`). Ubuntu 26.04's packaged gh 2.46.0 lacks it; the official
+  release (https://github.com/cli/cli/releases) has it.
 - [ ] `gh auth status` shows an account with access to the private target repo,
   with `repo` scope. `merge-decision`, `observe-ci` and `merge-exec` use it.
 - [ ] `node --version` and `pnpm --version` match the target's `engines` and

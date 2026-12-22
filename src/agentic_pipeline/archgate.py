@@ -32,6 +32,11 @@ checked, not an edge. A changed code file in
 a language the graph does not extract is listed as ``not checked`` and never
 counts as clean.
 
+A changed Python file that a contract reads (a layer, a ``forbidden`` ``from`` or
+an ``independent`` group) and that does not parse at head FAILS the gate: its
+imports cannot be read, so they are not guessed from the extractor's
+error-tolerant reading. An unchanged one keeps those extractor edges.
+
 Self-contained on purpose (see init.VENDORED_MODULES): the extractor is imported
 lazily, so the flat vendored copy imports with only pyyaml and FAILS, loudly, when
 contracts are declared; run the gate where ``apipe`` is installed (release ``gate_source``).
@@ -364,16 +369,26 @@ _TS_DYNAMIC = (
 )
 
 
-def _python_imports(resolver: "_Resolver", rel: str, text: str) -> tuple[dict[str, int], list[tuple[int, str]]] | None:
+def _may_breach_from(spec: Any, path: str) -> bool:
+    """Whether some contract can be broken by an import written in ``path``."""
+    return (
+        any(_any(layer.paths, path) for layer in spec.layers)
+        or any(_any(rule.from_, path) for rule in spec.forbidden)
+        or any(_any(group, path) for rule in spec.independent for group in rule.groups)
+    )
+
+
+def _python_imports(resolver: "_Resolver", rel: str, source: bytes) -> tuple[dict[str, int], list[tuple[int, str]]] | None:
     """``(imported file -> first line, dynamic imports)`` of one Python file, by ``ast``.
 
     Covers ``import a.b.c``, ``import a.b as c``, ``from x import y`` (``y`` is a
     submodule file when it exists, else ``x`` is the target) and relative forms.
     ``__import__`` and ``importlib.import_module`` are returned as dynamic.
-    None when the text does not parse.
+    None when the source does not parse. It is read as bytes so that a byte order
+    mark or a coding line is honoured, as Python does.
     """
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
     found: dict[str, int] = {}
@@ -405,15 +420,16 @@ def _python_imports(resolver: "_Resolver", rel: str, text: str) -> tuple[dict[st
 
 
 def read_edges(
-    repo: Path, extract: Any
+    repo: Path, extract: Any, changed: frozenset[str] = frozenset()
 ) -> tuple[dict[tuple[str, str], int], list[str], list[str], list[str]]:
     """``(edges, files, unreadable, dynamic)`` of the tree at ``repo``.
 
     ``edges`` maps ``(importing file, imported file)`` to the first import line.
     Python files are read with ``ast`` (plain ``import``, ``from pkg import mod``);
-    the extractor supplies the TypeScript edges and the Python fallback when a
-    file does not parse. ``dynamic`` lists ``<file>:<line> (<what>)`` of the
-    imports no static reading resolves.
+    the extractor supplies the TypeScript edges. A Python file that does not parse
+    is listed as unparsable; it gives no edges when it is in ``changed`` and the
+    extractor's edges otherwise. ``dynamic`` lists ``<file>:<line> (<what>)`` of
+    the imports no static reading resolves.
     """
     files = extract.discover_files(repo)
     resolver = _Resolver(repo, files)
@@ -434,16 +450,17 @@ def read_edges(
         if suffix not in suffixes:
             continue
         if suffix == ".py":
-            text = (repo / rel).read_text(encoding="utf-8", errors="replace")
-            parsed = _python_imports(resolver, rel, text)
+            parsed = _python_imports(resolver, rel, (repo / rel).read_bytes())
             if parsed is not None:
                 found, dyn = parsed
                 for dst, line in found.items():
                     put(rel, dst, line)
                 dynamic += [f"{rel}:{line} (dynamic import)" for line, _what in sorted(dyn)]
                 continue
-            # Does not parse at head: say so, then fall back to the extractor's edges.
             dynamic.append(f"{rel} (unparsable)")
+            if rel in changed:
+                # No edges are guessed for a changed file; ``run`` fails it.
+                continue
         else:
             text = (repo / rel).read_text(encoding="utf-8", errors="replace")
             for rx, what in _TS_DYNAMIC:
@@ -529,7 +546,7 @@ def run(
 
     violations: list[str] = []
     notes: list[str] = []
-    head_edges, files, unreadable, dynamic = read_edges(repo_root, extract)
+    head_edges, files, unreadable, dynamic = read_edges(repo_root, extract, frozenset(changed))
 
     if strict:
         known = tracked_files(repo_root) or files
@@ -567,6 +584,14 @@ def run(
                 b = head[key]
                 notes.append(f"architecture: baseline {b.src}:{b.line} -> {b.dst} "
                              f"({b.contract!r})")
+
+    for f in sorted(set(changed)):
+        if f"{f} (unparsable)" in dynamic and _may_breach_from(spec, f):
+            violations.append(
+                f"GATE:architecture:{f}:0: could not be checked: the file does not parse "
+                f"with Python {sys.version_info.major}.{sys.version_info.minor}, so its "
+                "imports were not read; fix the syntax error"
+            )
 
     suffixes = extractable_suffixes(extract)
     not_checked = {f"not checked: {f} (unreadable by the graph)" for f in unreadable if f in changed}
@@ -617,8 +642,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     changed: list[str] = []
     if args.base:
-        proc = _git(root, "diff", "--name-only", "--diff-filter=d", f"{args.base}...HEAD")
-        changed = [p for p in proc.stdout.decode("utf-8", "replace").splitlines() if p]
+        # -z: git quotes a non-ASCII path otherwise, and it would not match.
+        proc = _git(root, "diff", "--name-only", "-z", "--diff-filter=d", f"{args.base}...HEAD")
+        changed = [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
     violations, notes = run(root, manifest.architecture, changed, args.base,
                             all_breaches=args.all, strict=args.strict)
     for line in violations:

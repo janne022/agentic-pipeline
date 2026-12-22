@@ -99,6 +99,7 @@ def run_checks(
     env: dict[str, str] | None = None,
     diff_receipt: dict[str, Any] | None = None,
     empty_diff_body_only: bool = False,
+    pr_draft: bool = False,
 ) -> int:
     """Run the gate ladder against `diff`. Returns the process exit code.
 
@@ -110,6 +111,9 @@ def run_checks(
     It is recorded in the artifact so a reader can tell "scanned" from
     "assumed" without re-running anything. Callers that pass a diff string
     directly may omit it.
+
+    `pr_draft` is True only for a PR known to be a draft; pr-checklist then
+    notes unticked acceptance items instead of failing on them.
     """
     repo_root = Path(repo_root)
     parent_env = dict(env) if env is not None else dict(os.environ)
@@ -174,6 +178,8 @@ def run_checks(
         # Only the architecture gate reads the base ref; the other gates keep
         # the signature they always had (a stub or custom runner stays valid).
         extra = {"base": (receipt or {}).get("base")} if name == "architecture" else {}
+        if name == "pr-checklist" and pr_draft:
+            extra = {"pr_draft": True}
         entry = _run_gate(gate, repo_root, manifest, diff, pr_body, parent_env, **extra)
 
         # pr-checklist and decision-citation are only enforced on pull_request:
@@ -218,6 +224,7 @@ def _run_gate(
     pr_body: str | None,
     parent_env: dict[str, str] | None = None,
     base: str | None = None,
+    pr_draft: bool = False,
 ) -> dict[str, Any]:
     name, kind = gate["name"], gate["kind"]
     base_env = parent_env if parent_env is not None else dict(os.environ)
@@ -283,7 +290,7 @@ def _run_gate(
             warnings = []
             notes = res.notes
         elif name == "pr-checklist":
-            res = prchecklist.check_pr_body(pr_body)
+            res = prchecklist.check_pr_body(pr_body, draft=pr_draft)
             violations = [v.format() for v in res.violations]
             warnings = []
             notes = res.notes
