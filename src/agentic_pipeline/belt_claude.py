@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 from urllib.parse import quote
@@ -513,6 +514,19 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     return result("APPROVED", None)
 
 
+def _refused(why: str, content: str = "") -> dict[str, Any]:
+    """A non-approval the belt records."""
+    return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": content, "defects": [why]}
+
+
+def _clipped(body: str) -> str:
+    """Up to ``MAX_DEFECT_REPORT_CHARS`` of a text: its start, its end and how much is left out."""
+    if len(body) <= MAX_DEFECT_REPORT_CHARS:
+        return body
+    half = MAX_DEFECT_REPORT_CHARS // 2
+    return f"{body[:half]}\n[... {len(body) - 2 * half} characters omitted ...]\n{body[-half:]}"
+
+
 def _with_report(review: dict[str, Any], report: str) -> dict[str, Any]:
     """#745: put the report's findings where a repair worker reads them.
 
@@ -520,17 +534,20 @@ def _with_report(review: dict[str, Any], report: str) -> dict[str, Any]:
     of ``parse_review``'s 600-character excerpt; a longer report keeps its start and its end and says how much
     is left out. The verdict is already decided, from the whole report.
     """
-    body = report.strip()
-    if len(body) > MAX_DEFECT_REPORT_CHARS:
-        half = MAX_DEFECT_REPORT_CHARS // 2
-        body = f"{body[:half]}\n[... {len(body) - 2 * half} characters omitted ...]\n{body[-half:]}"
+    body = _clipped(report.strip())
     short = " ".join(report.split())[:600]  # the excerpt parse_review appends
     defects = [f"{d.removesuffix(short).rstrip()} {body}" for d in review["defects"]]
     return {**review, "review_content": report, "defects": defects}
 
 
 class ClaudeQA:
-    """Belt ``qa`` port: one read-only ``qa-judge`` run per review."""
+    """Belt ``qa`` port: one read-only ``qa-judge`` run per review.
+
+    Every completed run is a review result: an approval or ``DEFECTS_FOUND``. A run that did not complete (timeout,
+    crash, usage limit, not started, end not established), as the adapter's run state says, never approves and is
+    marked ``no_verdict``, so the belt asks a new reviewer instead of recording it (#746). If such a run wrote
+    ``REQUEST_CHANGES`` anywhere, it is recorded as defects.
+    """
 
     def __init__(self, adapter: ClaudeAdapter, *, sleep: Callable[[float], None], max_polls: int = QA_MAX_POLLS,
                  poll_seconds: float = QA_POLL_SECONDS) -> None:
@@ -539,7 +556,8 @@ class ClaudeQA:
 
     def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
         self._n += 1
-        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}"
+        # unique across processes: a later run's reviewer is a new run, with its own usage record
+        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}-{uuid.uuid4().hex[:6]}"
         task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
         prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
                   f"Do not change anything. The final two lines of your final message must be exactly "
@@ -557,21 +575,32 @@ class ClaudeQA:
                 if i + 1 < self.max_polls:
                     self.sleep(self.poll_seconds)
             else:
-                self.adapter.cancel(run)
-                return parse_review("", head_sha) | {"defects": [f"qa-judge run {run_id} timed out; not an approval"]}
+                why = f"qa-judge run {run_id} timed out; not an approval"
+                if self.adapter.cancel(run).get("state") == "completed":  # it completed: recorded, never approved
+                    return _refused(why)
+                return self._uncompleted(run_id, why)
             extra = {"run_id": run_id, **({"usage": dict(obs["usage"])} if obs.get("usage") else {})}  # #670
             if obs.get("state") != "completed":
-                return parse_review("", head_sha) | extra | {
-                    "defects": [f"qa-judge run ended {obs.get('state')}; not an approval"]}
+                limit = str(obs.get("harness_limit") or "")  # #684: the harness refuses further work
+                why = (f"qa-judge hit a usage limit: {limit}" if limit else
+                       f"qa-judge run ended {obs.get('state')}; not an approval")
+                out = self._uncompleted(run_id, why) | extra
+                return out | {"harness_limit": limit} if limit and "no_verdict" in out else out
             text, size = self.adapter.final_report(run)  # #745: the whole report or nothing, never the excerpt
         except ClaudeAdapterError as exc:
-            return parse_review("", head_sha) | {"defects": [f"qa-judge run failed: {exc}; not an approval"]}
+            return self._uncompleted(run_id, f"qa-judge run failed: {exc}; not an approval")
         if text is None:
             why = (f"report was too long: {size} characters, limit {MAX_REPORT_CHARS}; it was not read"
                    if size is not None and size > MAX_REPORT_CHARS else
                    f"run {run_id} has no complete final report recorded")
-            return parse_review("", head_sha) | extra | {"defects": [f"qa-judge {why}; not an approval"]}
+            return _refused(f"qa-judge {why}; not an approval") | extra
         return _with_report(parse_review(text, head_sha), text) | extra
+
+    def _uncompleted(self, run_id: str, why: str) -> dict[str, Any]:
+        said = self.adapter.change_request(run_id)
+        if said is None:
+            return _refused(why) | {"no_verdict": why}
+        return _refused(f"{why}. It wrote REQUEST_CHANGES before it ended: {_clipped(said.strip())}", said)
 
 
 class ClaudeCI:

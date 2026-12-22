@@ -70,6 +70,33 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
 - **Reviewer.** The `qa-judge` run holds no lease, so it is started as a plain child
   of the belt in the belt's session, with a process group of its own, and leaves no
   worktree hold.
+- **Repair after QA defects (#746).** When final QA records defects, the run starts
+  one repair worker under a repair lease, records the pushed new head with
+  `record_repair`, verifies every milestone again, waits for CI on the new head and
+  asks the reviewer for the targeted review. A feature left in `QA_DEFECTS` by an
+  earlier run continues the same way with the same `apipe run` command. The run
+  stops (with `needed:` and `resume:`) when the repair worker twice ends without a
+  pushed new commit, when the repaired head fails verification or CI, or when the
+  targeted review finds defects: the controller allows one repair round. A repair
+  lease needs the worktree at the recorded head; a `stale_dependency_worktree` stop
+  means an earlier repair run left commits or edits there that were never recorded.
+  A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
+  `apipe run` again. It releases the hold once it can prove the repair worker
+  ended (#735); the pushed head is kept
+  and no second repair worker starts for it. `apipe controller expire-leases` in
+  its own process cannot prove that, and frees only a lapsed lease with no
+  recorded worker process. On the repaired head only an
+  infrastructure failure (a controller wait included) is verified again by the next
+  run, without a worker; the same one twice, or any other failure, stops for good.
+- **Reviewer run that did not complete (#746).** Every completed reviewer run is
+  recorded: without a usable approval (also a malformed, too long, cut or empty
+  report) it is a defect. A run that did not complete (timeout, crash, usage
+  limit, not started, end not established) never approves. It is not recorded and
+  the next `apipe run` starts a new reviewer, for the first review and the
+  targeted one; if what it wrote contains `REQUEST_CHANGES` (any case), it is
+  recorded as a defect instead. A run is counted before it starts; after three on
+  one head without a completed one the run stops with `budget_exhausted` and
+  starts no further reviewer. A usage limit gives the count back.
 - **Testing skills.** The `testing-*` skills come from the target's `skills/`, else
   from the pipeline's source checkout, else from the installed wheel. If none has
   them the run exits 2 with `testing_skills_missing` and the paths it looked at,

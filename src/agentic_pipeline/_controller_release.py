@@ -616,6 +616,7 @@ class _ReleaseMixin:
                        SET head_sha = ?,
                            feature_state = 'ACTIVE',
                            qa_state = 'TARGETED_REVIEW',
+                           ci_state = 'STALE',
                            revision = ?,
                            updated_at = ?
                      WHERE feature_id = ?

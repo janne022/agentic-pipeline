@@ -14,12 +14,13 @@ import pytest
 
 from agentic_pipeline import belt
 from belt_fakes import (
-    EV_FAILED_ATTEMPT, EV_VERIFY_REQUESTED, HEAD_2, Crash, FakeCI, FakeController, FakeMerge, FakeQA, FakeVerifier, FakeWorker,
+    EV_FAILED_ATTEMPT, EV_VERIFY_REQUESTED, HEAD_2, HEAD_3, Crash, FakeCI, FakeController, FakeMerge, FakeQA,
+    FakeVerifier, FakeWorker,
 )
 
 EV_LEASE, EV_ROUTED, EV_VERIFIED = "LEASE_ACQUIRED", "DISPATCH_ROUTED", "MILESTONE_VERIFIED"
 COUNTED = (EV_LEASE, EV_ROUTED, EV_VERIFY_REQUESTED, EV_VERIFIED,
-           "CI_ADMITTED", "QA_REQUESTED", "REVIEW_RECORDED")
+           "CI_ADMITTED", "QA_REQUESTED", "REVIEW_APPROVED")
 
 
 class Rig:
@@ -47,7 +48,7 @@ class Rig:
     def belt(self, **kw) -> "belt.Belt":
         opts = dict(harness="claude", project=self.tmp_path, state_dir=self.tmp_path / "belt-state",
                     preflight=self.preflight, strategy=self.strategy, sleep=self.sleeps.append,
-                    max_observe_polls=5, max_ci_polls=3)
+                    max_observe_polls=5, max_ci_polls=3, changed_paths=lambda *_: ["src/x.py"])
         opts.update(kw)
         return belt.Belt(controller=self.ctrl, implementer=self.implementer, verifier=self.verifier, ci=self.ci,
                          qa=self.qa, merge=self.merge, **opts)
@@ -85,7 +86,7 @@ def test_end_to_end_intake_to_merge_decision(tmp_path):
     seen = rig.event_counts()
     assert {k: seen[k] for k in COUNTED} == {
         EV_LEASE: 2, EV_ROUTED: 2, EV_VERIFY_REQUESTED: 2, EV_VERIFIED: 2,
-        "CI_ADMITTED": 1, "QA_REQUESTED": 1, "REVIEW_RECORDED": 1}
+        "CI_ADMITTED": 1, "QA_REQUESTED": 1, "REVIEW_APPROVED": 1}
     assert len(rig.implementer.starts) == 2
     _keys_unique(rig.ctrl)
     assert any("MERGEABLE" in line for line in res.render())
@@ -310,24 +311,106 @@ def test_run_with_missing_recorded_worktree_exits_2(tmp_path, monkeypatch, capsy
     assert cli.projects == []
 
 
-def test_stop_owner_decision_after_three_qa_rounds(tmp_path):
+def _repair_rig(tmp_path, *verdicts):
     rig = Rig(tmp_path)
-    rig.qa.verdicts = ["DEFECTS_FOUND"]
+    rig.qa.verdicts = list(verdicts)
+    rig.implementer.outcomes = [{}, {}, {"head_sha": HEAD_3}]  # M1, M2, then the repair worker's new head
+    rig.ci.head_of = lambda: rig.ctrl.feature["head_sha"]
+    return rig
+
+
+def test_defects_again_after_the_targeted_review_stop_with_the_defects(tmp_path):
+    rig = _repair_rig(tmp_path, "DEFECTS_FOUND")
     res = rig.run()
     _assert_stop(res, "owner_decision")
-    assert rig.qa.reviews == 3
+    assert "missing case" in res.decision.evidence["summary"]
+    assert rig.qa.reviews == 2
+    assert len(rig.implementer.starts) == 3
     assert rig.merge.calls == []
+    writes, starts = len(rig.ctrl.journal), len(rig.implementer.starts)
+    _assert_stop(rig.run(), "owner_decision")
+    assert (len(rig.ctrl.journal), len(rig.implementer.starts)) == (writes, starts)
 
 
 # -- loops that are not stops --------------------------------------------------
 
 def test_one_qa_defect_round_repairs_then_reaches_merge_decision(tmp_path):
-    rig = Rig(tmp_path)
-    rig.qa.verdicts = ["DEFECTS_FOUND", "APPROVED"]
+    rig = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
     res = rig.run()
-    assert res.outcome == "merge_decision"
+    assert res.outcome == "merge_decision", res.render()
     assert rig.qa.reviews == 2
     assert len(rig.implementer.starts) == 3
+    assert "missing case" in rig.implementer.contexts[rig.implementer.starts[-1]]
+    seen = rig.event_counts()
+    assert (seen["REPAIR_RECORDED"], seen["QA_REQUESTED"], seen["TARGETED_VERIFICATION_RECORDED"]) == (1, 1, 1)  # g0:allow:secrets journal event names, not a credential
+    assert rig.merge.calls == [(7, HEAD_3)]
+    _keys_unique(rig.ctrl)
+
+
+REPAIR_OPS = ["acquire_lease", "record_dispatch_routing", "record_checkpoint", "record_repair",
+              "record_targeted_verification"]
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("op", REPAIR_OPS)
+def test_crash_during_the_repair_resumes_with_one_repair_worker(tmp_path, op, when):
+    rig = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    nth = 3 if op in ("acquire_lease", "record_dispatch_routing") else 1
+    getattr(rig.ctrl, f"crash_{when}")[op] = nth
+    with pytest.raises(Crash):
+        rig.run()
+    res = rig.run()
+    assert res.outcome == "merge_decision", res.render()
+    assert len(rig.implementer.starts) == 3
+    assert rig.event_counts()["REPAIR_RECORDED"] == 1
+    _keys_unique(rig.ctrl)
+
+
+def test_a_repair_worker_that_left_the_pr_stops_without_a_second_worker(tmp_path):
+    rig = _repair_rig(tmp_path, "DEFECTS_FOUND")
+    rig.implementer.outcomes[2] = {"head_sha": HEAD_3, "pr_number": 8}
+    res = rig.run()
+    _assert_stop(res, "owner_decision")
+    assert "PR #8" in res.decision.evidence["summary"]
+    assert len(rig.implementer.starts) == 3
+    assert "REPAIR_RECORDED" not in rig.event_counts()
+
+
+def test_a_usage_limit_releases_the_repair_lease_and_the_next_run_repairs(tmp_path):
+    rig = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    rig.implementer.outcomes[2:] = [{"state": "failed", "harness_limit": "resets 8pm"}, {"head_sha": HEAD_3}]
+    res = rig.run()
+    _assert_stop(res, "budget_exhausted")
+    assert not any(m["active_lease_id"] for m in rig.ctrl.feature["milestones"])
+    assert rig.run().outcome == "merge_decision"
+    assert len(rig.implementer.starts) == 4
+
+
+def test_a_lease_the_belt_did_not_start_gets_no_repair_worker(tmp_path):
+    rig = _repair_rig(tmp_path, "DEFECTS_FOUND")
+    rig.implementer.polls_until_done = 1
+    rig.ctrl.crash_before["acquire_lease"] = 3
+    with pytest.raises(Crash):
+        rig.run()
+    (tmp_path / "belt-state" / "feat.json").write_text('{"pr_number": 7}', encoding="utf-8")  # the record is lost
+    rig.ctrl.acquire_lease("feat", "M2", worker_id="other", run_id="other", idempotency_key="other",
+                           expected_revision=rig.ctrl.feature["revision"], repair=True)
+    res = rig.run()
+    _assert_stop(res, "owner_decision", "M2")
+    assert "did not start its worker" in res.decision.evidence["summary"]
+    assert len(rig.implementer.starts) == 2
+
+
+def test_an_empty_schedule_on_an_unchanged_feature_stops_after_two_calls(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctrl.feature["feature_state"] = "ACTIVE"
+    for m in rig.ctrl.feature["milestones"]:
+        m["state"] = "BLOCKED_EXTERNAL"
+    rig.ctrl.plan_retry = lambda *a, **k: {"action": "none", "retry": False}
+    res = rig.run()
+    _assert_stop(res, "owner_decision")
+    assert "scheduled nothing twice" in res.decision.evidence["summary"]
+    assert [n for n, _ in rig.ctrl.calls].count("schedule_next_milestone") == 2
 
 
 def test_failed_ci_returns_work_to_the_implementer(tmp_path):

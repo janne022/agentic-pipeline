@@ -161,7 +161,8 @@ def test_qa_report_without_verdict_is_not_an_approval(tmp_path):
     reviews = [kw for n, kw in rig.ctrl.calls if n == "record_review_verdict"]
     assert reviews[0]["verdict"] == "DEFECTS_FOUND"
     assert "no usable VERDICT" in reviews[0]["defects"][0]
-    assert res.outcome == "merge_decision" and len(reviews) == 2  # only the second, valid report approves
+    # recorded: no second reviewer is asked for the same head, and the repair worker that pushes nothing stops the run
+    assert res.outcome == "decision" and len(reviews) == 1 and rig.merge_calls == []
 
 
 def test_qa_head_mismatch_is_not_an_approval(tmp_path):
