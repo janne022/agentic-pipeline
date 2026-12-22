@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
 
 from claude_fake import FakeClaudeTransport  # noqa: E402
 
-from agentic_pipeline import belt, belt_claude
+from agentic_pipeline import belt, belt_claude, lease_clock
 from agentic_pipeline.claude_adapter import MAX_REPORT_CHARS, ClaudeAdapter, ClaudeAdapterError
 from agentic_pipeline.controller import Controller, ControllerError
 from belt_fakes import FakeController
@@ -186,6 +186,13 @@ def _targeted_events(ctrl):
     return [e for e in ctrl.list_events(FID) if e["event_type"].startswith("TARGETED_VERIFICATION")]  # g0:allow:secrets journal event name
 
 
+def _time_passes(monkeypatch, seconds):
+    """Real time passing, as the lease sees it: the wall clock and the boot clock both move (#753)."""
+    now, boot = time.time, lease_clock.boot_now
+    monkeypatch.setattr(time, "time", lambda: now() + seconds)
+    monkeypatch.setattr(lease_clock, "boot_now", lambda: (r := boot()) and (r[0], r[1] + seconds))
+
+
 def test_an_expired_repair_lease_stops_and_resumes_without_a_second_worker(tmp_path, monkeypatch):
     ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
     real_observe = run.implementer.observe
@@ -199,8 +206,7 @@ def test_an_expired_repair_lease_stops_and_resumes_without_a_second_worker(tmp_p
     waited: list = []
     run.implementer.observe = observe
     assert run.run(FID).outcome == "waiting"
-    now = time.time
-    monkeypatch.setattr(time, "time", lambda: now() + run.lease_ttl_seconds + 60)
+    _time_passes(monkeypatch, run.lease_ttl_seconds + 60)
 
     result = run.run(FID)
     assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
@@ -606,8 +612,7 @@ def test_the_next_apipe_run_frees_the_lapsed_repair_lease_of_an_ended_worker(tmp
         "os._exit(0)\n")
     subprocess.run([sys.executable, "-c", belt_that_ended, str(tmp_path / "c.db"), FID, lease_id], check=True,
                    timeout=60, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
-    now = time.time
-    monkeypatch.setattr(time, "time", lambda: now() + run.lease_ttl_seconds + 60)
+    _time_passes(monkeypatch, run.lease_ttl_seconds + 60)
 
     result = run.run(FID)
     assert result.outcome == "decision" and "stale_or_fenced_lease" in result.decision.evidence["summary"]
