@@ -47,11 +47,13 @@ dt{color:var(--muted)}dd{margin:0;min-width:0}
 <p id="announce" class="sr-only" role="status" aria-live="polite"></p>
 <section id="empty" hidden><h2>No features yet</h2><p>Start a run and it shows up here. Create a feature on the <a href="/">board</a>, or with <code>apipe controller create</code>, then start it with <code>apipe run</code>.</p></section>
 <div id="content" hidden>
+<div id="main" hidden>
 <div id="verdict" class="verdict"><p class="headline"><span id="symbol" aria-hidden="true"></span><span id="headline"></span></p><p id="reason" class="reason"></p></div>
 <section aria-labelledby="title"><h2 id="title"></h2><p class="meta"><span id="feature-id"></span> <a id="pr" hidden target="_blank" rel="noopener noreferrer"></a></p></section>
 <section aria-label="Steps"><ol id="steps" class="steps"></ol></section>
 <section aria-label="Recorded facts"><dl><dt>Last progress</dt><dd id="age"></dd><dt>Worker</dt><dd id="worker"></dd><dt>Milestones</dt><dd id="milestones"></dd><dt>CI (controller record)</dt><dd id="ci"></dd><dt>Review (controller record)</dt><dd id="qa"></dd></dl></section>
 <section aria-labelledby="events-heading"><h3 id="events-heading">Latest events</h3><ul id="events" class="events"></ul></section>
+</div>
 <section id="others-section" aria-labelledby="others-heading" hidden><h3 id="others-heading">Other features</h3><ul id="others" class="others"></ul><p id="more" class="meta" hidden></p></section>
 </div>
 </main>
@@ -73,7 +75,11 @@ function announce(text){if(text!==announced){announced=text;set('announce',text)
 function row(mark,name,tail){const item=el('li');if(mark!==null){const m=el('span',mark,'mark');m.setAttribute('aria-hidden','true');item.append(m)}item.append(el('span',name,'name'),el('span',tail,'when'));return item}
 function render(){
   const main=data.main;
-  byId('empty').hidden=Boolean(main);byId('content').hidden=!main;
+  const any=Boolean(main)||data.others.length>0;
+  byId('empty').hidden=any;byId('content').hidden=!any;byId('main').hidden=!main;
+  byId('others-section').hidden=!data.others.length;
+  if(changed('others',data.others))byId('others').replaceChildren(...data.others.map(o=>row(SYMBOLS[o.verdict]||'?',o.title,o.headline)));
+  byId('more').hidden=!data.more;set('more',data.more+' more not shown');
   if(!main){document.title='Pipeline widget';return}
   byId('verdict').setAttribute('data-verdict',main.verdict);
   set('symbol',SYMBOLS[main.verdict]||'?');set('headline',main.headline);set('reason',main.reason);
@@ -84,9 +90,6 @@ function render(){
   set('milestones',main.milestones_total?main.milestones_verified+' of '+main.milestones_total+' verified':'None recorded');
   set('ci',main.ci_state.replaceAll('_',' ').toLowerCase());set('qa',main.qa_state.replaceAll('_',' ').toLowerCase());
   if(changed('events',main.events))byId('events').replaceChildren(...main.events.map(e=>row(null,e.text+(e.count>1?' \u00D7'+e.count:''),eventTime(e.occurred_at))));
-  byId('others-section').hidden=!data.others.length;
-  if(changed('others',data.others))byId('others').replaceChildren(...data.others.map(o=>{const item=row(SYMBOLS[o.verdict]||'?',o.title,o.headline);return item}));
-  byId('more').hidden=!data.more;set('more',data.more+' more not shown');
   document.title=main.headline+' \u00B7 '+main.title;
 }
 function renderAge(){
@@ -103,7 +106,7 @@ async function refresh(){
     const res=await fetch('/api/widget',{signal:abort.signal,cache:'no-store'});
     if(!res.ok)throw Error('HTTP '+res.status);
     data=await res.json();fetchedAt=Date.now();failed=false;render();
-    announce(data.main?data.main.title+': '+data.main.headline+' ('+WORDS[data.main.verdict]+')':'No features yet');
+    announce(data.main?data.main.title+': '+data.main.headline+' ('+WORDS[data.main.verdict]+')':data.others.length?'No feature can be read':'No features yet');
   }catch{failed=true;announce('Cannot reach the board server. The data shown is old.');document.title='No connection \u00B7 Pipeline widget'}
   finally{clearTimeout(limit);busy=false;renderAge();if(!document.hidden)timer=setTimeout(refresh,REFRESH_MS)}
 }

@@ -53,15 +53,24 @@ latest events. Other features are listed in one line each.
 |---------|---------|
 | Moving | progress was recorded recently |
 | Waiting for CI | the controller has no passing CI record yet |
+| Quiet worker step | a worker lease is recorded and nothing has been recorded for 20 minutes, but the lease's own lifetime has not passed; a worker records nothing while it runs, so this can be normal |
 | Stalled | no recorded progress for 20 minutes (`STALL_AFTER_SECONDS`), or 3 schedule requests in a row selected no milestone while no lease is recorded (`EMPTY_SCHEDULES_STALL`) |
-| Waiting for you | contract or product direction not approved, paused, blocked, held worktree, unmet feature dependency, or the merge decision |
+| Waiting for you | contract or product direction not approved, paused, blocked, a declared feature dependency, or the merge decision |
 | Landed, Cancelled, Superseded | nothing left to do |
 
 Empty schedule requests, refused review admissions, trace notes and title edits
 do not count as progress. The page only reports what the database records: it
 cannot say whether a worker process is alive, and the CI and review values are
-the controller's records. A long worker step that records nothing is therefore
-shown as stalled.
+the controller's records. A worker step that stays quiet past its lease's
+lifetime is shown as stalled. When the review found defects, the reason says so
+and whether a repair lease is recorded.
+
+A worktree hold alone changes no verdict: the board has no process supervisor,
+so the controller reports a hold from the moment a worker lease is released,
+also in a healthy run. A stalled run with a hold names it in the reason.
+
+A feature that cannot be read is listed as "Cannot be read"; the others are
+shown as usual.
 
 The page refreshes every 5 seconds while visible. If the server cannot be
 reached it keeps the last data and says how old it is. It sends `GET` requests
