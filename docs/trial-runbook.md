@@ -70,6 +70,16 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
 - **Reviewer.** The `qa-judge` run holds no lease, so it is started as a plain child
   of the belt in the belt's session, with a process group of its own, and leaves no
   worktree hold.
+- **Repair after QA defects (#746).** When final QA records defects, the run starts
+  one repair worker under a repair lease, records the pushed new head with
+  `record_repair`, verifies every milestone again, waits for CI on the new head and
+  asks the reviewer for the targeted review. A feature left in `QA_DEFECTS` by an
+  earlier run continues the same way with the same `apipe run` command. The run
+  stops (with `needed:` and `resume:`) when the repair worker twice ends without a
+  pushed new commit, when the repaired head fails verification or CI, or when the
+  targeted review finds defects: the controller allows one repair round. A repair
+  lease needs the worktree at the recorded head; a `stale_dependency_worktree` stop
+  means an earlier repair run left commits or edits there that were never recorded.
 - **Testing skills.** The `testing-*` skills come from the target's `skills/`, else
   from the pipeline's source checkout, else from the installed wheel. If none has
   them the run exits 2 with `testing_skills_missing` and the paths it looked at,

@@ -73,6 +73,27 @@ def _milestone_contract_part(contract_json: str | None, requirement_ids: list[st
     }
 
 
+def _require_repair_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> None:
+    """Refuse a repair lease unless ``record_repair`` could still accept its result (#746): recorded substantive
+    defects on the current head and contract, and the one bounded repair round not yet used."""
+    fid = feature["feature_id"]
+    if feature["qa_state"] != "DEFECTS_FOUND":
+        raise ControllerError("repair_not_eligible", "$.qa_state", "recorded substantive defects", feature["qa_state"],
+                              category="ACCEPTANCE_GAP", retryable=False)
+    spent = conn.execute("SELECT 1 FROM journal_events WHERE feature_id = ? AND contract_hash = ? "
+                         "AND event_type = 'REPAIR_RECORDED' LIMIT 1", (fid, feature["contract_sha256"])).fetchone()
+    if spent is not None or feature["source_repair_rounds"] > 1:
+        raise ControllerError("repair_budget_exhausted", "$.source_repair_rounds", "at most 1 bounded repair round",
+                              feature["source_repair_rounds"], category="ACCEPTANCE_GAP", retryable=False)
+    row = conn.execute(
+        "SELECT details_json FROM journal_events WHERE feature_id = ? AND source_head_sha = ? AND contract_hash = ? "
+        "AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' ORDER BY seq DESC LIMIT 1",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        (fid, feature["head_sha"], feature["contract_sha256"])).fetchone()
+    if row is None or not json.loads(row["details_json"]).get("defects"):
+        raise ControllerError("repair_not_eligible", "$.defects", "defects recorded on the current head", None,
+                              category="ACCEPTANCE_GAP", retryable=False)
+
+
 class _DispatchMixin:
     """Scheduling, lease, session-package, checkpoint, supervised-resource, recovery, routing, telemetry and escalation methods."""
 
@@ -254,7 +275,14 @@ class _DispatchMixin:
         expected_revision: int,
         ttl_seconds: int = 1800,
         idempotency_key: str,
+        repair: bool = False,
     ) -> dict[str, Any]:
+        """Lease a milestone to one worker.
+
+        ``repair=True`` (#746) is the only way to lease a VERIFIED milestone: the feature must be QA_DEFECTS with
+        recorded defects and the repair budget unused. The feature stays QA_DEFECTS and its head is unchanged, so
+        ``record_repair`` still applies once the lease is released.
+        """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ControllerError("invalid_worker_id", "$.worker_id", "nonempty string", worker_id)
         if not isinstance(run_id, str) or not run_id.strip():
@@ -265,6 +293,7 @@ class _DispatchMixin:
             "milestone_id": milestone_id,
             "worker_id": worker_id.strip(),
             "run_id": run_id.strip(),
+            **({"repair": True} if repair else {}),
         }
         self.expire_leases()
         with self._connect() as conn:
@@ -289,13 +318,16 @@ class _DispatchMixin:
                     return cached
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
-                if f_row["feature_state"] not in {"READY", "ACTIVE", "QA_DEFECTS"}:
+                allowed = {"QA_DEFECTS"} if repair else {"READY", "ACTIVE", "QA_DEFECTS"}
+                if f_row["feature_state"] not in allowed:
                     raise ControllerError(
                         "illegal_feature_transition",
                         "$.feature_state",
-                        "READY, ACTIVE, or QA_DEFECTS",
+                        "QA_DEFECTS" if repair else "READY, ACTIVE, or QA_DEFECTS",
                         f_row["feature_state"],
                     )
+                if repair:
+                    _require_repair_eligible(conn, f_row)
                 self._require_worktree_available(conn, f_row["canonical_worktree"])  # no owner exemption: a second lease is a second writer
                 self._require_no_verification_reservation(conn, f_row["canonical_worktree"])
                 m_row = conn.execute(
@@ -304,11 +336,15 @@ class _DispatchMixin:
                 ).fetchone()
                 if m_row is None:
                     raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
-                if not can_transition_milestone(m_row["state"], "LEASED") and m_row["state"] != "CHECKPOINTED":
+                if repair:
+                    leasable = m_row["state"] in {"VERIFIED", "CHECKPOINTED"}
+                else:
+                    leasable = can_transition_milestone(m_row["state"], "LEASED") or m_row["state"] == "CHECKPOINTED"
+                if not leasable:
                     raise ControllerError(
                         "illegal_milestone_transition",
                         "$.milestone.state",
-                        "QUEUED, CHECKPOINTED, or FAILED_RETRYABLE",
+                        "VERIFIED or CHECKPOINTED" if repair else "QUEUED, CHECKPOINTED, or FAILED_RETRYABLE",
                         m_row["state"],
                     )
                 self._require_verified_dependencies(conn, feature_id, m_row)
@@ -354,13 +390,13 @@ class _DispatchMixin:
                 conn.execute(
                     """
                     UPDATE features
-                       SET feature_state = 'ACTIVE',
+                       SET feature_state = ?,
                            worker_attempts = worker_attempts + 1,
                            revision = ?,
                            updated_at = ?
                      WHERE feature_id = ?
                     """,
-                    (new_rev, _now_iso(), feature_id),
+                    ("QA_DEFECTS" if repair else "ACTIVE", new_rev, _now_iso(), feature_id),
                 )
                 state = self._serialize_feature(conn, feature_id)
                 lease_obj = {
@@ -373,6 +409,7 @@ class _DispatchMixin:
                     "status": "ACTIVE",
                     "acquired_at": now,
                     "expires_at": now + max(1, int(ttl_seconds)),
+                    **({"repair": True} if repair else {}),
                 }
                 res = {"lease": lease_obj, "state": state}
                 self._append_journal(

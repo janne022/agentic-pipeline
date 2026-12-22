@@ -29,6 +29,11 @@ HEAD_1 = "1" * 40
 EV_VERIFY_REQUESTED = "VERIFICATION_REQUESTED"  # g0:allow:secrets journal event name, not a credential
 EV_FAILED_ATTEMPT = "FAILED_ATTEMPT_RECORDED"  # g0:allow:secrets journal event name, not a credential
 HEAD_2 = "2" * 40
+HEAD_3 = "3" * 40
+CONTRACT_SHA = "c" * 64
+EV_DEFECT = "SUBSTANTIVE_DEFECT_RECORDED"  # g0:allow:secrets journal event name, not a credential
+EV_TARGETED_OK = "TARGETED_VERIFICATION_RECORDED"  # g0:allow:secrets journal event name, not a credential
+EV_TARGETED_FAILED = "TARGETED_VERIFICATION_FAILED"  # g0:allow:secrets journal event name, not a credential
 
 
 def _frozen_methods() -> set[str]:
@@ -60,6 +65,9 @@ class FakeController:
             "feature_state": "READY",
             "head_sha": HEAD_1,
             "contract": {"invariants": invariants or []},
+            "contract_sha256": CONTRACT_SHA,
+            "pr_number": None,
+            "counters": {"substantive_qa_reviews": 0, "source_repair_rounds": 0, "targeted_qa_verifications": 0},
             "milestones": [
                 {"id": m, "ordinal": i, "state": "QUEUED", "depends_on": [], "case_ids": [f"{m};case"],
                  "surfaces": ["api"], "risk": "low", "architecture": "served-web", "visible_behavior": False,
@@ -90,10 +98,12 @@ class FakeController:
         return copy.deepcopy(self._idem[key]) if key is not None and key in self._idem else None
 
     def _commit(self, name: str, event_type: str, key: str | None, result: Any, milestone_id: str | None = None,
-                bump: bool = True) -> Any:
+                bump: bool = True, details: dict[str, Any] | None = None) -> Any:
         if bump:
             self.feature["revision"] += 1
-        self.journal.append({"event_type": event_type, "milestone_id": milestone_id, "idempotency_key": key})
+        self.journal.append({"event_type": event_type, "milestone_id": milestone_id, "idempotency_key": key,
+                             "source_head_sha": self.feature["head_sha"], "contract_hash": CONTRACT_SHA,
+                             "details": copy.deepcopy(details or {})})
         if key is not None:
             self._idem[key] = copy.deepcopy(result)
         return self._leave(name, result)
@@ -102,6 +112,10 @@ class FakeController:
         if expected is not None and expected != self.feature["revision"]:
             raise real_controller.ControllerError("stale_revision", "$.expected_revision",
                                                   str(self.feature["revision"]), expected)
+
+    def _refuse(self, code: str, provided: Any = None) -> None:
+        raise real_controller.ControllerError(code, "$", "see the real controller", provided,
+                                              category="ACCEPTANCE_GAP", retryable=False)
 
     def _m(self, mid: str) -> dict[str, Any]:
         return next(m for m in self.feature["milestones"] if m["id"] == mid)
@@ -170,6 +184,8 @@ class FakeController:
         if cached is not None:
             return self._leave("schedule_next_milestone", cached)
         self._require_revision(expected_revision)
+        if self.feature["feature_state"] not in ("READY", "ACTIVE", "QA_DEFECTS"):
+            self._refuse("illegal_feature_transition")
         nxt = next((m["id"] for m in self.feature["milestones"]
                     if m["state"] in ("QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE")), None)
         if nxt is not None:
@@ -198,10 +214,22 @@ class FakeController:
             return self._leave("acquire_lease", cached)
         self._require_revision(kw["expected_revision"])
         m = self._m(milestone_id)
-        assert m["active_lease_id"] is None, "second lease on a leased milestone"
+        repair = kw.get("repair", False)
+        if repair:
+            if self.feature["feature_state"] != "QA_DEFECTS":
+                self._refuse("illegal_feature_transition")
+            if any(e["event_type"] == "REPAIR_RECORDED" for e in self.journal):
+                self._refuse("repair_budget_exhausted")
+            if m["state"] not in ("VERIFIED", "CHECKPOINTED"):
+                self._refuse("illegal_milestone_transition")
+        elif m["state"] not in ("QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE"):
+            self._refuse("illegal_milestone_transition")
+        assert not any(x["active_lease_id"] for x in self.feature["milestones"]), "second lease in one worktree"
         lease_id = f"lease-{milestone_id}-{len(self.journal)}"
         m["active_lease_id"] = lease_id
-        m["state"] = "LEASED"
+        m["state"] = "RUNNING" if repair else "LEASED"
+        if not repair:
+            self.feature["feature_state"] = "ACTIVE"
         self.feature["revision"] += 1
         res = {"lease": {"lease_id": lease_id, "worker_id": kw["worker_id"], "run_id": kw["run_id"]},
                "state": self._state()}
@@ -227,6 +255,7 @@ class FakeController:
         assert m["active_lease_id"] == kw["lease_id"], "checkpoint for a lease that is not active"
         m["active_lease_id"] = None
         m["state"] = "CHECKPOINTED"
+        self.feature["head_sha"] = kw["head_sha"]
         self.feature["revision"] += 1
         res = self._state()
         return self._commit("record_checkpoint", "CHECKPOINT_RECORDED", kw["idempotency_key"], res, milestone_id,
@@ -306,7 +335,9 @@ class FakeController:
                "milestone_id": milestone_id, "classification": classification, "decision": decision,
                "failing_ids": list(kw["failing_ids"]), "recorded_by": kw["recorder"]}
         self.failure_rows.append(row)
-        m["state"] = "BLOCKED_EXTERNAL" if decision in ("decision_required", "budget_exhausted") else "FAILED_RETRYABLE"
+        target = "BLOCKED_EXTERNAL" if decision in ("decision_required", "budget_exhausted") else "FAILED_RETRYABLE"
+        if not (m["state"] == "QUEUED" and target == "FAILED_RETRYABLE"):  # not a real milestone transition
+            m["state"] = target
         return self._commit("record_failed_attempt", EV_FAILED_ATTEMPT, kw["idempotency_key"], dict(row),
                             milestone_id, bump=False)
 
@@ -330,7 +361,8 @@ class FakeController:
             res = {"admitted": False, "observed_state": state, "result": self._state()}
             return self._commit("observe_ci", "CI_FAILED", key, res, None, bump=False)
         self.feature["ci_state"] = "SUCCESS"
-        self.feature["feature_state"] = "CI_WAIT"
+        verified = all(m["state"] == "VERIFIED" for m in self.feature["milestones"])
+        self.feature["feature_state"] = "QA_READY" if verified and self.feature["pr_number"] else "CI_WAIT"
         self.feature["revision"] += 1
         res = {"admitted": True, "observed_state": state, "result": self._state()}
         return self._commit("observe_ci", "CI_ADMITTED", key, res, None, bump=False)
@@ -344,7 +376,8 @@ class FakeController:
         assert self.feature["ci_state"] == "SUCCESS", "QA requested without admitted CI"
         assert kw["head_sha"] == self.feature["head_sha"]
         self.feature["feature_state"] = "QA_READY"
-        self.feature["qa_state"] = "UNDER_REVIEW"
+        self.feature["qa_state"] = "ELIGIBLE"
+        self.feature["pr_number"] = kw["pr_number"]
         self.feature["revision"] += 1
         res = self._state()
         return self._commit("request_final_qa", "QA_REQUESTED", kw["idempotency_key"], res, None, bump=False)
@@ -356,18 +389,61 @@ class FakeController:
             return self._leave("record_review_verdict", cached)
         self._require_revision(kw.get("expected_revision"))
         assert kw["verdict"] in {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
+        counters = self.feature["counters"]
+        if counters["substantive_qa_reviews"] >= 1:
+            self._refuse("qa_budget_exhausted")
+        if self.feature["feature_state"] != "QA_READY" or self.feature["qa_state"] != "ELIGIBLE":
+            self._refuse("review_not_eligible")
+        counters["substantive_qa_reviews"] += 1
         if kw["verdict"] == "APPROVED":
-            self.feature["feature_state"] = "QA_APPROVED"
-            self.feature["qa_state"] = "APPROVED"
+            self.feature["feature_state"], self.feature["qa_state"] = "QA_APPROVED", "APPROVED"
+            event = "REVIEW_APPROVED"
         else:
-            self.feature["feature_state"] = "QA_DEFECTS"
-            self.feature["qa_state"] = "DEFECTS_FOUND"
-            self.feature["ci_state"] = "NOT_STARTED"
-            self.feature["milestones"][-1]["state"] = "QUEUED"
+            self.feature["feature_state"], self.feature["qa_state"] = "QA_DEFECTS", "DEFECTS_FOUND"
+            counters["source_repair_rounds"] += 1  # debited with the verdict, not by record_repair
+            event = EV_DEFECT
         self.feature["revision"] += 1
         res = self._state()
-        return self._commit("record_review_verdict", "REVIEW_RECORDED", kw["idempotency_key"], res, None,
-                            bump=False)
+        return self._commit("record_review_verdict", event, kw["idempotency_key"], res, None, bump=False,
+                            details={"defects": kw.get("defects") or [], "reviewer": kw["reviewer"]})
+
+    def record_repair(self, feature_id: str, **kw: Any) -> dict[str, Any]:
+        self._enter("record_repair", kw, feature_id)
+        cached = self._cached(kw["idempotency_key"])
+        if cached is not None:
+            return self._leave("record_repair", cached)
+        self._require_revision(kw.get("expected_revision"))
+        if self.feature["feature_state"] != "QA_DEFECTS" or self.feature["qa_state"] != "DEFECTS_FOUND":
+            self._refuse("repair_not_eligible")
+        if kw["old_head_sha"] != self.feature["head_sha"] or kw["new_head_sha"] == kw["old_head_sha"]:
+            self._refuse("invalid_repair_heads")
+        assert kw["affected_paths"] and kw["cited_defects"]
+        self.feature.update(head_sha=kw["new_head_sha"], feature_state="ACTIVE", qa_state="TARGETED_REVIEW",
+                            ci_state="STALE")
+        for m in self.feature["milestones"]:
+            m["state"] = "QUEUED"
+        self.feature["revision"] += 1
+        res = self._state()
+        return self._commit("record_repair", "REPAIR_RECORDED", kw["idempotency_key"], res, None, bump=False,
+                            details={"old_head_sha": kw["old_head_sha"], "affected_paths": kw["affected_paths"],
+                                     "cited_defects": kw["cited_defects"]})
+
+    def record_targeted_verification(self, feature_id: str, **kw: Any) -> dict[str, Any]:
+        self._enter("record_targeted_verification", kw, feature_id)
+        cached = self._cached(kw["idempotency_key"])
+        if cached is not None:
+            return self._leave("record_targeted_verification", cached)
+        self._require_revision(kw.get("expected_revision"))
+        if self.feature["feature_state"] != "QA_READY" or self.feature["qa_state"] != "TARGETED_REVIEW":
+            self._refuse("review_not_eligible")
+        passed = kw["passed"]
+        self.feature["feature_state"] = "QA_APPROVED" if passed else "QA_DEFECTS"
+        self.feature["qa_state"] = "APPROVED" if passed else "DEFECTS_FOUND"
+        self.feature["counters"]["targeted_qa_verifications"] += int(passed)
+        self.feature["revision"] += 1
+        res = self._state()
+        return self._commit("record_targeted_verification", EV_TARGETED_OK if passed else EV_TARGETED_FAILED,
+                            kw["idempotency_key"], res, None, bump=False, details={"reviewer": kw["reviewer"]})
 
 
 class FakeWorker:
@@ -422,13 +498,14 @@ class FakeVerifier:
 
 class FakeCI:
     def __init__(self, states: list[str] | None = None) -> None:
+        self.head_of = lambda: HEAD_2
         self.states = list(states or ["passed"])
         self.observed = 0
 
     def observe(self, repo: str, pr_number: int) -> dict[str, Any]:
         self.observed += 1
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        return {"state": state, "head": HEAD_2}
+        return {"state": state, "head": self.head_of()}
 
 
 class FakeQA:
@@ -439,7 +516,7 @@ class FakeQA:
     def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
         self.reviews += 1
         verdict = self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
-        defects = [] if verdict == "APPROVED" else [{"id": "D1", "summary": "missing case"}]
+        defects = [] if verdict == "APPROVED" else [{"defect_id": "D1", "description": "missing case"}]
         return {"verdict": verdict, "reviewer": "qa-judge", "defects": defects, "review_content": "fake review"}
 
 
