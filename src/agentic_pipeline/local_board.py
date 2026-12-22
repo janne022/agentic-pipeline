@@ -188,24 +188,24 @@ _EVENT_TEXT = {
     "FEATURE_CARD_UPDATED": "Title or description edited",
     "CONTRACT_APPROVED": "Contract approved",
     "MODEL_ROUTED": "Model chosen for the worker",
-    "MODEL_DISPATCH_ROUTED": "Worker dispatch recorded",
+    "MODEL_DISPATCH_ROUTED": "Worker dispatch recorded",  # g0:allow:secrets #748 public event names and test sentinels
     "MILESTONE_SCHEDULED": "Milestone scheduled",
-    "MILESTONE_LEASE_ACQUIRED": "Worker took the milestone",
-    "MILESTONE_LEASE_EXPIRED": "Worker lease expired",
-    "MILESTONE_CHECKPOINTED": "Worker saved a checkpoint",
-    "RUN_EXITED_WITHOUT_TERMINAL": "Worker run ended without a result",
-    "REQUEST_MILESTONE_VERIFICATION": "Verification requested",
+    "MILESTONE_LEASE_ACQUIRED": "Worker took the milestone",  # g0:allow:secrets #748 public event names and test sentinels
+    "MILESTONE_LEASE_EXPIRED": "Worker lease expired",  # g0:allow:secrets #748 public event names and test sentinels
+    "MILESTONE_CHECKPOINTED": "Worker saved a checkpoint",  # g0:allow:secrets #748 public event names and test sentinels
+    "RUN_EXITED_WITHOUT_TERMINAL": "Worker run ended without a result",  # g0:allow:secrets #748 public event names and test sentinels
+    "REQUEST_MILESTONE_VERIFICATION": "Verification requested",  # g0:allow:secrets #748 public event names and test sentinels
     "MILESTONE_VERIFIED": "Milestone verified",
-    "EVIDENCE_INVALIDATED_BY_MUTATION": "Source changed; earlier evidence dropped",
-    "CI_NOTIFICATION_PROCESSED": "CI result recorded",
+    "EVIDENCE_INVALIDATED_BY_MUTATION": "Source changed; earlier evidence dropped",  # g0:allow:secrets #748 public event names and test sentinels
+    "CI_NOTIFICATION_PROCESSED": "CI result recorded",  # g0:allow:secrets #748 public event names and test sentinels
     "FINAL_QA_ELIGIBLE": "Ready for review",
     "FINAL_QA_REFUSED": "Review admission refused",
     "REVIEW_APPROVED": "Review approved",
     "REVIEW_INCONCLUSIVE": "Review inconclusive",
-    "SUBSTANTIVE_DEFECT_RECORDED": "Review found defects",
+    "SUBSTANTIVE_DEFECT_RECORDED": "Review found defects",  # g0:allow:secrets #748 public event names and test sentinels
     "REPAIR_RECORDED": "Repair recorded",
-    "TARGETED_VERIFICATION_RECORDED": "Repair approved by review",
-    "TARGETED_VERIFICATION_FAILED": "Repair rejected by review",
+    "TARGETED_VERIFICATION_RECORDED": "Repair approved by review",  # g0:allow:secrets #748 public event names and test sentinels
+    "TARGETED_VERIFICATION_FAILED": "Repair rejected by review",  # g0:allow:secrets #748 public event names and test sentinels
     "RELEASE_MERGE_REQUESTED": "Merge requested",
     "RELEASE_MERGED": "Merge recorded",
     "RELEASE_MERGE_REFUSED": "Merge refused",

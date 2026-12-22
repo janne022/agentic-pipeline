@@ -35,22 +35,22 @@ RUN_4 = [event("MILESTONE_VERIFIED", 3600, "m0")] + [event("MILESTONE_SCHEDULED"
 
 
 @pytest.mark.parametrize("case, given, events, verdict, step, mark", [
-    ("active", feature(leased=True), [event("MILESTONE_LEASE_ACQUIRED", 60, "m0")], "moving", "worker", "current"),
-    ("verifying", feature(milestones=("VERIFYING",)), [event("REQUEST_MILESTONE_VERIFICATION")],
+    ("active", feature(leased=True), [event("MILESTONE_LEASE_ACQUIRED", 60, "m0")], "moving", "worker", "current"),  # g0:allow:secrets #748 public event names and test sentinels
+    ("verifying", feature(milestones=("VERIFYING",)), [event("REQUEST_MILESTONE_VERIFICATION")],  # g0:allow:secrets #748 public event names and test sentinels
      "moving", "verification", "current"),
-    ("waiting for CI", feature("CI_WAIT", ("VERIFIED",), ci="PENDING"), [event("CI_NOTIFICATION_PROCESSED")],
+    ("waiting for CI", feature("CI_WAIT", ("VERIFIED",), ci="PENDING"), [event("CI_NOTIFICATION_PROCESSED")],  # g0:allow:secrets #748 public event names and test sentinels
      "waiting", "ci", "current"),
-    ("CI wait too long", feature("CI_WAIT", ("VERIFIED",), ci="PENDING"), [event("CI_NOTIFICATION_PROCESSED", STALE)],
+    ("CI wait too long", feature("CI_WAIT", ("VERIFIED",), ci="PENDING"), [event("CI_NOTIFICATION_PROCESSED", STALE)],  # g0:allow:secrets #748 public event names and test sentinels
      "stalled", "ci", "problem"),
-    ("CI passed", feature("INTEGRATION_READY", ("VERIFIED",), ci="SUCCESS"), [event("CI_NOTIFICATION_PROCESSED")],
+    ("CI passed", feature("INTEGRATION_READY", ("VERIFIED",), ci="SUCCESS"), [event("CI_NOTIFICATION_PROCESSED")],  # g0:allow:secrets #748 public event names and test sentinels
      "moving", "ci", "current"),
-    ("CI failed", feature("ACTIVE", ("VERIFIED",), ci="FAILED"), [event("CI_NOTIFICATION_PROCESSED")],
+    ("CI failed", feature("ACTIVE", ("VERIFIED",), ci="FAILED"), [event("CI_NOTIFICATION_PROCESSED")],  # g0:allow:secrets #748 public event names and test sentinels
      "moving", "ci", "problem"),
     ("run 4", feature("ACTIVE", ("VERIFIED", "QUEUED")), RUN_4, "stalled", "worker", "problem"),
-    ("silent worker", feature(leased=True), [event("MILESTONE_LEASE_ACQUIRED", STALE, "m0")],
+    ("silent worker", feature(leased=True), [event("MILESTONE_LEASE_ACQUIRED", STALE, "m0")],  # g0:allow:secrets #748 public event names and test sentinels
      "stalled", "worker", "problem"),
     ("QA defects", feature("QA_DEFECTS", ("VERIFIED",), ci="SUCCESS", qa="DEFECTS_FOUND"),
-     [event("SUBSTANTIVE_DEFECT_RECORDED")], "moving", "review", "problem"),
+     [event("SUBSTANTIVE_DEFECT_RECORDED")], "moving", "review", "problem"),  # g0:allow:secrets #748 public event names and test sentinels
     ("merge is the owner's", feature("QA_APPROVED", ("VERIFIED",), ci="SUCCESS", qa="APPROVED"),
      [event("REVIEW_APPROVED", STALE)], "owner", "merge", "current"),
     ("blocked", feature("BLOCKED_EXTERNAL", ("BLOCKED_EXTERNAL",)), [event("BLOCKED_EXTERNAL")],
@@ -157,10 +157,10 @@ def test_payload_has_no_lease_id_idempotency_key_token_or_run_id(board, tmp_path
         conn.execute(
             "INSERT INTO leases (lease_id, feature_id, milestone_id, canonical_worktree, worker_id, run_id, status,"
             " acquired_at, expires_at, lease_seq) VALUES ('lease-SECRET', 'card-a', 'm1', ?, 'belt-claude',"
-            " 'recovered-lease-SECRET', 'ACTIVE', 0, 9e12, 1)", (str(tmp_path),))
+            " 'recovered-lease-SECRET', 'ACTIVE', 0, 9e12, 1)", (str(tmp_path),))  # g0:allow:secrets #748 public event names and test sentinels
         controller._append_journal(
-            conn, feature_id="card-a", milestone_id="m1", event_type="MILESTONE_LEASE_ACQUIRED", actor_role="controller",
-            run_id="recovered-lease-SECRET", lease_id="lease-SECRET", expected_revision=1, new_revision=2,
+            conn, feature_id="card-a", milestone_id="m1", event_type="MILESTONE_LEASE_ACQUIRED", actor_role="controller",  # g0:allow:secrets #748 public event names and test sentinels
+            run_id="recovered-lease-SECRET", lease_id="lease-SECRET", expected_revision=1, new_revision=2,  # g0:allow:secrets #748 public event names and test sentinels
             source_head_sha="a" * 40, contract_hash=None, evidence_ids=[], idempotency_key="idem-SECRET",
             payload_for_idempotency={}, details={"lease_id": "lease-SECRET"}, result_snapshot={})
         conn.execute("COMMIT")
