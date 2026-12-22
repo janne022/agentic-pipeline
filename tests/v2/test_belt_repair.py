@@ -174,7 +174,7 @@ def test_a_failed_verification_of_the_repaired_head_stops_without_a_worker(tmp_p
 
 
 def _targeted_events(ctrl):
-    return [e for e in ctrl.list_events(FID) if e["event_type"].startswith("TARGETED_VERIFICATION")]
+    return [e for e in ctrl.list_events(FID) if e["event_type"].startswith("TARGETED_VERIFICATION")]  # g0:allow:secrets journal event name
 
 
 def test_an_expired_repair_lease_stops_and_resumes_without_a_second_worker(tmp_path, monkeypatch):
