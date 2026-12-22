@@ -17,7 +17,6 @@ from claude_fake import FakeClaude, FakeClaudeTransport  # noqa: E402
 from belt_fakes import EV_FAILED_ATTEMPT, HEAD_2, FakeController  # noqa: E402
 
 from agentic_pipeline import belt, belt_claude, testing_contracts  # noqa: E402
-from agentic_pipeline.claude_adapter import ClaudeAdapterError  # noqa: E402
 
 BRANCH = "claude/feature"
 APPROVE = f"Looks right.\nVERDICT: APPROVE\nHEAD: {HEAD_2}"
@@ -159,56 +158,11 @@ def test_completed_worker_without_pr_is_a_failed_attempt_not_verification(tmp_pa
 def test_qa_report_without_verdict_is_not_an_approval(tmp_path):
     rig = Rig(tmp_path, qa=["I looked at it.", APPROVE])
     res = rig.belt().run("feat")
-    assert res.outcome == "decision" and res.decision.reason == "owner_decision", res.render()
-    assert "no usable VERDICT" in res.decision.evidence["summary"]
-    # nothing recorded and nothing approved: the next run asks a new reviewer
-    assert not [n for n, _ in rig.ctrl.calls if n == "record_review_verdict"]
-    assert rig.merge_calls == [] and rig.ctrl.feature["qa_state"] == "ELIGIBLE"
-    assert rig.belt().run("feat").outcome == "merge_decision"
-
-
-@pytest.mark.parametrize("report,no_verdict", [
-    ("I looked at it.", True),
-    (f"VERDICT: CANNOT_JUDGE\nHEAD: {HEAD_2}", True),
-    (f"**VERDICT: APPROVE**\nHEAD: {HEAD_2}", True),
-    (f"VERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}", False),
-    (f"**VERDICT: REQUEST_CHANGES**\nHEAD: {HEAD_2}", False),
-    (f"VERDICT: APPROVE\nVERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}", False),
-    ("VERDICT: APPROVE\nHEAD: " + "3" * 40, False),
-])
-def test_only_a_report_without_a_usable_verdict_is_marked_for_a_new_review(report, no_verdict):
-    r = belt_claude.parse_review(report, HEAD_2)
-    assert r["verdict"] == "DEFECTS_FOUND" and ("no_verdict" in r) is no_verdict
-
-
-class _Reviewer:
-    """The adapter calls ``ClaudeQA`` makes, with a reviewer run that ends in ``obs``."""
-
-    def __init__(self, obs):
-        self.obs = obs
-
-    def start(self, *args):
-        if self.obs is None:
-            raise ClaudeAdapterError("claude_start_failed", "no claude")
-        return {}
-
-    def observe(self, run):
-        return dict(self.obs)
-
-    def cancel(self, run):
-        pass
-
-
-@pytest.mark.parametrize("obs,why,limit", [
-    (None, "failed", False),
-    ({"state": "running"}, "timed out", False),
-    ({"state": "failed"}, "ended failed", False),
-    ({"state": "failed", "harness_limit": "resets at 5pm"}, "usage limit", True),
-])
-def test_a_reviewer_run_without_a_report_is_neither_approval_nor_review_result(obs, why, limit):
-    qa = belt_claude.ClaudeQA(_Reviewer(obs), sleep=lambda _: None, max_polls=1)
-    r = qa.review("feat", head_sha=HEAD_2, pr_number=7)
-    assert r["verdict"] == "DEFECTS_FOUND" and why in r["no_verdict"] and ("harness_limit" in r) is limit
+    reviews = [kw for n, kw in rig.ctrl.calls if n == "record_review_verdict"]
+    assert reviews[0]["verdict"] == "DEFECTS_FOUND"
+    assert "no usable VERDICT" in reviews[0]["defects"][0]
+    # recorded: no second reviewer is asked for the same head, and the repair worker that pushes nothing stops the run
+    assert res.outcome == "decision" and len(reviews) == 1 and rig.merge_calls == []
 
 
 def test_qa_head_mismatch_is_not_an_approval(tmp_path):

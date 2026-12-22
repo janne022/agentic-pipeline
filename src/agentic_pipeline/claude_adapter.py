@@ -591,7 +591,7 @@ class ClaudeAdapter:
             "started_at": time.time(), "authenticated": False,
             "definition": definition, "launches": 0, "transport": None, "result": None,
             "cancel_requested": False, "init_errors": [], "timed_out": False, "launched_at": 0.0, "init_session_id": None, "session_mismatch": False, "tool_calls": [], "files_touched": [],
-            "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0,
+            "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0, "change_request": None,
         }
         if routing is not None:
             record["routing"] = routing
@@ -625,7 +625,7 @@ class ClaudeAdapter:
             "definition": role_configuration(stored["role"]), "launches": 0, "transport": DetachedTransport(),
             "result": None, "cancel_requested": False, "init_errors": [], "timed_out": False, "launched_at": 0.0,
             "init_session_id": None, "session_mismatch": False, "tool_calls": [], "files_touched": [],
-            "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0,
+            "denied_requests": [], "excerpt": "", "malformed": 0, "events_seen": 0, "change_request": None,
         }
         self._runs[run_id] = record
         return self._public(record)
@@ -633,7 +633,7 @@ class ClaudeAdapter:
     @staticmethod
     def _public(record: Mapping[str, Any]) -> dict[str, Any]:
         hidden = {"definition", "transport", "result", "cancel_requested", "init_errors", "timed_out", "launched_at", "init_session_id", "session_mismatch", "tool_calls",
-                  "files_touched", "denied_requests", "excerpt", "malformed", "events_seen", "launches"}
+                  "files_touched", "denied_requests", "excerpt", "malformed", "events_seen", "launches", "change_request"}
         return {k: v for k, v in record.items() if k not in hidden}
 
     def bind_head(self, run: str | Mapping[str, Any], head_sha: str) -> dict[str, Any]:
@@ -663,6 +663,7 @@ class ClaudeAdapter:
                     continue
                 if block.get("type") == "text":
                     record["excerpt"] = _bounded(block.get("text"))
+                    self._note_change_request(record, block.get("text"))
                 elif block.get("type") == "tool_use":
                     if len(record["tool_calls"]) < MAX_TOOL_CALLS:
                         record["tool_calls"].append({
@@ -674,6 +675,9 @@ class ClaudeAdapter:
                             and len(record["files_touched"]) < MAX_FILES_TOUCHED):
                         record["files_touched"].append(_bounded(path, 500))
         elif kind == "result":
+            errors = event.get("errors")
+            for said in (event.get("result"), *(errors if isinstance(errors, list) else ())):
+                self._note_change_request(record, said)
             record["result"] = {
                 "subtype": _bounded(event.get("subtype"), 100), "is_error": event.get("is_error"),
                 "session_id": event.get("session_id"), "text": self._result_text(event),
@@ -686,6 +690,30 @@ class ClaudeAdapter:
                     record["denied_requests"].append({"tool": _bounded(denial.get("tool_name"), 100)})
         elif kind == "_malformed":
             record["malformed"] += 1
+
+    @staticmethod
+    def _note_change_request(record: dict[str, Any], text: Any) -> None:
+        """#746: keep the latest text that says REQUEST_CHANGES (any case), whatever way the run ends."""
+        at = text.lower().find("request_changes") if isinstance(text, str) else -1
+        if at >= 0:
+            record["change_request"] = text[max(0, at - MAX_REPORT_CHARS // 2):][:MAX_REPORT_CHARS]
+
+    def change_request(self, run: str) -> str | None:
+        """What the run wrote, complete or not, that says REQUEST_CHANGES; ``None`` for none or an unknown run.
+
+        Events still queued are read first: a run that ended badly may have written more than was observed.
+        """
+        record = self._runs.get(run)
+        if record is None:
+            return None
+        for _ in range(MAX_QUEUED_EVENTS // MAX_EVENTS_PER_OBSERVE + 1):
+            events = record["transport"].drain(MAX_EVENTS_PER_OBSERVE)
+            if not events:
+                break
+            for event in events:
+                if isinstance(event, Mapping):
+                    self._ingest(record, event)
+        return record.get("change_request")
 
     @staticmethod
     def _usage(event: Mapping[str, Any]) -> dict[str, Any]:

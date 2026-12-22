@@ -50,13 +50,13 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        feature state, defects again after the targeted review (the repair budget is
                        spent), a repaired head that fails verification or CI, a second schedule that
                        returns nothing on an unchanged feature, a worker's or repair worker's lease that is
-                       no longer active (#742), a reviewer run without a verdict, or CI that cannot be read
+                       no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
                        ``CI_READ_ERROR_LIMIT`` times in a row (#744)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
-                       repair worker twice ends without a pushed new head, or ``REVIEW_TRIES`` reviewer
-                       runs on one head give no verdict
+                       repair worker twice ends without a pushed new head, or none of ``REVIEW_TRIES``
+                       reviewer runs on one head completes
 oracle_correction      ``plan_retry`` says ``test_correction_required``, or an earlier milestone's oracle
                        is invalid and names no failing case id (nothing is recorded, #742)
 =====================  =====================================================================
@@ -131,7 +131,7 @@ _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
 _WORKING_STATES = ("LEASED", "RUNNING")  # the controller's acquire_lease sets RUNNING; a fake may keep LEASED
 _UNFILED_FAILURE_STATES = (*_WORKING_STATES, "VERIFYING") + _TO_RETRY_GATE
 REPAIR_TRIES = 2  # #684: a repair worker that ends without a pushed new head is started once more, then stop
-REVIEW_TRIES = 3  # reviewer runs on one head that may end without a verdict; a usage limit does not count
+REVIEW_TRIES = 3  # reviewer runs started on one head; a run a usage limit ended is given back
 RERUN_CLASSIFICATIONS = ("infrastructure", "flaky")  # failures of the repaired head that verifying again can clear
 
 
@@ -956,7 +956,9 @@ class Belt:
             return self._stop(
                 "owner_decision", mid,
                 f"{exc.code}: the repair lease of {mid} is no longer active (expired or fenced); run {rep['run_id']} "
-                f"{saved}", "apipe controller expire-leases",
+                f"{saved}",
+                "run apipe run again: it releases the hold once it can prove the repair worker ended (#735). Only if "
+                "no worker process was recorded for the lease does apipe controller expire-leases free it",
                 {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
         return None
 
@@ -1304,23 +1306,24 @@ class Belt:
         tries = tried["tries"] if tried.get("head") == head else 0
         if tries >= REVIEW_TRIES:
             return self._no_verdict_stop(head, tries, tried["why"])
+        # counted before the reviewer starts: a belt killed while it runs has used a try
+        self.st["no_verdict"] = {"head": head, "tries": tries + 1,
+                                 "why": "a reviewer run was started and did not report back"}
+        self._save()
         r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
         self._record_usage(r.get("usage"), f"review:{r.get('run_id') or head}", FINAL_QA_KEY)
         if r.get("harness_limit"):  # #684: a refusing harness is not a review and does not use up a try
             limit = str(r["harness_limit"])
+            self.st["no_verdict"] = tried  # the try is given back
+            self._save()
             return self._stop("budget_exhausted", None, f"harness usage limit reached: {limit}",
                               f"wait for the harness limit to reset ({limit}), then run apipe run again",
                               {"harness_limit": limit})
-        targeted = f.get("qa_state") == "TARGETED_REVIEW"
-        why = r.get("no_verdict")
-        if not why and targeted and r["verdict"] == "INCONCLUSIVE":
-            why = "the targeted review was inconclusive"
-        if why:  # not a review result: nothing is recorded, a later run starts a new reviewer
-            why = str(why)[:600]
-            self.st["no_verdict"] = {"head": head, "tries": tries + 1, "why": why}
+        if r.get("no_verdict"):  # the run did not complete: nothing is recorded, a later run starts a new reviewer
+            why = self.st["no_verdict"]["why"] = str(r["no_verdict"])[:600]
             self._save()
             return self._no_verdict_stop(head, tries + 1, why)
-        if targeted:
+        if f.get("qa_state") == "TARGETED_REVIEW":
             return self._record_targeted(f, r)
         self.ctl.record_review_verdict(
             self.fid, head_sha=head, verdict=r["verdict"], reviewer=r.get("reviewer", "qa-judge"),
@@ -1332,10 +1335,10 @@ class Belt:
         spent = tries >= REVIEW_TRIES
         return self._stop(
             "budget_exhausted" if spent else "owner_decision", None,
-            f"the reviewer gave no verdict on head {head[:12]} in {tries} of {REVIEW_TRIES} runs; nothing was "
+            f"no reviewer run completed on head {head[:12]} in {tries} of {REVIEW_TRIES} tries; nothing was "
             f"recorded: {why}",
-            "decide by hand why the reviewer cannot give a verdict; no further reviewer starts for this head"
-            if spent else "find out why the reviewer gave no verdict, then run apipe run again")
+            "decide by hand why the reviewer cannot complete; no further reviewer starts for this head"
+            if spent else "find out why the reviewer run did not complete, then run apipe run again")
 
     def _record_targeted(self, f: dict, r: dict) -> RunResult | None:
         head = f["head_sha"]

@@ -5,16 +5,25 @@ Real Belt, Controller, ClaudeVerifier and strategy, real git commits. Fakes: the
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from agentic_pipeline import belt
-from agentic_pipeline.controller import ControllerError
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
+
+from claude_fake import FakeClaudeTransport  # noqa: E402
+
+from agentic_pipeline import belt, belt_claude
+from agentic_pipeline.claude_adapter import MAX_REPORT_CHARS, ClaudeAdapter, ClaudeAdapterError
+from agentic_pipeline.controller import Controller, ControllerError
 from belt_fakes import FakeController
-from test_belt_reverify import FID, _PerMilestoneWorker, _rig
+from test_belt_reverify import ATTESTING, FID, _PerMilestoneWorker, _rig
 
 pytestmark = pytest.mark.real_spec_verification
 
@@ -422,3 +431,211 @@ def test_fake_and_real_controller_agree_in_qa_defects(tmp_path, monkeypatch):
     real = _script(ctrl, FID, commit)
     assert _script(fake, "feat", lambda: "3" * 40) == real
     assert real[0][:2] == ("schedule", None) and real[0][2][0] == "QA_DEFECTS"
+
+
+# -- the reviewer's verdict: ClaudeQA over the real adapter, a fake transport --------------------------------
+
+REJECT = "finding at src/x.py:1\nVERDICT: REQUEST_CHANGES\nHEAD: {head}"
+APPROVE = "VERDICT: APPROVE\nHEAD: {head}"
+
+
+class _Reviewers:
+    """Transport factory: the n-th reviewer process does ``script[n]`` (the last entry repeats).
+
+    A string is the report of a completed run; a tuple is ``(how the run ends, the text it wrote first)``."""
+
+    def __init__(self, *script) -> None:
+        self.script, self.started = list(script), 0
+
+    def __call__(self):
+        step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        outer = self
+
+        class T(FakeClaudeTransport):
+            def launch(self, argv, cwd):
+                super().launch(argv, cwd)
+                outer.started += 1
+                head = re.search(r"HEAD: ([0-9a-f]{40})", " ".join(argv)).group(1)
+                if isinstance(step, str):
+                    self.complete(step.replace("{head}", head))
+                    return
+                how, text = step
+                if how == "no_start":
+                    raise ClaudeAdapterError("claude_start_failed", "no claude")
+                self.init()
+                if text:
+                    self.queue.append({"type": "assistant", "message": {"content": [
+                        {"type": "text", "text": text.replace("{head}", head)}]}})
+                if how == "crash":
+                    self.code = 1
+                elif how == "limit":
+                    self.queue.append({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
+                                       "session_id": self.session_id, "result": "usage limit, resets 8pm"})
+                    self.code = 1
+                elif how == "error_result":
+                    self.queue.append({"type": "result", "subtype": "error_max_turns", "is_error": True,
+                                       "session_id": self.session_id, "errors": []})
+                    self.code = 1
+
+        return T()
+
+
+def _claude_rig(tmp_path, *script, sleep=lambda _: None):
+    ctrl, run, repo = _rig(tmp_path)
+    run.implementer = _RepairWorker(repo)
+    reviewers = _Reviewers(*script)
+    run.qa = belt_claude.ClaudeQA(ClaudeAdapter(project_dir=repo, transport_factory=reviewers), sleep=sleep,
+                                  max_polls=2)
+    return ctrl, run, reviewers
+
+
+def _reviews(ctrl):
+    """Every review result on record, in order."""
+    names = {"SUBSTANTIVE_DEFECT_RECORDED", "REVIEW_APPROVED",  # g0:allow:secrets journal event names
+             "TARGETED_VERIFICATION_RECORDED", "TARGETED_VERIFICATION_FAILED"}  # g0:allow:secrets journal event names
+    return [e["event_type"] for e in ctrl.list_events(FID) if e["event_type"] in names]
+
+
+RECORDED = {
+    "strict": REJECT,
+    "fenced": "```\nVERDICT: REQUEST_CHANGES\nHEAD: {head}\n```",
+    "backticks": "`VERDICT: REQUEST_CHANGES`\n`HEAD: {head}`",
+    "bold_key": "**VERDICT**: REQUEST_CHANGES\nHEAD: {head}",
+    "unclosed_fence": "```\nfinding\nVERDICT: REQUEST_CHANGES\nHEAD: {head}",
+    "final_verdict": "Final verdict: REQUEST_CHANGES\nHEAD: {head}",
+    "heading": "## Verdict\nREQUEST_CHANGES\nHEAD: {head}",
+    "cannot_judge_other_head": "VERDICT: CANNOT_JUDGE\nHEAD: " + "3" * 40,
+    "too_long": "VERDICT: REQUEST_CHANGES\n" + "x" * MAX_REPORT_CHARS,
+    "too_long_approve": "x" * MAX_REPORT_CHARS + "\nVERDICT: APPROVE\nHEAD: {head}",
+    "empty": "",
+    "no_verdict_line": "I looked at it.",
+    "bold_approve": "**VERDICT: APPROVE**\nHEAD: {head}",
+    "approve_other_head": "VERDICT: APPROVE\nHEAD: " + "3" * 40,
+    "crash_asking": ("crash", "```\nverdict: request_changes\n```"),
+    "timeout_asking": ("timeout", REJECT),
+    "limit_asking": ("limit", REJECT),
+    "error_result_asking": ("error_result", "Request_Changes: see above" + " x" * 4000),
+}
+
+
+@pytest.mark.parametrize("phase", ["first", "targeted"])
+@pytest.mark.parametrize("shape", RECORDED)
+def test_a_completed_or_asking_review_is_recorded_and_no_new_reviewer_starts(tmp_path, shape, phase):
+    script = [RECORDED[shape], APPROVE] if phase == "first" else [REJECT, RECORDED[shape], APPROVE]
+    ctrl, run, reviewers = _claude_rig(tmp_path, *script)
+    result = run.run(FID)
+    assert reviewers.started == 2
+    if phase == "first":
+        assert result.outcome == "merge_decision", result.render()
+        assert _reviews(ctrl) == ["SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets journal event names
+                                  "TARGETED_VERIFICATION_RECORDED"]  # g0:allow:secrets journal event names
+        return
+    assert result.decision.reason == "owner_decision", result.render()
+    assert _reviews(ctrl) == ["SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets journal event names
+                              "TARGETED_VERIFICATION_FAILED"]  # g0:allow:secrets journal event names
+    assert run.run(FID).decision.reason == "owner_decision" and reviewers.started == 2
+
+
+UNCOMPLETED = {
+    "timeout": ("timeout", ""),
+    "timeout_approving": ("timeout", APPROVE),
+    "crash": ("crash", ""),
+    "crash_approving": ("crash", APPROVE),
+    "error_result": ("error_result", APPROVE),
+    "usage_limit": ("limit", APPROVE),
+    "no_start": ("no_start", ""),
+}
+
+
+@pytest.mark.parametrize("phase", ["first", "targeted"])
+@pytest.mark.parametrize("shape", UNCOMPLETED)
+def test_an_uncompleted_review_records_nothing_and_the_next_run_reviews_again(tmp_path, shape, phase):
+    before = [] if phase == "first" else [REJECT]
+    ctrl, run, reviewers = _claude_rig(tmp_path, *before, UNCOMPLETED[shape], *([REJECT] if not before else []), APPROVE)
+    result = run.run(FID)
+    assert result.outcome == "decision", result.render()
+    assert result.decision.reason == ("budget_exhausted" if shape == "usage_limit" else "owner_decision")
+    assert len(_reviews(ctrl)) == len(before) and reviewers.started == len(before) + 1
+
+    assert run.run(FID).outcome == "merge_decision"
+    assert reviewers.started == 3
+
+
+def test_usage_limits_do_not_use_up_the_reviewer_bound(tmp_path):
+    ctrl, run, reviewers = _claude_rig(tmp_path, *[("limit", "")] * (belt.REVIEW_TRIES + 1), APPROVE)
+    for _ in range(belt.REVIEW_TRIES + 1):
+        assert run.run(FID).decision.reason == "budget_exhausted"
+    assert run.run(FID).outcome == "merge_decision"
+
+
+def test_a_killed_belt_cannot_start_uncounted_reviewers(tmp_path):
+    def killed(_):
+        raise _Stop
+
+    ctrl, run, reviewers = _claude_rig(tmp_path, ("timeout", ""), sleep=killed)
+    for _ in range(belt.REVIEW_TRIES):
+        with pytest.raises(_Stop):
+            run.run(FID)
+    result = run.run(FID)
+    assert result.decision.reason == "budget_exhausted", result.render()
+    assert reviewers.started == belt.REVIEW_TRIES and not _reviews(ctrl)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc and the process supervisor")
+def test_the_next_apipe_run_frees_the_lapsed_repair_lease_of_an_ended_worker(tmp_path, monkeypatch, capsys):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    observe, waited = run.implementer.observe, []
+
+    def wait_once(obs_run):
+        if run.implementer.repairs and not waited:
+            waited.append(1)
+            return {"state": "running", "waiting_on": "the worker is waiting"}
+        return observe(obs_run)
+
+    run.implementer.observe = wait_once
+    assert run.run(FID).outcome == "waiting"
+    (lease_id,) = [m["active_lease_id"] for m in ctrl.get_feature(FID)["milestones"].values() if m["active_lease_id"]]
+    belt_that_ended = (  # a real supervised worker, recorded by a belt process that then exits
+        "import os, sys\n"
+        "from agentic_pipeline import process_supervisor as ps\n"
+        "from agentic_pipeline.controller import Controller\n"
+        "from test_controller import ATTESTING\n"
+        "c = Controller(sys.argv[1], supervisor=ATTESTING, process_supervisor=ps.ProcessSupervisor())\n"
+        "r = c.spawn_supervised_process(sys.argv[2], 'M2', lease_id=sys.argv[3], argv=['true'])\n"
+        "os.waitid(os.P_PID, r['metadata']['pid'], os.WEXITED)\n"
+        "os._exit(0)\n")
+    subprocess.run([sys.executable, "-c", belt_that_ended, str(tmp_path / "c.db"), FID, lease_id], check=True,
+                   timeout=60, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + run.lease_ttl_seconds + 60)
+
+    result = run.run(FID)
+    assert result.outcome == "decision" and "stale_or_fenced_lease" in result.decision.evidence["summary"]
+    assert result.decision.needed.startswith("run apipe run again")
+    assert "recover-worker" not in "\n".join(result.render())
+    assert Controller(tmp_path / "c.db").expire_leases() == []  # no proof in that process: it frees nothing
+
+    def real_controller(db, **kw):
+        return type(ctrl)(db, supervisor=ATTESTING, **kw)
+
+    def rig_belt(controller, *a, **kw):
+        run.ctl = controller
+        return run
+
+    monkeypatch.setattr(belt, "Controller", real_controller)
+    monkeypatch.setattr(belt, "Belt", rig_belt)
+    monkeypatch.setattr(belt, "check_gh", lambda: None)
+    monkeypatch.setattr(belt, "check_preflight", lambda *a: [])
+    monkeypatch.setattr(belt.agent_render, "validate", lambda *a: {})
+    args = SimpleNamespace(db=tmp_path / "c.db", feature=FID, project=None, harness="claude", as_json=True,
+                           worker_wait_hours=1, ci_wait_hours=1)
+    supervisor = belt.make_supervisor()
+    try:
+        code = belt._run_supervised(args, lambda *a, **k: SimpleNamespace(
+            implementer=None, verifier=None, ci=None, qa=None, merge=None), supervisor)
+    finally:
+        supervisor.close()
+    out = capsys.readouterr()
+    assert code == 0, out
+    assert f"released the worktree hold of lease {lease_id}" in out.err and "merge_decision" in out.out
+    assert run.implementer.starts == ["M1", "M2", "repair"]
