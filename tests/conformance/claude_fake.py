@@ -13,6 +13,7 @@ class FakeClaudeTransport:
     def __init__(self) -> None:
         self.argv: list[str] = []
         self.cwd: Path | None = None
+        self.env: dict[str, str] | None = None
         self.queue: list[dict[str, Any]] = []
         self.code: int | None = None
         self.group_terminated = 0
@@ -24,8 +25,9 @@ class FakeClaudeTransport:
                 return self.argv[self.argv.index(flag) + 1]
         raise AssertionError("no session flag in argv")
 
-    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+    def launch(self, argv: Sequence[str], cwd: Path, env: dict[str, str] | None = None) -> None:
         self.argv, self.cwd = list(argv), cwd
+        self.env = None if env is None else dict(env)
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
         out, self.queue = self.queue[:limit], self.queue[limit:]

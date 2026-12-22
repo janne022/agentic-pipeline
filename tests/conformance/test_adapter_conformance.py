@@ -17,6 +17,7 @@ Driver surface:
     assert_distinct_reviewer(author_id, reviewer_id)  raises when identical
 """
 
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -170,7 +171,9 @@ class ClaudeDriver:
         self.fake = FakeClaude()
         self.implementer_role = "backend-worker"
         self.reviewer_role = ca.REVIEWER_ROLE
-        self.adapter = ca.ClaudeAdapter(project_dir=Path.cwd(), transport_factory=self.fake, executable="claude")
+        # #781: a reviewer is refused in a worktree that holds the station itself
+        self.worktree = tempfile.TemporaryDirectory()
+        self.adapter = ca.ClaudeAdapter(project_dir=self.worktree.name, transport_factory=self.fake, executable="claude")
 
     def start(self, role, run_id, lease_id):
         return self.adapter.start(
