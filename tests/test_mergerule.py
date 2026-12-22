@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
+from agentic_pipeline import gh_run
 from agentic_pipeline import mergerepo, mergedecide
 from agentic_pipeline.mergedecide import merge_exec
 
@@ -50,6 +51,7 @@ def make_script(monkeypatch, mapping):
                 return out
         return _Res(returncode=1, stderr=f"unmatched: {text}")
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     return run
 
 

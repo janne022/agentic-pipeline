@@ -31,7 +31,7 @@ import subprocess
 from pathlib import Path
 from merge_evidence_fixtures import api_payload
 
-from agentic_pipeline import mergerepo, mergedecide
+from agentic_pipeline import gh_run, mergerepo, mergedecide
 
 REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 
@@ -189,6 +189,7 @@ def _seams(monkeypatch, ladder, review, body, repo_slug):
         return _Res(returncode=1, stderr=f"unmatched: {text}")
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     monkeypatch.setattr(mergedecide.mergeauth, "required_checks_for_branch",
                         lambda repo, base: ["unit"])
     monkeypatch.setattr(mergedecide.mergeauth, "commit_statuses_for_sha",
