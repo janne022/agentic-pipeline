@@ -125,6 +125,8 @@ _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
 _WORKING_STATES = ("LEASED", "RUNNING")  # the controller's acquire_lease sets RUNNING; a fake may keep LEASED
 _UNFILED_FAILURE_STATES = (*_WORKING_STATES, "VERIFYING") + _TO_RETRY_GATE
 REPAIR_TRIES = 2  # #684: a repair worker that ends without a pushed new head is started once more, then stop
+REVIEW_TRIES = 3  # reviewer runs on one head that may end without a verdict; a usage limit does not count
+RERUN_CLASSIFICATIONS = ("infrastructure", "flaky")  # failures of the repaired head that verifying again can clear
 
 
 def _milestones(feature: dict) -> list[dict]:
@@ -777,9 +779,8 @@ class Belt:
             rep.update(lease_id=leased["active_lease_id"], milestone_id=leased["id"])
             self._save()
         if rep.get("new_head"):  # the worker is done: release its lease if a crash left it, then record
-            if leased is not None:
-                self._release_repair(leased["id"], rep, {})
-            return self._record_repair(rep, refs)
+            stopped = self._release_repair(leased["id"], rep, {}) if leased is not None else None
+            return stopped or self._record_repair(rep, refs)
         if leased is None and (not rep.get("run_id") or rep.get("lease_id")):  # no attempt yet, or the last one ended
             if rep["tries"] >= REPAIR_TRIES:
                 return self._stop(
@@ -856,8 +857,8 @@ class Belt:
             limit = str(obs["harness_limit"])
             rep["tries"] -= 1  # a refusing harness is not a worker without progress
             self._save()
-            self._release_repair(mid, rep, obs)
-            return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
+            stopped = self._release_repair(mid, rep, obs)
+            return stopped or self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
                               f"wait for the harness limit to reset ({limit}), then run apipe run again",
                               {"harness_limit": limit})
         new = obs.get("head_sha")
@@ -868,8 +869,7 @@ class Belt:
                 rep["tries"] = REPAIR_TRIES  # never a second worker on a run that left the PR
                 rep["output"] = f"the repair worker reported PR #{pr}, the feature's PR is #{self._pr()}"
                 self._save()
-                self._release_repair(mid, rep, obs)
-                return self._defects_stop(rep["output"], defects)
+                return self._release_repair(mid, rep, obs) or self._defects_stop(rep["output"], defects)
             try:
                 paths = self.changed_paths(self.project, head, new)
             except (OSError, subprocess.SubprocessError) as exc:
@@ -878,19 +878,32 @@ class Belt:
             if paths:
                 rep.update(new_head=new, paths=paths)
         self._save()
-        self._release_repair(mid, rep, obs)
-        return self._record_repair(rep, refs) if rep.get("new_head") else None
+        stopped = self._release_repair(mid, rep, obs)
+        return stopped or (self._record_repair(rep, refs) if rep.get("new_head") else None)
 
-    def _release_repair(self, mid: str, rep: dict, obs: dict) -> None:
-        """End the repair lease. The head stays the old one: only ``record_repair`` moves it."""
+    def _release_repair(self, mid: str, rep: dict, obs: dict) -> RunResult | None:
+        """End the repair lease. The head stays the old one: only ``record_repair`` moves it. A lease that is no
+        longer active is a typed stop (#742); what the attempt saved stays, so the next run continues from it."""
         f = self.ctl.get_feature(self.fid)
         m = next(x for x in _milestones(f) if x["id"] == mid)
         if not m.get("active_lease_id") or m["active_lease_id"] != rep.get("lease_id"):
-            return
-        self.ctl.record_checkpoint(
-            self.fid, mid, lease_id=rep["lease_id"], head_sha=f["head_sha"], changed_paths=list(rep.get("paths") or []),
-            tests_run=list(obs.get("tests_run") or []), open_criteria=[], owned_resources=[], next_command=[],
-            expected_revision=f["revision"], idempotency_key=self._key("repair-release", rep["run_id"]))
+            return None
+        try:
+            self.ctl.record_checkpoint(
+                self.fid, mid, lease_id=rep["lease_id"], head_sha=f["head_sha"],
+                changed_paths=list(rep.get("paths") or []), tests_run=list(obs.get("tests_run") or []), open_criteria=[],
+                owned_resources=[], next_command=[], expected_revision=f["revision"],
+                idempotency_key=self._key("repair-release", rep["run_id"]))
+        except ControllerError as exc:
+            if exc.code != "stale_or_fenced_lease":
+                raise
+            saved = f"pushed {rep['new_head'][:12]}, which is saved" if rep.get("new_head") else "recorded no new head"
+            return self._stop(
+                "owner_decision", mid,
+                f"{exc.code}: the repair lease of {mid} is no longer active (expired or fenced); run {rep['run_id']} "
+                f"{saved}", "apipe controller expire-leases",
+                {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
+        return None
 
     def _record_repair(self, rep: dict, refs: list[str]) -> RunResult | None:
         f = self.ctl.get_feature(self.fid)
@@ -903,30 +916,58 @@ class Belt:
             return self._refused("the repair", None, exc)
         return None
 
+    def _repaired_head_stop(self, f: dict, milestones: list[dict]) -> RunResult | None:
+        """The stop, if any, that the failures recorded on the repaired head demand before (or after) verifying.
+
+        Only infrastructure failures may be verified again, without a worker; the same one twice on the same head
+        is the #684 no-progress bound. Anything else spends the repair round."""
+        head, ids = f["head_sha"], {m["id"] for m in milestones}
+        rows = [r for r in self.ctl.failure_attempts(self.fid)
+                if r["milestone_id"] in ids and r["head_sha"] == head and not r.get("resolved_at")]
+        final = next((r for r in rows if r["classification"] not in RERUN_CLASSIFICATIONS), None)
+        if final:
+            output = str(((self.st.get("dispatch") or {}).get("failure") or {}).get("output", ""))[:600]
+            return self._stop("owner_decision", final["milestone_id"],
+                              f"the repaired head {head[:12]} failed verification; the repair round is spent: "
+                              f"{final['classification']} failure: {output}",
+                              "read the failure, then decide: fix by hand and re-approve the contract, or cancel")
+        last = rows[-1] if rows else None
+        if last and self._no_progress(last["milestone_id"], {"classification": last["classification"]}):
+            return self._stop("budget_exhausted", last["milestone_id"],
+                              f"the same infrastructure failure twice on the repaired head {head[:12]}; no worker "
+                              f"can fix it", "repair the verification environment or decide by hand; raising the "
+                              "budget will not help")
+        return None
+
     def _targeted(self, f: dict) -> RunResult | None:
         """After ``record_repair``: verify every milestone again, then CI, then the targeted review. No worker
         starts here: a commit outside the recorded repair could never be approved."""
         milestones = _milestones(f)
         broken = [m for m in milestones if m["state"] not in ("QUEUED", "VERIFIED")]
         queued = [m for m in milestones if m["state"] == "QUEUED"]
-        failed = f"the repaired head {f['head_sha'][:12]} failed verification; the repair round is spent"
-        needed = "read the failure, then decide: fix by hand and re-approve the contract, or cancel"
         if broken:
-            return self._stop("owner_decision", broken[0]["id"], failed, needed)
+            return self._stop("owner_decision", broken[0]["id"],
+                              f"the repaired head {f['head_sha'][:12]} failed verification; the repair round is spent",
+                              "read the failure, then decide: fix by hand and re-approve the contract, or cancel")
         if queued:
+            stopped = self._repaired_head_stop(f, queued)
+            if stopped is not None:
+                return stopped
             waiting = {m["id"] for m in queued}
             needed_by = {d for m in queued for d in m.get("depends_on") or () if d in waiting}
-            last = [m for m in queued if m["id"] not in needed_by] or queued
-            target = last[-1]
+            target = ([m for m in queued if m["id"] not in needed_by] or queued)[-1]
             out = self._verify(f, target)
             if out is not None:
                 return out
-            now = next(m for m in _milestones(self.ctl.get_feature(self.fid)) if m["id"] == target["id"])
-            if now["state"] != "VERIFIED":
-                d = self.st.get("dispatch") or {}
-                output = str((d.get("failure") or {}).get("output", ""))[:600]
-                return self._stop("owner_decision", target["id"], f"{failed}: {output}", needed)
-            return None
+            now = self.ctl.get_feature(self.fid)
+            if next(m for m in _milestones(now) if m["id"] == target["id"])["state"] == "VERIFIED":
+                return None
+            output = str(((self.st.get("dispatch") or {}).get("failure") or {}).get("output", ""))[:600]
+            return self._repaired_head_stop(now, _milestones(now)) or self._stop(
+                "owner_decision", target["id"],
+                f"verification of the repaired head {f['head_sha'][:12]} hit an infrastructure failure; nothing was "
+                f"spent: {output}",
+                "fix the verification environment, then run apipe run again; it verifies again without a new worker")
         if f["feature_state"] == "QA_READY":
             return self._review(f)
         out = self._ci(f)
@@ -1010,6 +1051,8 @@ class Belt:
                 idempotency_key=self._key("verify", m["id"], f["revision"]))
         except ControllerError as exc:
             failure = {"failing_ids": [], "output": str(exc)}
+            if f.get("qa_state") == "TARGETED_REVIEW" and exc.category in WAIT_CATEGORIES:
+                failure["infrastructure_error"] = True  # no worker could answer it: verify the repaired head again
             diagnose, code = getattr(self.verifier, "diagnose", None), getattr(exc, "exit_code", None)
             empty = self._empty_layer(f, m, strategy, code) if exc.code == "verification_command_failed" else None
             if code and code >= verify_sequence.EMPTY_BASE:  # a case check that exited 5: a plain failure of that check
@@ -1042,6 +1085,14 @@ class Belt:
                 ordered.append(stale.pop(x["id"]))
         return ordered
 
+    def _recovered_run_id(self, f: dict, mid: str) -> str:
+        """The run id a verification failure is filed under. A failed re-verification of a repaired head moves no
+        revision, so the attempts already on record make the next run's failure a new one."""
+        run_id = f"recovered-{mid}-r{f['revision']}"
+        if f.get("qa_state") == "TARGETED_REVIEW":
+            run_id += f"-a{len(self.ctl.failure_attempts(self.fid, mid))}"
+        return run_id
+
     def _reverify_earlier(self, f: dict, m: dict) -> tuple[dict, bool, RunResult | None]:
         """Run the independent verification of every earlier milestone on the new head before ``m``. A failure
         names the milestone, its failing case ids and the new commit, and is filed as a failed attempt of ``m``."""
@@ -1057,7 +1108,7 @@ class Belt:
                 ids = ", ".join(map(str, failure.get("failing_ids") or ())) or "none named"
                 d = self.st.get("dispatch")
                 if not d or d["milestone_id"] != m["id"] or d.get("failure"):
-                    d = self.st["dispatch"] = {"milestone_id": m["id"], "run_id": f"recovered-{m['id']}-r{f['revision']}",
+                    d = self.st["dispatch"] = {"milestone_id": m["id"], "run_id": self._recovered_run_id(f, m["id"]),
                                                "lease_id": None}
                 d["failure"] = {
                     "head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
@@ -1092,7 +1143,7 @@ class Belt:
         except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
             d = self.st.get("dispatch")
             if not d or d["milestone_id"] != mid or d.get("failure"):
-                d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
+                d = self.st["dispatch"] = {"milestone_id": mid, "run_id": self._recovered_run_id(f, mid), "lease_id": None}
             d["failure"] = {"head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
                             "infrastructure_error": False, "oracle_invalid": False, "spec_ambiguous": False,
                             "failing_ids": [], "output": f"verification refused: {exc}"}
@@ -1112,7 +1163,7 @@ class Belt:
             failure["output"] = f"{outside}; {failure.get('output', '')}"
         d = self.st.get("dispatch")
         if not d or d["milestone_id"] != mid or d.get("failure"):
-            d = self.st["dispatch"] = {"milestone_id": mid, "run_id": f"recovered-{mid}-r{f['revision']}", "lease_id": None}
+            d = self.st["dispatch"] = {"milestone_id": mid, "run_id": self._recovered_run_id(f, mid), "lease_id": None}
         d["failure"] = {"head_sha": None, "changed_paths": [], "tests_run": [], "recorded": False,
                         "infrastructure_error": False, "oracle_invalid": False, "spec_ambiguous": False,
                         **failure}
@@ -1171,9 +1222,27 @@ class Belt:
         if pr is None:
             return self._no_pr()
         head = f["head_sha"]
+        tried = self.st.get("no_verdict") or {}
+        tries = tried["tries"] if tried.get("head") == head else 0
+        if tries >= REVIEW_TRIES:
+            return self._no_verdict_stop(head, tries, tried["why"])
         r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
         self._record_usage(r.get("usage"), f"review:{r.get('run_id') or head}", FINAL_QA_KEY)
-        if f.get("qa_state") == "TARGETED_REVIEW":
+        if r.get("harness_limit"):  # #684: a refusing harness is not a review and does not use up a try
+            limit = str(r["harness_limit"])
+            return self._stop("budget_exhausted", None, f"harness usage limit reached: {limit}",
+                              f"wait for the harness limit to reset ({limit}), then run apipe run again",
+                              {"harness_limit": limit})
+        targeted = f.get("qa_state") == "TARGETED_REVIEW"
+        why = r.get("no_verdict")
+        if not why and targeted and r["verdict"] == "INCONCLUSIVE":
+            why = "the targeted review was inconclusive"
+        if why:  # not a review result: nothing is recorded, a later run starts a new reviewer
+            why = str(why)[:600]
+            self.st["no_verdict"] = {"head": head, "tries": tries + 1, "why": why}
+            self._save()
+            return self._no_verdict_stop(head, tries + 1, why)
+        if targeted:
             return self._record_targeted(f, r)
         self.ctl.record_review_verdict(
             self.fid, head_sha=head, verdict=r["verdict"], reviewer=r.get("reviewer", "qa-judge"),
@@ -1181,11 +1250,17 @@ class Belt:
             expected_revision=f["revision"], idempotency_key=self._key("review", head, f["revision"]))
         return None
 
+    def _no_verdict_stop(self, head: str, tries: int, why: str) -> RunResult:
+        spent = tries >= REVIEW_TRIES
+        return self._stop(
+            "budget_exhausted" if spent else "owner_decision", None,
+            f"the reviewer gave no verdict on head {head[:12]} in {tries} of {REVIEW_TRIES} runs; nothing was "
+            f"recorded: {why}",
+            "decide by hand why the reviewer cannot give a verdict; no further reviewer starts for this head"
+            if spent else "find out why the reviewer gave no verdict, then run apipe run again")
+
     def _record_targeted(self, f: dict, r: dict) -> RunResult | None:
         head = f["head_sha"]
-        if r["verdict"] == "INCONCLUSIVE":  # records nothing: the original reviewer can be asked again
-            return self._stop("owner_decision", None, "the targeted review was inconclusive",
-                              "find out why the reviewer could not judge, then run apipe run again")
         passed = r["verdict"] == "APPROVED"
         if not passed:
             self.st["targeted_defects"] = r.get("defects") or []

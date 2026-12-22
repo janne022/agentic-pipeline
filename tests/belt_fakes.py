@@ -296,7 +296,8 @@ class FakeController:
         queue = self.verification_fails.get(milestone_id) or []
         if queue:
             failure = queue.pop(0)
-            m["state"] = "FAILED_RETRYABLE"
+            if m["state"] != "QUEUED":  # the real controller has no QUEUED -> FAILED_RETRYABLE transition
+                m["state"] = "FAILED_RETRYABLE"
             self.feature["revision"] += 1
             res = {**self._state(), "verification": {"passed": False, **failure}}
             return self._commit("run_independent_milestone_verification", "VERIFICATION_FAILED",
@@ -333,7 +334,8 @@ class FakeController:
             decision = "retry" if streak < 2 else ("retry_strong" if streak < 3 else "budget_exhausted")
         row = {"attempt_no": 1 + sum(1 for r in self.failure_rows if r["milestone_id"] == milestone_id),
                "milestone_id": milestone_id, "classification": classification, "decision": decision,
-               "failing_ids": list(kw["failing_ids"]), "recorded_by": kw["recorder"]}
+               "failing_ids": list(kw["failing_ids"]), "recorded_by": kw["recorder"],
+               "head_sha": self.feature["head_sha"]}
         self.failure_rows.append(row)
         target = "BLOCKED_EXTERNAL" if decision in ("decision_required", "budget_exhausted") else "FAILED_RETRYABLE"
         if not (m["state"] == "QUEUED" and target == "FAILED_RETRYABLE"):  # not a real milestone transition

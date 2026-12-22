@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 from urllib.parse import quote
@@ -481,7 +482,10 @@ class ClaudeImplementer:
 
 
 def parse_review(text: str, head_sha: str) -> dict[str, Any]:
-    """Map a qa-judge report to a belt verdict. Anything but a matching APPROVE is a non-approval."""
+    """Map a qa-judge report to a belt verdict. Anything but a matching APPROVE is a non-approval.
+
+    ``no_verdict`` marks a report without a usable verdict: the belt asks a new reviewer run instead of recording
+    it. A report that says ``REQUEST_CHANGES`` in any form, and a verdict on another head, are review results."""
     excerpt = " ".join(text.split())[:600]
     body = _outside_fences(text)
     verdicts = {m.group(1) for m in _VERDICT_RE.finditer(body)}
@@ -490,10 +494,11 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     loose += [m.group(0).strip() for m in _LOOSE_HEAD_RE.finditer(body) if not _HEAD_RE.fullmatch(m.group(0))]
     if loose:
         # a VERDICT:/HEAD:-looking line outside a fence that is not exactly the strict form
+        why = (f"qa-judge report has a malformed VERDICT/HEAD line ({loose[0][:80]!r}; the line must be "
+               f"exactly `VERDICT: <UPPER_CASE_VALUE>` or `HEAD: <40 hex>`); not an approval.")
+        asked = "REQUEST_CHANGES" in verdicts or any("REQUEST_CHANGES" in line.upper() for line in loose)
         return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
-                "defects": [f"qa-judge report has a malformed VERDICT/HEAD line ({loose[0][:80]!r}; the line must be "
-                            f"exactly `VERDICT: <UPPER_CASE_VALUE>` or `HEAD: <40 hex>`); not an approval. "
-                            f"Report: {excerpt}"]}
+                "defects": [f"{why} Report: {excerpt}"], **({} if asked else {"no_verdict": why})}
 
     def result(verdict: str, defect: str | None) -> dict[str, Any]:
         return {"verdict": verdict, "reviewer": REVIEWER_ROLE, "review_content": text[:4000],
@@ -501,8 +506,9 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
 
     if len(verdicts) != 1 or not verdicts <= {"APPROVE", "REQUEST_CHANGES"}:
         found = ", ".join(sorted(verdicts)) or "none outside code fences"
-        return result("DEFECTS_FOUND", f"qa-judge report has no usable VERDICT line (found: {found}); "
-                      f"not an approval. Report: {excerpt}")
+        why = f"qa-judge report has no usable VERDICT line (found: {found}); not an approval."
+        refused = result("DEFECTS_FOUND", f"{why} Report: {excerpt}")
+        return refused if "REQUEST_CHANGES" in verdicts else refused | {"no_verdict": why}
     if heads != {head_sha.lower()}:
         found = ", ".join(sorted(heads)) or "none"
         return result("DEFECTS_FOUND", f"qa-judge report HEAD ({found}) is not the requested head {head_sha}; "
@@ -510,6 +516,11 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     if verdicts == {"REQUEST_CHANGES"}:
         return result("DEFECTS_FOUND", f"qa-judge requested changes: {excerpt}")
     return result("APPROVED", None)
+
+
+def _no_review(head_sha: str, why: str) -> dict[str, Any]:
+    """A reviewer run that produced no report: never an approval, and not a review result either."""
+    return parse_review("", head_sha) | {"defects": [why], "no_verdict": why}
 
 
 class ClaudeQA:
@@ -522,7 +533,8 @@ class ClaudeQA:
 
     def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
         self._n += 1
-        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}"
+        # unique across processes: a later run's reviewer is a new run, with its own usage record
+        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}-{uuid.uuid4().hex[:6]}"
         task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
         prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
                   f"Do not change anything. The final two lines of your final message must be exactly "
@@ -541,14 +553,16 @@ class ClaudeQA:
                     self.sleep(self.poll_seconds)
             else:
                 self.adapter.cancel(run)
-                return parse_review("", head_sha) | {"defects": [f"qa-judge run {run_id} timed out; not an approval"]}
+                return _no_review(head_sha, f"qa-judge run {run_id} timed out; not an approval")
             extra = {"run_id": run_id, **({"usage": dict(obs["usage"])} if obs.get("usage") else {})}  # #670
+            if obs.get("harness_limit"):  # #684: the harness refuses further work
+                limit = str(obs["harness_limit"])
+                return _no_review(head_sha, f"qa-judge hit a usage limit: {limit}") | extra | {"harness_limit": limit}
             if obs.get("state") != "completed":
-                return parse_review("", head_sha) | extra | {
-                    "defects": [f"qa-judge run ended {obs.get('state')}; not an approval"]}
+                return _no_review(head_sha, f"qa-judge run ended {obs.get('state')}; not an approval") | extra
             text = self.adapter.build_receipt(run, outcome="completed", observed=obs).get("output_excerpt") or ""
         except ClaudeAdapterError as exc:
-            return parse_review("", head_sha) | {"defects": [f"qa-judge run failed: {exc}; not an approval"]}
+            return _no_review(head_sha, f"qa-judge run failed: {exc}; not an approval")
         return parse_review(text, head_sha) | extra
 
 

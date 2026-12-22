@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,8 @@ class _QA:
     def review(self, feature_id, *, head_sha, pr_number):
         self.heads.append(head_sha)
         verdict = self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
+        if isinstance(verdict, dict):  # a port result as given, e.g. a reviewer run without a verdict
+            return {"verdict": "DEFECTS_FOUND", "reviewer": "qa-judge", "review_content": "", "defects": [], **verdict}
         return {"verdict": verdict, "reviewer": "qa-judge", "review_content": "r",
                 "defects": [] if verdict == "APPROVED" else [DEFECT]}
 
@@ -170,6 +173,143 @@ def test_a_failed_verification_of_the_repaired_head_stops_without_a_worker(tmp_p
     assert run.implementer.starts == ["M1", "M2", "repair"]
 
 
+def _targeted_events(ctrl):
+    return [e for e in ctrl.list_events(FID) if e["event_type"].startswith("TARGETED_VERIFICATION")]
+
+
+def test_an_expired_repair_lease_stops_and_resumes_without_a_second_worker(tmp_path, monkeypatch):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    real_observe = run.implementer.observe
+
+    def observe(obs_run):
+        if run.implementer.repairs and not waited:
+            waited.append(1)
+            return {"state": "running", "waiting_on": "the worker is waiting"}
+        return real_observe(obs_run)
+
+    waited: list = []
+    run.implementer.observe = observe
+    assert run.run(FID).outcome == "waiting"
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + run.lease_ttl_seconds + 60)
+
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
+    text = "\n".join(result.render())
+    assert "stale_or_fenced_lease" in text and "needed: " in text and "apipe controller expire-leases" in text
+    assert f"resume: apipe run --feature {FID}" in text
+    assert not _events(ctrl, "REPAIR_RECORDED")
+
+    assert ctrl.expire_leases()  # the command the stop names
+    assert run.run(FID).outcome == "merge_decision"
+    assert run.implementer.starts == ["M1", "M2", "repair"]
+    (repair,) = _events(ctrl, "REPAIR_RECORDED")
+    assert repair["details"]["new_head_sha"] == _head(repo)
+
+
+NO_VERDICT = {"no_verdict": "qa-judge run timed out"}
+
+
+@pytest.mark.parametrize("phase", ["first", "targeted"])
+def test_a_reviewer_run_without_a_verdict_records_nothing_and_the_next_run_reviews_again(tmp_path, phase):
+    before = [] if phase == "first" else ["DEFECTS_FOUND"]
+    after = ["DEFECTS_FOUND", "APPROVED"] if phase == "first" else ["APPROVED"]
+    ctrl, run, _ = _repair_rig(tmp_path, *before, NO_VERDICT, *after)
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
+    assert "timed out" in result.decision.evidence["summary"]
+    f = ctrl.get_feature(FID)
+    assert f["qa_state"] == ("ELIGIBLE" if phase == "first" else "TARGETED_REVIEW") and not _targeted_events(ctrl)
+    assert len(run.qa.heads) == len(before) + 1
+
+    assert run.run(FID).outcome == "merge_decision"
+    assert run.implementer.starts == ["M1", "M2", "repair"]
+    assert len(_targeted_events(ctrl)) == 1
+
+
+def test_reviewer_runs_without_a_verdict_are_bounded(tmp_path):
+    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND", NO_VERDICT)
+    reasons = [run.run(FID).decision.reason for _ in range(5)]
+    assert reasons == ["owner_decision", "owner_decision", "budget_exhausted", "budget_exhausted", "budget_exhausted"]
+    assert len(run.qa.heads) == 1 + belt.REVIEW_TRIES  # no further reviewer once the bound is reached
+    f = ctrl.get_feature(FID)
+    assert f["qa_state"] == "TARGETED_REVIEW" and not _targeted_events(ctrl)
+
+
+def test_a_reviewer_usage_limit_does_not_use_up_the_bound(tmp_path):
+    limit = {"no_verdict": "usage limit", "harness_limit": "resets at 5pm"}
+    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND", *[limit] * 4, "APPROVED")
+    for _ in range(4):
+        assert run.run(FID).decision.reason == "budget_exhausted"
+    assert not _targeted_events(ctrl)
+    assert run.run(FID).outcome == "merge_decision"
+
+
+def test_a_real_request_for_changes_is_a_failed_targeted_verification(tmp_path):
+    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND")
+    assert run.run(FID).decision.reason == "owner_decision"
+    assert [e["event_type"] for e in _targeted_events(ctrl)] == ["TARGETED_VERIFICATION_FAILED"]  # g0:allow:secrets journal event name
+
+
+def _fail_repaired_head(ctrl, repo, times: int, **flags) -> list:
+    """The first ``times`` verifications of the repaired head report a failure carrying ``flags``."""
+    real, failed = ctrl.run_independent_milestone_verification, []
+
+    def verify(fid, mid, **kw):
+        if (repo / "repair.txt").exists() and len(failed) < times:
+            failed.append(mid)
+            return {"verification": {"passed": False, "failing_ids": [], "output": "runner lost", **flags}}
+        return real(fid, mid, **kw)
+
+    ctrl.run_independent_milestone_verification = verify
+    return failed
+
+
+def test_an_infrastructure_failure_on_the_repaired_head_is_verified_again_on_the_next_run(tmp_path):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    _fail_repaired_head(ctrl, repo, 1, infrastructure_error=True)
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
+    assert "infrastructure" in result.decision.evidence["summary"]
+    assert run.run(FID).outcome == "merge_decision"
+    assert run.implementer.starts == ["M1", "M2", "repair"]
+
+
+def test_a_repeated_infrastructure_failure_on_the_repaired_head_stops_for_good(tmp_path):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    failed = _fail_repaired_head(ctrl, repo, 99, infrastructure_error=True)
+    assert run.run(FID).decision.reason == "owner_decision"
+    assert run.run(FID).decision.reason == "budget_exhausted"
+    assert run.run(FID).decision.reason == "budget_exhausted"
+    assert len(failed) == 2 and run.implementer.starts == ["M1", "M2", "repair"]
+
+
+def test_a_product_failure_on_the_repaired_head_is_not_verified_again(tmp_path):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    failed = _fail_repaired_head(ctrl, repo, 1)
+    for _ in range(2):
+        result = run.run(FID)
+        assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
+        assert "failed verification" in result.decision.evidence["summary"]
+    assert len(failed) == 1 and len(run.qa.heads) == 1
+    assert run.implementer.starts == ["M1", "M2", "repair"]
+
+
+def test_a_controller_wait_during_reverification_is_retryable(tmp_path):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
+    real, failed = ctrl.run_independent_milestone_verification, []
+
+    def verify(fid, mid, **kw):
+        if (repo / "repair.txt").exists() and not failed:
+            failed.append(mid)
+            raise ControllerError("verification_busy", "$", "free worktree", None, category="INFRA_WAIT", retryable=True)
+        return real(fid, mid, **kw)
+
+    ctrl.run_independent_milestone_verification = verify
+    assert "infrastructure" in run.run(FID).decision.evidence["summary"]
+    assert run.run(FID).outcome == "merge_decision"
+
+
 def test_an_empty_schedule_on_an_unchanged_feature_stops_after_two_calls(tmp_path):
     ctrl, run, _ = _repair_rig(tmp_path, "APPROVED")
     with ctrl._connect() as conn:
@@ -251,6 +391,13 @@ def _script(ctrl, fid: str, commit_repair) -> list:
         fid, old_head_sha=f["head_sha"], new_head_sha=new_head, repair_diff="d", affected_paths=["repair.txt"],
         cited_defects=["D1"], expected_revision=f["revision"], idempotency_key="rep"))
     seen.append(("ci", ctrl.get_feature(fid)["ci_state"]))
+    step("infrastructure failure", lambda f: ctrl.record_failed_attempt(
+        fid, "M2", recorder="belt", idempotency_key="infra", failing_ids=[], output="runner lost",
+        infrastructure_error=True))
+    plan = ctrl.plan_retry(fid, "M2")
+    row = ctrl.failure_attempts(fid)[-1]
+    seen.append(("plan", plan["action"], plan["classification"], row["milestone_id"],
+                 row["head_sha"] == ctrl.get_feature(fid)["head_sha"]))
     step("lease after repair", lease("late", repair=True))
     return seen
 
