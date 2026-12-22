@@ -17,7 +17,8 @@ implementer  ``ClaudeAdapter`` write role. A run that completed is reported ``co
              that head) were read back; otherwise ``failed`` with ``infrastructure_error``.
 qa           ``qa-judge`` (read-only) on the exact head. Only ``VERDICT: APPROVE`` with a
              ``HEAD:`` line equal to the requested head is an approval; everything else is
-             ``DEFECTS_FOUND`` with a defect that says why.
+             ``DEFECTS_FOUND`` with a defect that says why. A filled ``VERDICT:``/``HEAD:`` line inside
+             a code fence that disagrees with that approval also makes it ``DEFECTS_FOUND``.
 ci           ``ci_verdict.verdict``.
 merge        ``mergedecide.decide``, read-only; the belt never merges.
 verifier     ``plan`` returns the arguments of ``run_independent_milestone_verification`` from
@@ -60,16 +61,43 @@ _LOOSE_HEAD_RE = re.compile(r"^[ \t>*_#+-]*HEAD[ \t]*:.*$", re.M | re.I)
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
 
 
-def _outside_fences(text: str) -> str:
-    """The report without fenced code blocks; an unclosed fence hides the rest."""
-    kept: list[str] = []
+def _fence_split(text: str) -> Iterator[tuple[bool, str]]:
+    """``(inside a fence, line)`` for every line but the fence delimiters; an unclosed fence hides the rest."""
     fenced = False
     for line in text.splitlines():
         if _FENCE_RE.match(line):
             fenced = not fenced
-        elif not fenced:
-            kept.append(line.rstrip("\r"))
-    return "\n".join(kept)
+        else:
+            yield fenced, line
+
+
+def _outside_fences(text: str) -> str:
+    """The report without fenced code blocks; an unclosed fence hides the rest."""
+    return "\n".join(line.rstrip("\r") for fenced, line in _fence_split(text) if not fenced)
+
+
+# the unfilled lines of a report template: these say nothing, so they cannot disagree
+_PLACEHOLDERS = frozenset({"VERDICT: APPROVE | REQUEST_CHANGES | CANNOT_JUDGE", "HEAD: <sha you judged>",
+                           "HEAD: <40-hex sha>"})
+
+
+def _fenced_disagreement(text: str, head_sha: str) -> str | None:
+    """The first filled ``VERDICT:``/``HEAD:`` line inside a fence that does not say APPROVE of ``head_sha``."""
+    for fenced, raw in _fence_split(text):
+        line = raw.strip()
+        if not fenced or line in _PLACEHOLDERS:
+            continue
+        if _LOOSE_VERDICT_RE.match(line):
+            strict = _VERDICT_RE.fullmatch(line)
+            if strict is None or strict.group(1) != "APPROVE":
+                return line
+        elif _LOOSE_HEAD_RE.match(line):
+            strict = _HEAD_RE.fullmatch(line)
+            if strict is None or strict.group(1).lower() != head_sha.lower():
+                return line
+    return None
+
+
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -509,6 +537,10 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
                       f"not an approval. Report: {excerpt}")
     if verdicts == {"REQUEST_CHANGES"}:
         return result("DEFECTS_FOUND", f"qa-judge requested changes: {excerpt}")
+    other = _fenced_disagreement(text, head_sha)  # only ever turns an approval into a non-approval (#651)
+    if other is not None:
+        return result("DEFECTS_FOUND", f"qa-judge report fenced VERDICT/HEAD disagrees with the plain lines "
+                      f"({other[:80]!r}); not an approval. Report: {excerpt}")
     return result("APPROVED", None)
 
 

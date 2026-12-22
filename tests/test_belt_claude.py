@@ -203,6 +203,83 @@ def test_report_following_the_prompt_is_approved():
     assert belt_claude.parse_review(report, HEAD_2)["verdict"] == "APPROVED"
 
 
+_PLAIN_APPROVE = f"VERDICT: APPROVE\nHEAD: {HEAD_2}"
+_DISAGREES = "fenced VERDICT/HEAD disagrees with the plain"
+
+
+def _assert_fence_disagrees(report: str) -> None:
+    r = belt_claude.parse_review(report, HEAD_2)
+    assert r["verdict"] == "DEFECTS_FOUND"
+    assert _DISAGREES in r["defects"][0]
+
+
+def _assert_approved(report: str, head: str = HEAD_2) -> None:
+    r = belt_claude.parse_review(report, head)
+    assert r["verdict"] == "APPROVED" and not r["defects"]
+
+
+def test_fenced_request_changes_with_plain_approve_is_not_approved():
+    _assert_fence_disagrees(f"```\nVERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_fenced_head_different_from_plain_head_is_not_approved():
+    _assert_fence_disagrees(f"```\nVERDICT: APPROVE\nHEAD: {'3' * 40}\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_unfilled_fenced_template_with_plain_approve_is_approved():
+    role = Path(belt_claude.__file__).parent / "agent_roles_data" / "qa-judge.md"
+    block = role.read_text(encoding="utf-8").split("```")[1]
+    assert "APPROVE | REQUEST_CHANGES | CANNOT_JUDGE" in block and "<sha you judged>" in block
+    _assert_approved(f"```{block}```\n```\nHEAD: <40-hex sha>\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_fenced_placeholder_does_not_mask_a_filled_disagreement():
+    placeholders = "VERDICT: APPROVE | REQUEST_CHANGES | CANNOT_JUDGE\nHEAD: <sha you judged>\n"
+    for filled in ("VERDICT: REQUEST_CHANGES", f"HEAD: {'3' * 40}"):
+        _assert_fence_disagrees(f"```\n{placeholders}{filled}\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_tilde_fenced_disagreement_is_not_approved():
+    _assert_fence_disagrees(f"~~~\nVERDICT: REQUEST_CHANGES\n~~~\n\n{_PLAIN_APPROVE}")
+
+
+def test_unclosed_fence_disagreement_is_not_approved():
+    _assert_fence_disagrees(f"{_PLAIN_APPROVE}\n\n```\nVERDICT: REQUEST_CHANGES")
+
+
+def test_fenced_non_strict_value_is_not_approved():
+    for line in ("verdict: approve", "VERDICT: APPROVE with caveats", "- VERDICT: APPROVE",
+                 f"HEAD: {HEAD_2[:12]}", "- HEAD: confirmed with gh run view"):
+        _assert_fence_disagrees(f"```\n{line}\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_fenced_cannot_judge_with_plain_approve_is_not_approved():
+    _assert_fence_disagrees(f"```\nVERDICT: CANNOT_JUDGE\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_fenced_bracketed_sha_is_not_a_placeholder():
+    for line in (f"HEAD: <{HEAD_2}>", "HEAD: <sha>", "VERDICT: <APPROVE>"):
+        _assert_fence_disagrees(f"```\n{line}\n```\n\n{_PLAIN_APPROVE}")
+
+
+def test_crlf_report_following_the_prompt_is_approved():
+    report = "```\n" + _role_template_block(HEAD_2) + "```\n\n```json findings\n[]\n```\n\n" + _PLAIN_APPROVE
+    _assert_approved(report.replace("\n", "\r\n"))
+
+
+def test_plain_request_changes_with_fenced_disagreement_keeps_requested_changes_text():
+    report = f"```\nVERDICT: APPROVE\n```\n\nVERDICT: REQUEST_CHANGES\nHEAD: {HEAD_2}"
+    r = belt_claude.parse_review(report, HEAD_2)
+    assert r["verdict"] == "DEFECTS_FOUND"
+    assert r["defects"][0].startswith("qa-judge requested changes:") and _DISAGREES not in r["defects"][0]
+
+
+def test_indented_fenced_approve_with_plain_approve_is_approved():
+    head = "abcdef0123" * 4
+    _assert_approved(f"```\n    VERDICT: APPROVE\n    HEAD: {head.upper()}\n```\n\n"
+                     f"VERDICT: APPROVE\nHEAD: {head}", head)
+
+
 def test_ci_failure_returns_the_work_to_the_implementer(tmp_path):
     rig = Rig(tmp_path, ci=["failed", "passed"])
     res = rig.belt().run("feat")
