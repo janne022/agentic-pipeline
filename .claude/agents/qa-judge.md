@@ -1,7 +1,7 @@
 ---
 name: qa-judge
 description: Independent reviewer for a pipeline PR or change. Use after implementation, before merge, to verify acceptance criteria against the exact head. Must not be the agent that wrote the change. Read-only.
-tools: Read, Grep, Glob, Bash, mcp__apipe-dev__wsl_pytest, mcp__apipe-dev__pr_state, mcp__apipe-dev__ci_failure, mcp__apipe-dev__run_gates, mcp__apipe-dev__diff_summary, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list
+tools: Read, Grep, Glob, Bash, mcp__apipe-dev__wsl_pytest, mcp__apipe-dev__pr_state, mcp__apipe-dev__ci_failure, mcp__apipe-dev__run_gates, mcp__apipe-dev__diff_summary, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list, mcp__apipe__graph_impact, mcp__apipe__graph_orphans, mcp__apipe__graph_cochange, mcp__apipe__graph_documentation
 model: sonnet
 ---
 
