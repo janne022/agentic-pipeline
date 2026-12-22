@@ -987,6 +987,47 @@ def _architecture_warnings(target: Path) -> list[str]:
             for where, glob in archgate.unmatched_globs(spec, files)]
 
 
+# MCP servers the Claude Code client itself provides: never in a target's .mcp.json.
+_CLIENT_PROVIDED_MCP = frozenset({"Claude_Browser"})
+
+
+def _role_mcp_findings(target: Path, servers: dict) -> list[str]:
+    """Each `mcp__<server>__<tool>` a role's `tools:` lists must be reachable (#335): its
+    server is in .mcp.json and, for the two first-party servers, the tool exists there."""
+    from . import dev_mcp_tools, mcp_tools
+
+    known = {"apipe": set(mcp_tools.TOOL_NAMES), "apipe-dev": set(dev_mcp_tools.TOOL_NAMES)}
+    agents = target / ".claude" / "agents"
+    out: list[str] = []
+    for path in sorted(agents.glob("*.md")) if agents.is_dir() else []:
+        text = _read_text(path) or ""
+        lines = text.replace("\r\n", "\n").split("\n")
+        if not lines or lines[0].strip() != "---":
+            continue
+        tools_line = ""
+        for ln in lines[1:]:
+            if ln.strip() == "---":
+                break
+            if ln.startswith("tools:"):
+                tools_line = ln[len("tools:"):]
+                break
+        for tool in (t.strip() for t in tools_line.split(",")):
+            if not tool.startswith("mcp__"):
+                continue
+            server, sep, name = tool[len("mcp__"):].partition("__")
+            if not sep or not name:
+                continue
+            if server in _CLIENT_PROVIDED_MCP:
+                continue
+            if server not in servers:
+                out.append(f"agent role {path.stem}: tool {tool} is unreachable: server "
+                           f"{server!r} is not in .mcp.json mcpServers")
+            elif server in known and name not in known[server]:
+                out.append(f"agent role {path.stem}: tool {tool} is unreachable: server "
+                           f"{server!r} has no tool {name!r}")
+    return out
+
+
 def doctor(target: Path, *, root: Path | None = None) -> int:
     """Exit 0 clean, 1 findings, 2 unreadable."""
     target = target.resolve()
@@ -1078,6 +1119,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f".mcp.json: mcpServers.{name} missing")
         elif servers[name] != mcp_entry(script, mode):
             findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
+    findings += _role_mcp_findings(target, servers)
     perms = settings.get("permissions")
     allow = perms.get("allow") if isinstance(perms, dict) else None
     if not isinstance(allow, list) or APIPE_ALLOW not in allow:

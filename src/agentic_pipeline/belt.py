@@ -99,10 +99,11 @@ POLL_SECONDS = 30
 PROMPT_LIMIT_BYTES = 128 * 1024 - 1
 LEASE_MARGIN_SECONDS = 1800  # added to the worker wait: time to stop a worker that timed out and to request verification
 DEFAULT_WAIT_HOURS = 4.0  # how long one run waits for a worker, and for pending CI, before it exits "waiting"
-HOLD_LIMIT = ("the worktree hold of a supervised worker cannot be released by a new belt process: only the process "
-              "that started the worker can verify that it ended (owner decision on #168, 'Operating worktree holds' "
-              "in docs/portable-lifecycle-contract.md). Keep one `apipe run` alive from the first worker to the "
-              "merge decision; a restarted belt starts no second worker")
+HOLD_LIMIT = ("the worktree hold of a supervised worker cannot be released by a new belt process while the recorded "
+              "worker may still run: only the process that started it, or proof that it ended (#735), releases the "
+              "hold (owner decision on #168, 'Operating worktree holds' in docs/portable-lifecycle-contract.md). "
+              "Keep one `apipe run` alive from the first worker to the merge decision; a restarted belt starts no "
+              "second worker while the old one may be alive")
 HOLD_CODES = ("worker_termination_unverified", "worktree_writer_unverified", "worktree_lease_busy",
               "worktree_history_unknown")
 _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
@@ -939,6 +940,12 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
             raise BeltConfigError("worktree_mismatch",
                                   f"--project {args.project} is not the feature's worktree {project}; "
                                   f"run from there or omit --project")
+        for rel in controller.release_stranded_worker_holds(args.feature, actor="belt"):  # #735: only on proof
+            ended = ", ".join("pid %s (%s)" % (w["pid"], w["how"]) for w in rel["workers"])
+            print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: recorded worker {ended} ended",
+                  file=sys.stderr)
+        for note in getattr(controller, "stranded_hold_notes", []):
+            print(f"apipe run: {note}", file=sys.stderr)
         report = agent_render.validate(args.harness, project)
         check_preflight(lambda *_: report, args.harness, project)
         state_dir = args.db.resolve().parent / "belt"

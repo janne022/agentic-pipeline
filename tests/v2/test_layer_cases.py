@@ -154,3 +154,64 @@ def test_the_pipelines_own_contract_still_resolves_to_db_case_when_its_coverage_
         {"checks": [dict(c) for c in strategy["checks"] if c["layer"] == layer]}, [DB_CASE], ROOT,
         testing_contracts.case_layers(raw))
     assert bound["checks"][0]["command_argv"][-2:] == ["--case", DB_CASE]
+
+
+# --- #716: the controller passes the manifest's bdd_runner; a case-less runner check is refused ---
+
+BDD_CASE = "note-is-described"
+
+
+def _bdd_contract() -> dict:
+    c = low_risk()
+    c["milestones"][0]["surfaces"] = ["domain", "bdd"]
+    c["coverage"].append({"requirement_id": "REQ-1", "case_ids": [BDD_CASE], "layer": "bdd-acceptance"})
+    c["milestones"][0]["case_ids"].append(BDD_CASE)
+    return c
+
+
+def _bdd_checks_argv(tmp_path, manifest: str | None, worktree_manifest: str | None = None):
+    root = tmp_path / "root"
+    (root / ".apipe").mkdir(parents=True)
+    shutil.copytree(ROOT / "skills", root / "skills")
+    if manifest is not None:
+        (root / ".apipe" / "pipeline.yaml").write_text(manifest, encoding="utf-8")
+    repo = tmp_path / "repo"
+    if worktree_manifest is not None:
+        (repo / ".apipe").mkdir(parents=True)
+        (repo / ".apipe" / "pipeline.yaml").write_text(worktree_manifest, encoding="utf-8")
+    base = _init_git_repo(repo)
+    ctrl = _controller().Controller(tmp_path / "c.db", root=root)
+    state = ctrl.create_feature("feat-a", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=base, idempotency_key="create")
+    ctrl.approve_contract("feat-a", contract=_bdd_contract(), approver="planner",
+                          expected_revision=state["revision"], idempotency_key="approve")
+    package = ctrl.build_session_package("feat-a", "M1")
+    return {c["layer"]: c["command_argv"] for c in package["strategy"]["checks"]}["bdd-acceptance"]
+
+
+@pytest.mark.parametrize("runner", sorted(testing_contracts.BDD_RUNNER_ARGV))
+def test_controller_passes_the_manifest_bdd_runner_into_the_bdd_check(tmp_path, runner):
+    argv = _bdd_checks_argv(tmp_path, f"version: 1\nconventions:\n  bdd_runner: {runner}\n")
+    assert argv == testing_contracts.BDD_RUNNER_ARGV[runner]
+
+
+@pytest.mark.parametrize("manifest", [None, "version: 1\n", ": : not yaml ["])
+def test_no_or_unreadable_manifest_runner_keeps_the_default_bdd_argv(tmp_path, manifest):
+    assert _bdd_checks_argv(tmp_path, manifest) == testing_contracts.default_layer_argv("bdd-acceptance")
+
+
+@pytest.mark.parametrize("root_manifest", [None, "version: 1\n", "version: 1\nconventions:\n  bdd_runner: auto\n"])
+def test_the_bdd_runner_is_read_from_the_controller_root_never_the_feature_worktree(tmp_path, root_manifest):
+    worktree = "version: 1\nconventions:\n  bdd_runner: cucumber-js\n"
+    argv = _bdd_checks_argv(tmp_path, root_manifest, worktree_manifest=worktree)
+    assert argv == testing_contracts.default_layer_argv("bdd-acceptance")
+    assert argv != testing_contracts.BDD_RUNNER_ARGV["cucumber-js"]
+
+
+@pytest.mark.parametrize("runner", sorted(testing_contracts.BDD_RUNNER_ARGV))
+def test_a_caseless_runner_bdd_check_is_refused_with_layer_without_cases(tmp_path, runner):
+    strategy, _ = testing_contracts.resolve_strategy(ROOT, "M1", ["domain", "bdd"], "low", "library", False,
+                                                     bdd_runner=runner)
+    with pytest.raises(testing_contracts.ContractError) as refused:
+        testing_contracts.bind_milestone_cases(strategy, [CASE], tmp_path, {CASE: "unit"})
+    assert refused.value.code == "layer_without_cases"

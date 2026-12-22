@@ -416,6 +416,28 @@ def _python_packages(repo_root: Path) -> list[str]:
     return pkgs
 
 
+_CONTRACT_FILES = tuple(
+    f"{d}{n}.{e}"
+    for d in ("", "openapi/", "api/", "docs/")
+    for n in ("openapi", "swagger", "asyncapi")
+    for e in ("yaml", "yml", "json")
+)
+_DECISION_REGISTERS = ("docs/decisions.md", "docs/DECISIONS.md", "DECISIONS.md")
+
+
+def _has_contract_file(repo_root: Path) -> bool:
+    """A machine-readable contract (OpenAPI/Swagger/AsyncAPI) at a usual path."""
+    return any((repo_root / p).is_file() for p in _CONTRACT_FILES)
+
+
+def _decision_register(repo_root: Path) -> str | None:
+    """The decision register doc_claims would check citations against, if any."""
+    for p in _DECISION_REGISTERS:
+        if (repo_root / p).is_file():
+            return p
+    return None
+
+
 def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = None) -> str:
     """Schema-valid proposed manifest text (written as *.proposed for a human).
 
@@ -439,13 +461,22 @@ def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = No
         ]
         if gate_source.url != DEFAULT_GATE_WHEEL_URL.format(version=gate_source.version):
             lines.append(f'  url: "{_yaml_dq(gate_source.url)}"')
-    if gates:
+    orphans = _has_contract_file(repo_root)
+    if gates or orphans:
         lines.append("gates:")
         for name in ("lint", "typecheck", "unit", "build", "contract_drift", "e2e"):
             if name in gates:
                 lines.append(f'  {name}: {{ cmd: "{_yaml_dq(gates[name])}" }}')
+        if orphans:
+            lines.append("  # proposed: a contract file exists; fails when a diff touches one nothing consumes")
+            lines.append("  contract_orphans: {}")
     else:
         lines.append("gates: {}")
+    register = _decision_register(repo_root)
+    if register:
+        lines.append("# proposed: a decision register exists; checks citations in docs against it")
+        lines.append("doc_claims:")
+        lines.append(f'  citation_registers: ["{_yaml_dq(register)}"]')
     return "\n".join(lines) + "\n"
 
 

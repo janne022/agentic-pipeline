@@ -508,7 +508,10 @@ def bind_milestone_cases(strategy: dict, case_ids: list[str], worktree: Path,
     for index, check in enumerate(checks):
         layer = check.get('layer')
         if (index not in per_check and layer not in INVARIANT_LAYERS and isinstance(layer, str)
-                and layer in LAYERS and check.get('command_argv') == default_layer_argv(layer)):
+                and layer in LAYERS
+                and (check.get('command_argv') == default_layer_argv(layer)
+                     or (layer == 'bdd-acceptance'
+                         and check.get('command_argv') in [list(a) for a in BDD_RUNNER_ARGV.values()]))):
             raise ContractError('layer_without_cases', '$.checks',
                                 f"a case of this milestone in layer {check.get('layer')!r}; the strategy demands "
                                 f"that layer and the contract gives it none", None)
@@ -594,11 +597,24 @@ def layer_gap_message(milestone: str, layer: str, why: list[str]) -> str:
             f'{milestone} risk/surfaces/invariants deliberately')
 
 
-def default_layer_argv(layer: str) -> list[str]:
+#: The command a target's declared `conventions.bdd_runner` (manifest, #536) gives the bdd-acceptance layer.
+#: The runner reads its feature paths from its own config; `auto`, `other`, `none` and an undeclared runner
+#: have no portable argv, so they keep the pipeline's own harness (this repo).
+BDD_RUNNER_ARGV = {
+    'cucumber-js': ['pnpm', 'exec', 'cucumber-js'],
+    'pytest-bdd': ['uv', 'run', 'pytest', '-q'],
+    'reqnroll': ['dotnet', 'test'],
+}
+
+
+def default_layer_argv(layer: str, bdd_runner: str | None = None) -> list[str]:
     """The command `resolve_strategy` gives a layer before any contract case is bound to it.
 
     It runs the pipeline's own cases (tests/v2, DB_CASE, HARNESS_CASE), which say nothing about a target.
+    A target that declares a `bdd_runner` gets that runner's argv for `bdd-acceptance` instead (#418).
     """
+    if layer == 'bdd-acceptance' and bdd_runner in BDD_RUNNER_ARGV:
+        return list(BDD_RUNNER_ARGV[bdd_runner])
     if layer == 'unit':
         return ['uv', 'run', 'pytest', 'tests/v2', '-q']
     if layer in INVARIANT_LAYERS:
@@ -607,8 +623,11 @@ def default_layer_argv(layer: str) -> list[str]:
 
 
 def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
-                     architecture: str, visible_behavior: bool, invariants: list | None = None) -> tuple[dict, dict]:
+                     architecture: str, visible_behavior: bool, invariants: list | None = None,
+                     bdd_runner: str | None = None) -> tuple[dict, dict]:
     """Resolve required layers and load candidate skill text, not installed copies.
+
+    `bdd_runner` is the target manifest's `conventions.bdd_runner`; see `default_layer_argv`.
 
     `invariants` is the contract's invariant list; the layer named by the verification
     method of each invariant on this milestone is unioned with the risk/surface layers.
@@ -632,7 +651,8 @@ def resolve_strategy(root: Path, milestone: str, surfaces: list[str], risk: str,
                     'property-based': 'python-property', 'concurrency': 'concurrent-interleaving',
                     'recovery': 'crash-restart', 'model-checking': 'bounded-model-checker',
                     'infrastructure-experiment': 'disposable-infrastructure'}
-    _argv = default_layer_argv
+    def _argv(layer):
+        return default_layer_argv(layer, bdd_runner)
 
     def _cases(layer):
         if layer in INVARIANT_LAYERS:

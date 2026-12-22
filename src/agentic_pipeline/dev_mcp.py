@@ -53,9 +53,10 @@ from .mcp_server import (
 )
 
 SERVER_NAME = "apipe-dev-mcp"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.0"
 WSL_DISTRO = "hermes-runner"
 WSL_USER = "dev"
+_WSL_NAME = re.compile(r"[A-Za-z0-9._-]+")
 BODY_GATES = {"pr-checklist", "decision-citation"}
 LINE_CLIP = 240
 
@@ -551,6 +552,20 @@ def _snapshot_tree(worktree: Path, is_cancelled: Cancel) -> str:
             os.unlink(tmp)
 
 
+def wsl_target() -> tuple[str, str]:
+    """The WSL distro and user: APIPE_DEV_WSL_DISTRO / APIPE_DEV_WSL_USER or the defaults.
+
+    Read at call time; an invalid value is a ToolError, not an import crash.
+    """
+    out = []
+    for var, default in (("APIPE_DEV_WSL_DISTRO", WSL_DISTRO), ("APIPE_DEV_WSL_USER", WSL_USER)):  # g0:allow:secrets env var names, not credentials (false positive)
+        value = os.environ.get(var) or default
+        if not _WSL_NAME.fullmatch(value) or value.startswith("-"):
+            raise ToolError(f"{var} must match [A-Za-z0-9._-]+ and not start with '-': {value!r}")
+        out.append(value)
+    return out[0], out[1]
+
+
 def _wsl_pytest(arguments: dict[str, Any], is_cancelled: Cancel) -> tuple[dict[str, Any], tuple[str, ...]]:
     worktree = _worktree(arguments)
     name = worktree.name
@@ -566,6 +581,7 @@ def _wsl_pytest(arguments: dict[str, Any], is_cancelled: Cancel) -> tuple[dict[s
     if not isinstance(tail_lines, int) or isinstance(tail_lines, bool) or tail_lines < 0:
         raise ToolError("tail_lines must be a non-negative integer")
     args = _pytest_args(arguments)
+    distro, wsl_user = wsl_target()
 
     started = time.monotonic()
     wait_s = dev_slots.wait_limit_s()
@@ -599,7 +615,7 @@ def _wsl_pytest(arguments: dict[str, Any], is_cancelled: Cancel) -> tuple[dict[s
             # pytest's own report usually wins over the hard kill.
             script = remote_pytest_script(name, args, max(1, limit - 60))
             code, out, err = _run(
-                ["wsl", "-d", WSL_DISTRO, "-u", WSL_USER, "--", "bash", "-c", script],
+                ["wsl", "-d", distro, "-u", wsl_user, "--", "bash", "-c", script],
                 env=env, timeout=limit, is_cancelled=is_cancelled, stdin=archive.stdout,
                 info=info,
             )

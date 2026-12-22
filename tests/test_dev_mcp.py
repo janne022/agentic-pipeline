@@ -287,6 +287,56 @@ def test_wsl_pytest_refuses_an_unsafe_folder_name(tmp_path: Path) -> None:
         dev_mcp.call_tool("wsl_pytest", {"worktree": str(bad)})
 
 
+def test_wsl_target_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APIPE_DEV_WSL_DISTRO", raising=False)  # g0:allow:secrets env var name (false positive)
+    monkeypatch.delenv("APIPE_DEV_WSL_USER", raising=False)
+    assert (dev_mcp.WSL_DISTRO, dev_mcp.WSL_USER) == ("hermes-runner", "dev")
+    assert dev_mcp.wsl_target() == ("hermes-runner", "dev")
+
+
+def test_wsl_target_env_override_reaches_the_wsl_argv(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("APIPE_DEV_WSL_DISTRO", "my.distro-1")  # g0:allow:secrets env var name (false positive)
+    monkeypatch.setenv("APIPE_DEV_WSL_USER", "me_x")
+    assert dev_mcp.wsl_target() == ("my.distro-1", "me_x")
+    wt = tmp_path / "wt-1"
+    wt.mkdir()
+    seen: list[list[str]] = []
+
+    class _Slot:
+        def release(self) -> None:
+            pass
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return 0, "1 passed in 0.1s\n", ""
+
+    class _Archive:
+        stdout = None
+
+        def wait(self) -> int:
+            return 0
+
+    monkeypatch.setattr(dev_mcp.dev_slots, "acquire", lambda *a, **k: (_Slot(), 0, []))
+    monkeypatch.setattr(dev_mcp, "_snapshot_tree", lambda *a, **k: "t" * 40)
+    monkeypatch.setattr(dev_mcp.subprocess, "Popen", lambda *a, **k: _Archive())
+    monkeypatch.setattr(dev_mcp, "_run", fake_run)
+    dev_mcp.call_tool("wsl_pytest", {"worktree": str(wt)})
+    assert seen[0][:5] == ["wsl", "-d", "my.distro-1", "-u", "me_x"]
+
+
+@pytest.mark.parametrize("var", ["APIPE_DEV_WSL_DISTRO", "APIPE_DEV_WSL_USER"])  # g0:allow:secrets env var names (false positive)
+def test_wsl_target_invalid_value_is_a_tool_error(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, var: str) -> None:
+    monkeypatch.setenv(var, "bad name; rm")
+    with pytest.raises(dev_mcp.ToolError, match=var):
+        dev_mcp.wsl_target()
+    wt = tmp_path / "wt-1"
+    wt.mkdir()
+    with pytest.raises(dev_mcp.ToolError, match=var):
+        dev_mcp.call_tool("wsl_pytest", {"worktree": str(wt)})
+
+
 def test_pr_state_assembles_from_gh_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     view = {"number": 7, "state": "OPEN", "url": "u", "headRefName": "feat", "headRefOid": "abc1234f",
             "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED",

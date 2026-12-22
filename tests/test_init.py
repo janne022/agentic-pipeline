@@ -125,6 +125,57 @@ class TestProposeManifest:
         assert "mypy" not in text
 
 
+class TestProposeChecks:
+    def test_doc_claims_proposed_with_register(self, tmp_path):
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "decisions.md").write_text("# D1\n")
+        data = yaml.safe_load(propose_manifest_yaml(tmp_path))
+        assert data["doc_claims"]["citation_registers"] == ["docs/decisions.md"]
+
+    def test_doc_claims_not_proposed_without_register(self, tmp_path):
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "guide.md").write_text("hi\n")
+        assert "doc_claims" not in yaml.safe_load(propose_manifest_yaml(tmp_path))
+
+    def test_contract_orphans_proposed_with_contract_file(self, tmp_path):
+        (tmp_path / "openapi").mkdir()
+        (tmp_path / "openapi" / "openapi.yaml").write_text("openapi: 3.0.0\n")
+        data = yaml.safe_load(propose_manifest_yaml(tmp_path))
+        assert data["gates"]["contract_orphans"] == {}
+
+    def test_contract_orphans_not_proposed_without_contract(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "x"\ndependencies = ["pytest>=8"]\n'
+        )
+        data = yaml.safe_load(propose_manifest_yaml(tmp_path))
+        assert "contract_orphans" not in data["gates"]
+
+    def test_proposed_manifest_passes_real_validator(self, tmp_path):
+        from agentic_pipeline.manifest import load_validate
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "decisions.md").write_text("# D1\n")
+        (tmp_path / "openapi").mkdir()
+        (tmp_path / "openapi" / "openapi.yaml").write_text("openapi: 3.0.0\n")
+        text = propose_manifest_yaml(tmp_path)
+        path = tmp_path / ".apipe" / "pipeline.yaml"
+        path.parent.mkdir()
+        path.write_text(text, encoding="utf-8", newline="\n")
+        load_validate(path)
+        data = yaml.safe_load(text)
+        assert "contract_orphans" in data["gates"]
+        assert "doc_claims" in data
+
+    def test_axe_explicit_warns_reserved(self):
+        from agentic_pipeline.manifest import validate_mapping
+        m = validate_mapping({"version": 1, "frontend": {"axe": True}}, Path("p.yaml"))
+        assert any("frontend.axe: reserved" in w for w in m.warnings)
+
+    def test_axe_unset_no_warning(self):
+        from agentic_pipeline.manifest import validate_mapping
+        m = validate_mapping({"version": 1}, Path("p.yaml"))
+        assert not any("axe" in w for w in m.warnings)
+
+
 class TestVendor:
     def test_flat_collapses_a_parenthesized_package_import(self):
         """The formatter-wrapped form must become one valid flat import.

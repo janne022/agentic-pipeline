@@ -196,6 +196,29 @@ def test_an_oracle_failure_of_an_earlier_milestone_stops_without_burning_the_cur
     assert len(run.implementer.starts) == 2  # no worker was scheduled for it
 
 
+def test_an_empty_invariant_layer_of_an_earlier_milestone_stops_without_burning_the_current_budget(tmp_path):
+    """#699: M1's invariant layer selects no test on M2's head (exit 5, run for real by the controller)."""
+    ctrl, run, repo = _rig(tmp_path, stop_worker_at=3)
+    real_plan = run.verifier.plan
+
+    def plan(feature, milestone, strategy):
+        planned = real_plan(feature, milestone, strategy)
+        if run.verifier.n != 2:  # only M1's re-run on M2's head
+            return planned
+        strategy["checks"] = [{"layer": "property-based", "case_ids": [SAVED]}]
+        return dict(planned, command_argv=[sys.executable, "-c", "import sys; sys.exit(5)"])
+
+    run.verifier.plan = plan
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.reason == "oracle_correction", result.render()
+    summary = result.decision.evidence["summary"]
+    assert "earlier milestone M1" in summary and SAVED in summary and _head(repo)[:12] in summary, summary
+    assert "no test is marked property-based" in summary, summary
+    attempts = ctrl.failure_attempts(FID, "M2")
+    assert [(a["classification"], a["consumed_budget"]) for a in attempts] == [("oracle", 0)], attempts
+    assert len(run.implementer.starts) == 2  # M1's and M2's own runs; none for the failure
+
+
 def _flag_second_verification(ctrl, **flags):
     """M1's re-run on M2's head (the second verification) returns a failure carrying ``flags``."""
     real, calls = ctrl.run_independent_milestone_verification, []

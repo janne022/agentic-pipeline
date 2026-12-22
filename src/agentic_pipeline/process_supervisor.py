@@ -134,6 +134,8 @@ class SupervisedProcess:
     argv: list[str]
     popen: subprocess.Popen = field(repr=False)
     outcome: dict[str, Any] | None = None
+    # Identity of the supervising (belt) process itself, so a later instance can prove it ended (#735).
+    belt: dict[str, Any] = field(default_factory=dict)
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -143,7 +145,47 @@ class SupervisedProcess:
             "pgid": self.pgid,
             "sid": self.sid,
             "start_time": self.start_time,
+            **self.belt,
         }
+
+
+def read_boot_id() -> str | None:
+    """This machine's boot id, or None where it cannot be read."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as fh:  # g0:allow:secrets boot id path, not a credential
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
+def prove_belt_ended(meta: Any, *, snapshot: Any = None, boot_id: Any = None) -> dict[str, Any] | None:
+    """Proof that the belt process that recorded ``meta`` has ended (#735), or None.
+
+    Needs ``belt_pid`` and ``belt_start_time`` in the record; a record without them (older rows) is not proven
+    (the hold is kept). Proven: the recorded boot id differs from this machine's current one (a reboot), no
+    process has that pid, or the process at that pid has another start time. Anything unknown answers None.
+    """
+    if not sys.platform.startswith("linux") or not isinstance(meta, dict):
+        return None
+    pid, start = meta.get("belt_pid"), meta.get("belt_start_time")
+    if type(pid) is not int or type(start) is not int or pid < 1 or start < 0:
+        return None
+    procs = (snapshot or _snapshot)()
+    if os.getpid() not in procs:
+        return None
+    recorded_boot, current_boot = meta.get("belt_boot_id"), (boot_id or read_boot_id)()
+    if isinstance(recorded_boot, str) and recorded_boot and current_boot and recorded_boot != current_boot:
+        return {"how": "boot_id_differs", "belt_pid": pid, "belt_start_time": start}
+    info = procs.get(pid)
+    if info is None:
+        if os.path.exists(f"/proc/{pid}"):
+            return None
+        how = "no_such_pid"
+    elif info.start_time != start:
+        how = "start_time_differs"
+    else:
+        return None
+    return {"how": how, "belt_pid": pid, "belt_start_time": start}
 
 
 def _libc():
@@ -237,6 +279,40 @@ def _snapshot() -> dict[int, ProcInfo]:
             if info is not None:
                 procs[info.pid] = info
     return procs
+
+
+def prove_root_ended(meta: Any, *, snapshot: Any = None) -> dict[str, Any] | None:
+    """Proof that a recorded supervised root of ANOTHER supervisor instance has ended (#735), or None.
+
+    ``meta`` is the stored ``SupervisedProcess.metadata()``: pid, start_time (field 22 of ``/proc/<pid>/stat``),
+    sid and pgid. Proven ended means no process has that pid, or the process at that pid has another start time
+    (the pid was reused), and no other process still sits in the recorded session or process group and is at least
+    as young as the root. A descendant that detached into a new session is out of reach of this check: it is
+    reparented away from a dead supervisor and carries no identity that was recorded. Anything unknown (not Linux,
+    ``/proc`` unreadable, a field missing or not an int, the process alive or a zombie) answers None.
+    """
+    if not sys.platform.startswith("linux") or not isinstance(meta, dict):
+        return None
+    fields = {k: meta.get(k) for k in ("pid", "start_time", "sid", "pgid")}
+    if any(type(v) is not int or v < 0 for v in fields.values()) or fields["pid"] < 1:
+        return None
+    procs = (snapshot or _snapshot)()
+    if os.getpid() not in procs:  # an empty or partial /proc proves nothing
+        return None
+    pid, start = fields["pid"], fields["start_time"]
+    info = procs.get(pid)
+    if info is None:
+        if os.path.exists(f"/proc/{pid}"):  # listed by the kernel but unreadable: not proof
+            return None
+        how = "no_such_pid"
+    elif info.start_time != start:
+        how = "start_time_differs"
+    else:
+        return None
+    for other in procs.values():
+        if other.pid != pid and other.start_time >= start and (other.sid == fields["sid"] or other.pgid == fields["pgid"]):
+            return None
+    return {"how": how, **fields}
 
 
 def _read_env_value(pid: int, name: str) -> str | None:
@@ -374,7 +450,10 @@ class ProcessSupervisor:
                 popen.kill()
                 popen.wait()
                 raise RuntimeError("spawned process identity could not be observed")
-            proc = SupervisedProcess(
+            me = read_proc(os.getpid())
+            belt = {"belt_pid": os.getpid(), "belt_start_time": me.start_time, "belt_boot_id": read_boot_id()} \
+                if me is not None else {}
+            proc = SupervisedProcess(belt=belt,
                 lease_id=lease_id, handle_id=f"{info.pid}@{info.start_time}", pid=info.pid, pgid=info.pgid,
                 sid=info.sid, start_time=info.start_time, spawned_at=spawned_at,
                 supervisor_instance=self.instance_id, token=token, argv=list(argv), popen=popen)

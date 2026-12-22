@@ -74,7 +74,12 @@ unknown class, station or disposition, and a label for an unknown finding.
 From #270 on, `qa-judge` ends every verdict with a fenced block whose info
 string is `json findings`: a list of findings with `id`, `severity`, `class`,
 `escaped_from`, `found_at`, `disposition`, `summary` and `evidence` (list of
-`file:line`). It uses the vocabularies above. `[]` is allowed. The role text is
+`file:line`). It uses the vocabularies above. `[]` is allowed. An optional
+`level` (#477) states the strongest evidence behind the finding: `said`, `line`,
+`reasoned`, `ran` or `reproduced`; it sits on the finding, the evidence items stay
+`file:line` strings. An unknown value is rejected; a missing one is valid and the
+report counts it as `unknown`. The report prints the share of findings at `ran`
+or above (`evidence_levels` in `--json`). The role text is
 `src/agentic_pipeline/agent_roles_data/qa-judge.md`; `.claude/agents/qa-judge.md`
 is rendered from it (`python -m agentic_pipeline.agent_roles`).
 
