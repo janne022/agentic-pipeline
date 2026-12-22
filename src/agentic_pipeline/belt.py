@@ -208,8 +208,9 @@ def _git_descends(worktree: Path, old_head: str, new_head: str) -> bool:
 
 def _git_at_head(worktree: Path, head: str) -> bool:
     """HEAD is ``head`` and no tracked file differs from it."""
-    out = subprocess.run(["git", "status", "--porcelain=v2", "--branch", "--untracked-files=no"], cwd=worktree,
-                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+    command = ["git", "status", "--porcelain=v2", "--branch", "-uno"]  # -uno: tracked files only
+    out = subprocess.run(command, cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=120, check=False)
     lines = out.stdout.splitlines()
     return (out.returncode == 0 and f"# branch.oid {head}" in lines
             and all(line.startswith("#") for line in lines))
