@@ -151,9 +151,45 @@ def test_the_lease_ttl_follows_the_worker_wait(tmp_path, monkeypatch):
     assert run.run(FID).outcome == "merge_decision"
     (tmp_path / "short").mkdir()
     ctrl, run = _long_run(tmp_path / "short", monkeypatch, worker_hours=1.5, wait_hours=0.5)
-    with pytest.raises(belt.ControllerError) as expired:
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.evidence["code"] == "stale_or_fenced_lease", result.render()
+
+
+def test_an_expired_lease_at_verification_is_a_typed_stop_and_is_never_replaced_silently(tmp_path, monkeypatch):
+    """#742: no traceback, nothing verified, the same lease on a re-run; a new one only after the owner expires it."""
+    ctrl, run = _long_run(tmp_path, monkeypatch, worker_hours=1.5, wait_hours=0.5)
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.exit_code == 1, result.render()
+    assert result.decision.reason == "owner_decision" and result.decision.milestone_id == "M1"
+    lines = result.render()
+    assert any(x.startswith("needed: ") and "apipe controller expire-leases" in x for x in lines), lines
+    assert f"resume: apipe run --feature {FID}" in lines
+    lease = ctrl.get_feature(FID)["milestones"]["M1"]["active_lease_id"]
+    assert lease == result.decision.evidence["lease_id"]
+
+    again = run.run(FID)
+    assert again.decision.evidence["code"] == "stale_or_fenced_lease", again.render()
+    m = ctrl.get_feature(FID)["milestones"]["M1"]
+    assert m["active_lease_id"] == lease and m["state"] != "VERIFIED"
+    assert len(set(run.implementer.starts)) == 1  # the same run id, which an adapter never launches twice
+    assert ctrl.failure_attempts(FID, "M1") == []
+
+    assert ctrl.expire_leases() == [lease]  # the owner's explicit step
+    run.implementer.hours = 0
+    done = run.run(FID)
+    assert done.outcome == "merge_decision", done.render()
+
+
+def test_another_refusal_of_the_verification_request_is_not_turned_into_the_lease_stop(tmp_path):
+    _, ctrl, run = _rig(tmp_path)
+
+    def refuse(*a, **kw):
+        raise belt.ControllerError("revision_conflict", "$.expected_revision", "current", 0)
+
+    ctrl.request_milestone_verification = refuse
+    with pytest.raises(belt.ControllerError) as other:
         run.run(FID)
-    assert expired.value.code == "stale_or_fenced_lease"
+    assert other.value.code == "revision_conflict"
 
 
 def test_belt_does_not_verify_an_untagged_slug_case_and_names_it(tmp_path):
