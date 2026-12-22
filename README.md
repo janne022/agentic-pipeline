@@ -1317,6 +1317,18 @@ Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them. Each job installs only its own
 stack's toolchain, per the Stacks section above.
 
+`pr-checklist` requires the `## Requirements` and `## Acceptance` headings in
+the PR body, and fails a ready (non-draft) PR with an unticked `- [ ]` item
+(any list marker, numbered or indented) under `## Acceptance`, listing the open
+items. A draft gets a note instead. Boxes in other sections, fenced code or HTML
+comments do not count; a fence or comment that is never closed hides nothing.
+There is no bypass marker: move an item that cannot be ticked in this PR out of
+Acceptance. The draft state comes from the `pull_request` event, and anything
+but `draft: true` counts as ready. Where it is unknown (`apipe check
+--pr-body`, `run_gates` with `body_file`) the PR counts as ready. The generated
+workflow re-runs on `edited` and `ready_for_review`; re-running an old run
+reuses its old event, so edit the body to get a new one.
+
 `contract-orphans` (t_721843ff) is the graph-level counterpart to
 `contract-drift`. The spec file says what was DECLARED; the graph says what is
 actually WIRED — so a service can add an endpoint, message, or public symbol

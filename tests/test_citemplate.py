@@ -60,7 +60,7 @@ class TestCITemplate:
         # triggers parsed under on: (yaml 1.1 key mangling guard)
         trig = wf.get("on") or wf.get(True) or {}
         assert set(trig) == {"pull_request", "push"}
-        assert set(trig["pull_request"]["types"]) == {"opened", "synchronize", "reopened", "edited"}
+        assert set(trig["pull_request"]["types"]) == {"opened", "synchronize", "reopened", "edited", "ready_for_review"}
         push = trig.get("push") or {}
         assert "branches" in push
 

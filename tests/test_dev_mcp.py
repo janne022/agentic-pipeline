@@ -376,6 +376,23 @@ def test_run_gates_reports_findings_only(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert out["gates"][0]["findings"][0].startswith("src/x.py:3")
 
 
+@pytest.mark.parametrize("is_draft", [True, False])
+def test_run_gates_passes_the_prs_draft_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                              is_draft: bool) -> None:
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "uv":
+            event = Path(kwargs["env"]["GITHUB_EVENT_PATH"])
+            seen["event"] = json.loads(event.read_text(encoding="utf-8"))
+        return 0, "", ""
+
+    monkeypatch.setattr(dev_mcp, "_run", fake_run)
+    monkeypatch.setattr(dev_mcp, "_gh_json", lambda *a: {"body": "b", "isDraft": is_draft})
+    dev_mcp.call_tool("run_gates", {"worktree": str(tmp_path), "pr": 1, "gates": ["pr-checklist"]})
+    assert seen["event"] == {"pull_request": {"body": "b", "draft": is_draft}}
+
+
 def test_stdio_lists_the_tools() -> None:
     frames = "\n".join(json.dumps(m) for m in (
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
