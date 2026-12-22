@@ -31,6 +31,7 @@ EV_FAILED_ATTEMPT = "FAILED_ATTEMPT_RECORDED"  # g0:allow:secrets journal event 
 HEAD_2 = "2" * 40
 HEAD_3 = "3" * 40
 CONTRACT_SHA = "c" * 64
+EV_CI = "CI_NOTIFICATION_PROCESSED"  # g0:allow:secrets journal event name, not a credential
 EV_DEFECT = "SUBSTANTIVE_DEFECT_RECORDED"  # g0:allow:secrets journal event name, not a credential
 EV_TARGETED_OK = "TARGETED_VERIFICATION_RECORDED"  # g0:allow:secrets journal event name, not a credential
 EV_TARGETED_FAILED = "TARGETED_VERIFICATION_FAILED"  # g0:allow:secrets journal event name, not a credential
@@ -56,7 +57,6 @@ class FakeController:
         self.product_direction = product_direction
         self.failure_rows: list[dict[str, Any]] = []
         self.verification_fails: dict[str, list[dict[str, Any]]] = {}
-        self.ci_fail_once = False
         self.package_extra: dict[str, Any] | None = None
         self.feature = {
             "feature_id": "feat",
@@ -207,6 +207,15 @@ class FakeController:
         return self._commit("resolve_milestone_routing", "ROUTING_RESOLVED", kw.get("idempotency_key"), res,
                             milestone_id, bump=False)
 
+    def _require_ci_fix_eligible(self) -> None:
+        f = self.feature
+        latest = next((e for e in reversed(self.journal)
+                       if e["event_type"] == EV_CI and not e["details"].get("ignored")), None)
+        if (f["qa_state"] != "NOT_REQUESTED" or f["ci_state"] != "FAILED" or latest is None
+                or latest["source_head_sha"] != f["head_sha"] or latest["details"]["ci_state"] != "FAILED"
+                or any(m["state"] != "VERIFIED" for m in f["milestones"])):
+            self._refuse("ci_fix_not_eligible")
+
     def acquire_lease(self, feature_id: str, milestone_id: str, **kw: Any) -> dict[str, Any]:
         self._enter("acquire_lease", kw, feature_id, milestone_id)
         cached = self._cached(kw["idempotency_key"])
@@ -215,7 +224,17 @@ class FakeController:
         self._require_revision(kw["expected_revision"])
         m = self._m(milestone_id)
         repair = kw.get("repair", False)
-        if repair:
+        if kw.get("ci_fix"):
+            if self.feature["feature_state"] not in ("INTEGRATION_READY", "ACTIVE"):
+                self._refuse("illegal_feature_transition")
+            self._require_ci_fix_eligible()
+            if any(x["active_lease_id"] for x in self.feature["milestones"]):
+                self._refuse("worktree_lease_busy")
+            if m["state"] != "VERIFIED":
+                self._refuse("illegal_milestone_transition")
+        elif not repair and self.feature["feature_state"] not in ("READY", "ACTIVE", "QA_DEFECTS"):
+            self._refuse("illegal_feature_transition")
+        elif repair:
             if self.feature["feature_state"] != "QA_DEFECTS":
                 self._refuse("illegal_feature_transition")
             if any(e["event_type"] == "REPAIR_RECORDED" for e in self.journal):
@@ -223,11 +242,13 @@ class FakeController:
             if m["state"] not in ("VERIFIED", "CHECKPOINTED"):
                 self._refuse("illegal_milestone_transition")
         elif m["state"] not in ("QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE"):
+            if any(x["active_lease_id"] for x in self.feature["milestones"]):
+                self._refuse("worktree_lease_busy")
             self._refuse("illegal_milestone_transition")
         assert not any(x["active_lease_id"] for x in self.feature["milestones"]), "second lease in one worktree"
         lease_id = f"lease-{milestone_id}-{len(self.journal)}"
         m["active_lease_id"] = lease_id
-        m["state"] = "RUNNING" if repair else "LEASED"
+        m["state"] = "RUNNING" if repair or kw.get("ci_fix") else "LEASED"
         if not repair:
             self.feature["feature_state"] = "ACTIVE"
         self.feature["revision"] += 1
@@ -280,6 +301,10 @@ class FakeController:
         assert m["active_lease_id"] == kw["lease_id"], "verification for a lease that is not active"
         m["state"] = "VERIFYING"
         m["active_lease_id"] = None
+        if kw["head_sha"] != self.feature["head_sha"]:  # evidence counts for one head only (#669)
+            for other in self.feature["milestones"]:
+                if other["state"] == "VERIFIED":
+                    other["state"] = "QUEUED"
         self.feature["head_sha"] = kw["head_sha"]
         self.feature["revision"] += 1
         res = self._state()
@@ -335,10 +360,10 @@ class FakeController:
         row = {"attempt_no": 1 + sum(1 for r in self.failure_rows if r["milestone_id"] == milestone_id),
                "milestone_id": milestone_id, "classification": classification, "decision": decision,
                "failing_ids": list(kw["failing_ids"]), "recorded_by": kw["recorder"],
-               "head_sha": self.feature["head_sha"]}
+               "head_sha": self.feature["head_sha"], "contract_hash": CONTRACT_SHA}
         self.failure_rows.append(row)
         target = "BLOCKED_EXTERNAL" if decision in ("decision_required", "budget_exhausted") else "FAILED_RETRYABLE"
-        if not (m["state"] == "QUEUED" and target == "FAILED_RETRYABLE"):  # not a real milestone transition
+        if real_controller.can_transition_milestone(m["state"], target):
             m["state"] = target
         return self._commit("record_failed_attempt", EV_FAILED_ATTEMPT, kw["idempotency_key"], dict(row),
                             milestone_id, bump=False)
@@ -347,21 +372,25 @@ class FakeController:
         self._enter("observe_ci", {"pr_number": pr_number, "observer": observer}, feature_id)
         assert observer is not None, "belt must pass its CI port as observer"
         receipt = observer(self.feature["repository"], int(pr_number))
-        state = receipt.get("state")
-        if state not in ("passed", "failed") or receipt.get("head") != self.feature["head_sha"]:
+        state, head = receipt.get("state"), receipt.get("head")
+        if state not in ("passed", "failed") or (state == "passed" and head != self.feature["head_sha"]):
             return self._leave("observe_ci", {"admitted": False, "observed_state": state,
                                               "reason": "no_admissible_receipt"})
-        key = f"observe-ci:{feature_id}:{receipt['head']}:{state}:{self.feature['revision']}"
+        key = f"observe-ci:{feature_id}:{head}:{state}:{self.feature['revision']}"
         cached = self._cached(key)
         if cached is not None:
             return self._leave("observe_ci", cached)
-        if state == "failed":
-            self.feature["feature_state"] = "ACTIVE"
+        if state == "failed" and head != self.feature["head_sha"]:  # journaled as stale, nothing changes
+            res = {"admitted": False, "observed_state": state, "result": {"ignored": True}}
+            return self._commit("observe_ci", EV_CI, key, res, None, bump=False,
+                                details={"ci_state": "FAILED", "ignored": True})
+        if state == "failed":  # the real controller: only CI_WAIT moves, milestones keep their evidence
+            if self.feature["feature_state"] == "CI_WAIT":
+                self.feature["feature_state"] = "ACTIVE"
             self.feature["ci_state"] = "FAILED"
-            self.feature["milestones"][-1]["state"] = "QUEUED"
             self.feature["revision"] += 1
             res = {"admitted": False, "observed_state": state, "result": self._state()}
-            return self._commit("observe_ci", "CI_FAILED", key, res, None, bump=False)
+            return self._commit("observe_ci", EV_CI, key, res, None, bump=False, details={"ci_state": "FAILED"})
         self.feature["ci_state"] = "SUCCESS"
         verified = all(m["state"] == "VERIFIED" for m in self.feature["milestones"])
         self.feature["feature_state"] = "QA_READY" if verified and self.feature["pr_number"] else "CI_WAIT"

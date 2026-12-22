@@ -23,6 +23,8 @@ class CIVerdict:
     retry_after: int | None = None
     #: #744: the state is ``pending`` only because ``_classify`` did not recognise a read error.
     unrecognised_error: bool = False
+    #: #756: of a ``failed`` receipt, the required checks that ran to a result, as ``{name, conclusion, url}``.
+    required_failures: tuple[dict, ...] = ()
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -197,7 +199,10 @@ def verdict(repo: str, number: int) -> dict:
             state = "failed" if terminal_failure else "pending"
             receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
                                 _safe_evidence(condition.evidence, required),
-                                60 if state == "pending" else None)
+                                60 if state == "pending" else None,
+                                required_failures=tuple(
+                                    {k: _NAME_TOKEN.sub("[redacted]", v) for k, v in row.items()}
+                                    for row in condition.failures[:50]) if state == "failed" else ())
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):
             return CIVerdict("pending", head, base, diagnostic="PR head/base changed during CI read", retry_after=30).to_dict()
