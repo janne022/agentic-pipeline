@@ -1,0 +1,93 @@
+"""A CI reader that cannot work stops the belt instead of looking like pending CI (#744).
+
+The real Belt, Controller and ``ci_verdict.verdict``; only GitHub reads and the model-backed ports are fakes.
+"""
+from __future__ import annotations
+
+import pytest
+
+from agentic_pipeline import belt, ci_verdict
+from agentic_pipeline.mergeauth import SourceError
+from test_belt_real_e2e import FID, _rig
+
+pytestmark = pytest.mark.real_spec_verification
+TOKEN = "ghp_" + "A1b2C3d4" * 4
+UNKNOWN_FLAG = f"gh api repos/o/r --paginate --slurp: unknown flag: --slurp ({TOKEN})"
+
+
+def _raising(message):
+    def read(*_args):
+        raise SourceError(message)
+    return read
+
+
+class _Scripted:
+    """The CI port: the real ``ci_verdict.verdict`` over a failing GitHub read, or a given state."""
+
+    def __init__(self, monkeypatch, passing, script):
+        self.monkeypatch, self.passing, self.script, self.observed = monkeypatch, passing, list(script), 0
+
+    def observe(self, repo, pr_number):
+        self.observed += 1
+        step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if step == "passed":
+            return self.passing.observe(repo, pr_number)
+        if step == "pending":
+            return {"state": "pending", "diagnostic": "unit: still running", "unrecognised_error": False}
+        self.monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", _raising(step))
+        return ci_verdict.verdict(repo, pr_number)
+
+
+def _run(tmp_path, monkeypatch, script, **belt_kw):
+    sleeps = []
+    _, ctrl, run = _rig(tmp_path, sleep=sleeps.append, **belt_kw)
+    run.ci = _Scripted(monkeypatch, run.ci, script)
+    reviews = []
+    review = run.qa.review
+    run.qa.review = lambda *a, **k: reviews.append(1) or review(*a, **k)
+    return ctrl, run, run.run(FID), reviews
+
+
+def test_the_real_verdict_flags_only_unrecognised_errors(monkeypatch):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", _raising(UNKNOWN_FLAG))
+    broken = ci_verdict.verdict("o/r", 7)
+    assert broken["state"] == "pending" and broken["unrecognised_error"] is True
+    assert "unknown flag: --slurp" in broken["diagnostic"] and TOKEN not in broken["diagnostic"]
+    for message, state in (("HTTP 503", "transient_error"), ("HTTP 401", "auth_error")):
+        monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", _raising(message))
+        receipt = ci_verdict.verdict("o/r", 7)
+        assert receipt["state"] == state and receipt["unrecognised_error"] is False
+
+
+@pytest.mark.parametrize("error", [UNKNOWN_FLAG, f"HTTP 401 bad credentials {TOKEN}"])
+def test_three_unreadable_observations_stop_the_belt_with_the_diagnostic(tmp_path, monkeypatch, error):
+    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, [error], max_ci_polls=400)
+    assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
+    assert run.ci.observed == belt.CI_READ_ERROR_LIMIT == 3
+    evidence = result.decision.evidence
+    expected = "unknown flag: --slurp" if error == UNKNOWN_FLAG else "HTTP 401"
+    assert expected in evidence["diagnostic"] and expected in "\n".join(result.render())
+    assert TOKEN not in "\n".join(result.render()) and TOKEN not in str(result.to_dict())
+    assert reviews == [] and ctrl.get_feature(FID)["ci_state"] != "SUCCESS"
+
+
+def test_two_errors_then_passed_ci_go_on_to_qa(tmp_path, monkeypatch):
+    _, run, result, reviews = _run(tmp_path, monkeypatch, [UNKNOWN_FLAG, UNKNOWN_FLAG, "passed"], max_ci_polls=10)
+    assert result.outcome == "merge_decision" and reviews == [1], result.render()
+    assert run.ci.observed >= 3  # both errors, then the passed reads the admission and QA request need
+
+
+@pytest.mark.parametrize("between", ["pending", "HTTP 503 unavailable"])
+def test_another_observation_resets_the_count_and_waits(tmp_path, monkeypatch, between):
+    script = [UNKNOWN_FLAG, UNKNOWN_FLAG, between, UNKNOWN_FLAG, UNKNOWN_FLAG, between]
+    _, run, result, reviews = _run(tmp_path, monkeypatch, script, max_ci_polls=6)
+    assert result.outcome == "waiting" and reviews == [] and run.ci.observed == 6, result.render()
+    expected = "unit: still running" if between == "pending" else "HTTP 503"
+    assert "last diagnostic: " in result.waiting_on and expected in result.waiting_on
+    assert TOKEN not in result.waiting_on
+
+
+@pytest.mark.parametrize("step", ["pending", "HTTP 503 unavailable"])
+def test_transient_errors_and_real_pending_wait_as_before(tmp_path, monkeypatch, step):
+    _, run, result, reviews = _run(tmp_path, monkeypatch, [step], max_ci_polls=5)
+    assert result.outcome == "waiting" and result.exit_code == 3 and run.ci.observed == 5 and reviews == []
