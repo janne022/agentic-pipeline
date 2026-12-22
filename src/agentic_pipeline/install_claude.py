@@ -9,7 +9,9 @@ in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
 proposed manifest and the CI workflow (`init`, `citemplate`), the first-party skills
 (FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
 
-Nothing differing is overwritten without `--force`. JSON files are merged key
+Nothing differing is overwritten without `--force`, and a skill of the user's not even with it:
+`.apipe/station.json` records a hash of each skill file written, and only a missing file or one
+still matching the shipped text or that hash is written. JSON files are merged key
 by key; the AGENTS.md block is replaced only between its markers. Other
 content in an existing `CLAUDE.md` moves into AGENTS.md only with `--force`
 (an old rules block alone migrates without it). The manifest
@@ -19,6 +21,7 @@ is never written: `init` proposes `.apipe/pipeline.yaml.proposed` for review.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -83,19 +86,12 @@ AGENTS_DIR = ".claude/agents"
 
 #: Skills `apipe run` resolves for a strategy (testing_contracts.resolve_strategy).
 RUN_SKILLS = tuple(f"testing-{layer}" for layer in ("foundations", *testing_contracts.LAYERS))
-#: First-party skills a plain install copies (#335). A reviewed list: Kanban-only skills stay
-#: out, vendored skills come with `--design`, and a test fails for a skill that is in neither.
-FIRST_PARTY_SKILLS = tuple(sorted((
-    *RUN_SKILLS,
-    "abstraction-and-evaluation",
-    "clean-architecture",
-    "doc-index",
-    "frontend-inspiration-sources",
-    "frontend-ux",
-    "pipeline-init",
-    "repo-graph",
-    "systems-under-the-hood",
-)))
+#: First-party skills a plain install copies (#335). A reviewed list: only what an installed
+#: role or the installer's own instructions name, plus the testing set, and only if a target can
+#: follow it. A test fails for a skill that is neither here nor listed there as left out (#766).
+FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init")))
+#: Hex characters of a skill hash in station.json: short enough for the target's secrets gate.
+SKILL_HASH_CHARS = 16
 
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
@@ -507,6 +503,67 @@ def skill_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
     return files
 
 
+def _skill_hash(data: bytes) -> str:
+    return hashlib.sha256(_lf(data)).hexdigest()[:SKILL_HASH_CHARS]
+
+
+def _recorded_skills(record: dict[str, Any] | None) -> dict[str, str]:
+    """rel -> hash of what an earlier install wrote; nothing from a missing or malformed record."""
+    have = record.get("skills") if record else None
+    if not isinstance(have, dict):
+        return {}
+    return {k: v for k, v in have.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _skill_dir(rel: str) -> str:
+    return "/".join(rel.split("/")[:3])
+
+
+def _skill_state(target: Path, files: dict[str, tuple[bytes, bool]], recorded: dict[str, str]
+                 ) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """(missing, outdated, kept). A file is outdated while it is what an install wrote.
+
+    Any other differing file is the user's, and so is its whole skill folder: kept maps the
+    folder to those files, and nothing in it is missing or outdated.
+    """
+    missing: list[str] = []
+    outdated: list[str] = []
+    kept: dict[str, list[str]] = {}
+    for rel, (want, _norm) in files.items():
+        path = target / rel
+        if not path.exists():
+            missing.append(rel)
+            continue
+        have = path.read_bytes() if path.is_file() else None
+        if have is not None and _lf(have) == want:
+            continue
+        if have is not None and recorded.get(rel) == _skill_hash(have):
+            outdated.append(rel)
+        else:
+            kept.setdefault(_skill_dir(rel), []).append(rel)
+    return ([r for r in missing if _skill_dir(r) not in kept],
+            [r for r in outdated if _skill_dir(r) not in kept], kept)
+
+
+def _kept_lines(target: Path, kept: dict[str, list[str]]) -> list[str]:
+    return [f"note: kept your own {folder} ({', '.join(r[len(folder) + 1:] for r in rels)}), "
+            "which differs from the shipped skill; to take the shipped version, remove "
+            f"{'that file' if len(rels) == 1 else 'those files'} and run "
+            f"`apipe install claude --repo {target}` again"
+            for folder, rels in sorted(kept.items())]
+
+
+def _design_skill_note(target: Path, root: Path | None) -> str | None:
+    """One line naming the vendored design skills the target lacks: roles and skills name some."""
+    sources = _design_source(root, SKILLS_DIR).glob("*/VENDORED.md")
+    absent = sorted(p.parent.name for p in sources
+                    if not (target / SKILLS_DIR / p.parent.name / "SKILL.md").is_file())
+    if not absent:
+        return None
+    return (f"note: design skills not installed: {', '.join(absent)}; "
+            f"`apipe install claude --design --repo {target}` adds them")
+
+
 def design_vendored_dirs(files: dict[str, tuple[bytes, bool]]) -> list[str]:
     prefix = SKILLS_DIR + "/"
     return sorted({prefix + rel[len(prefix):].split("/", 1)[0]
@@ -732,7 +789,10 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         agents_md, claude_md, c3 = plan_docs(agents_before, md_before, force)
         roles = agent_render.validate("claude", target)
         sfiles = skill_files(root)
-        smissing, sdiffering = _design_file_state(target, sfiles)
+        from . import station_update as su
+        rec = su.read_record(target)
+        recorded = _recorded_skills(rec)
+        smissing, soutdated, skept = _skill_state(target, sfiles, recorded)
         dfiles: dict[str, tuple[bytes, bool]] = {}
         dmissing: list[str] = []
         ddiffering: list[str] = []
@@ -748,7 +808,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         return 2
     pinned_gates = _release_gate_source(target)[0] is not None
     missing, differing = ([], []) if pinned_gates else _ladder_state(target)
-    conflicts = c1 + c2 + c3 + c4 + [f"{r} differs" for r in sdiffering]
+    conflicts = c1 + c2 + c3 + c4
     conflicts += [f".apipe/pipeline/{n} differs" for n in differing]
     conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
     manifest_path = target / ".apipe" / "pipeline.yaml"
@@ -812,7 +872,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             agent_render.init("claude", target, force=True)
     else:
         print("unchanged .claude/agents")
-    changed_skills = smissing + sdiffering
+    changed_skills = smissing + soutdated
     if changed_skills:
         print(f"{verb} first-party skills: {len(changed_skills)} of {len(sfiles)} files "
               f"in {SKILLS_DIR}/")
@@ -822,6 +882,10 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 (target / rel).write_bytes(sfiles[rel][0])
     else:
         print("unchanged first-party skills")
+    for line in _kept_lines(target, skept):
+        print(line)
+    if not design and (note := _design_skill_note(target, root)):
+        print(note)
     if design:
         changed = dmissing + ddiffering
         if changed:
@@ -897,19 +961,21 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
               else "proposed manifest: .apipe/pipeline.yaml.proposed")
         print("next: review it and commit as .apipe/pipeline.yaml, then run "
               "`apipe ci-template --repo .` (or re-run `apipe install claude`)")
-    from . import station_update as su
-    rec = su.read_record(target)
     now = su.station_state(root)
+    # a kept folder keeps what was recorded for it; everything else now holds the shipped text
+    skills = recorded | {rel: _skill_hash(data) for rel, (data, _) in sfiles.items()
+                         if _skill_dir(rel) not in skept}
     short = now["commit"][:su.SHORT] if now["commit"] else None
     if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
-                            rec.get("source")) == (
-            now["version"], short, now["channel"], now["source"]):
+                            rec.get("source"), rec.get("skills")) == (
+            now["version"], short, now["channel"], now["source"], skills):
         print("unchanged .apipe/station.json")
     else:
         print(f"{verb} .apipe/station.json (station {now['version']})")
         if not dry_run:
             (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
-            (target / su.STATION_FILE).write_text(su.record_text(root), encoding="utf-8")
+            (target / su.STATION_FILE).write_text(su.record_text(root, skills=skills),
+                                                  encoding="utf-8")
     if not dry_run:
         if root is not None:
             print(f"next: set {HOME_VAR} to this agentic-pipeline checkout in the shell profile "
@@ -920,6 +986,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                   f"{RELEASE_EXE} executable of this machine, so every user installs "
                   "agentic-pipeline the same way (`uv tool install <wheel>`) and runs "
                   "`apipe install claude --force` to render their own path")
+        if not manifest_path.is_file():
+            print("next: the `pipeline-init` skill in a Claude Code session asks the open "
+                  "settings and writes the manifest")
         if design:
             print("next: export PENPOT_MCP_KEY (never written to a file) and open Penpot "
                   "with File > MCP Server > Connect; see docs/install-claude.md")
@@ -947,17 +1016,19 @@ def _graph_step(target: Path, dry_run: bool) -> None:
         print("built the graph snapshot")
 
 
-def _skill_findings(target: Path, root: Path | None) -> list[str]:
-    """Delivered first-party skills that are missing or drifted, with the fixing command."""
+def _skill_findings(target: Path, root: Path | None) -> tuple[list[str], list[str]]:
+    """(findings, notes): shipped skills that are missing or outdated, with the fixing command;
+    the user's own skills of a shipped name are only noted."""
+    from . import station_update as su
     try:
-        missing, differing = _design_file_state(target, skill_files(root))
+        missing, outdated, kept = _skill_state(target, skill_files(root),
+                                               _recorded_skills(su.read_record(target)))
     except InstallError as exc:
-        return [f"skills cannot be checked: {exc}"]
+        return [f"skills cannot be checked: {exc}"], []
     fix = f"apipe install claude --repo {target}"
-    force = f"apipe install claude --force --repo {target}"
     return ([f"skill file missing: {r}; run `{fix}`" for r in missing]
-            + [f"skill file differs: {r}; run `{force}` (discards local edits)"
-               for r in differing])
+            + [f"skill file outdated: {r}; run `{fix}`" for r in outdated],
+            _kept_lines(target, kept))
 
 
 def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
@@ -1217,7 +1288,11 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("AGENTS.md rules block differs from this version")
     if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
         findings.append("CLAUDE.md is not exactly @AGENTS.md")
-    findings += _skill_findings(target, root)
+    skill_findings, skill_notes = _skill_findings(target, root)
+    findings += skill_findings
+    gate_notes += skill_notes
+    if note := _design_skill_note(target, root):
+        gate_notes.append(note)
     findings += _decision_enforcer_findings(target)
     findings += _design_findings(target, root, settings, mcp)
     from . import station_update as su
@@ -1246,7 +1321,8 @@ def install_cli_main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="install_command", required=True)
     p = sub.add_parser("claude", help="install the Claude Code mode into a target repo")
     p.add_argument("--repo", default=".", type=Path)
-    p.add_argument("--force", action="store_true", help="overwrite differing content")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite differing content (never your own skill files)")
     p.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     p.add_argument("--design", action="store_true",
                    help="also install the design workflow (designer, impeccable, Penpot MCP)")

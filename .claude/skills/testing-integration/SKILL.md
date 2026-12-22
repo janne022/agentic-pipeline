@@ -10,7 +10,7 @@ description: "Use when testing integration obligations. Enforce measured evidenc
 DB/API, persistence, adapter or concurrency surfaces.
 
 ## Repository tooling and fixtures
-Use owned disposable *_test or *_ci PostgreSQL fixtures. The P1 fixture uses docker exec psql inside a network-none container; do not inherit DATABASE_URL.
+Use owned disposable *_test or *_ci PostgreSQL fixtures. Reach the fixture only through its own isolated connection, for example `docker exec` with psql inside a container with no network; do not inherit DATABASE_URL.
 
 ## Assertion strength and negative paths
 Persist through the application boundary, independently query committed state, and verify two-tenant read AND mutation denial with the nonowner NOBYPASSRLS role.
@@ -22,7 +22,7 @@ Allocate unique run-owned resources, validate fixture identity before writes, an
 Retain actual command argv, exit, selected IDs/counts/statuses, full source SHA and clean status, contract/harness/fixture/runner/skill hashes, run identity and content-addressed artifacts. Executor must rerun approved commands and read artifact bytes independently; caller declarations are not authority. Synthetic auth is labeled synthetic-session. Publish redacted manifests, not secrets or sessions.
 
 ## Forbidden shortcuts
-No SQLite/mock labeled PostgreSQL; no superuser-only authorization assertions; no reset of shared DBs or port 55432.
+No SQLite/mock labeled PostgreSQL; no superuser-only authorization assertions; no reset of shared DBs or of any database server the run did not start.
 
 ## Deterministic gate
 Use agentic_pipeline.testing_contracts to validate strategy, exact layer/environment and required case coverage. acceptance_executor independently executes Cucumber, checks report and assertion/fixture artifacts, verifies frozen harness and negative controls. Missing assertions, mismatched digests, weak substituted environments, missing required evidence or NOT_MEASURED required checks refuse acceptance. A declaration/hash alone does not prove test quality. Preserve all current milestone obligations; final QA does not replace milestone execution.

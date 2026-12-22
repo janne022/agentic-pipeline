@@ -14,7 +14,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$APIPE_HOME` virtualenv's `python -P -m agentic_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Other keys and hooks are kept. |
 | `.mcp.json` | `apipe` and `apipe-dev` servers, `uv run --project ${APIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `apipe agent init --harness claude`). The `planner` is the main-session orchestrator: its file also carries Bash, Edit/Write, the apipe-dev tools and an `Agent(...)` allow-list; as a subagent it stays read-only. |
-| `.claude/skills/` | The first-party skills (`FIRST_PARTY_SKILLS` in `install_claude`): the `testing-*` skills of `apipe run`, `pipeline-init`, `repo-graph`, `doc-index` and the others. Kanban-only skills are not copied; vendored design skills come with `--design`. Compared with line endings normalised; an edited file is a conflict until `--force`, and `install doctor` reports a missing or differing one. |
+| `.claude/skills/` | The first-party skills (`FIRST_PARTY_SKILLS` in `install_claude`): the `testing-*` set and `pipeline-init`. Other first-party skills are not copied yet (#766), nor are Kanban-only ones; vendored design skills come with `--design`, and the installer and doctor name the missing ones. See "Your own skills" below. |
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.apipe/pipeline.yaml`; the installer never writes that file. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
@@ -462,12 +462,28 @@ a gate file, an agent role, the generated workflow, the rules block) stops the
 install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
 
+### Your own skills
+
+A skill file under `.claude/skills/` of a shipped name is written only when it is
+missing, already holds the shipped text (line endings ignored), or still holds
+what an earlier install wrote (a short hash per file in `.apipe/station.json`).
+Anything else is yours, and so is its whole skill folder: nothing in it is
+written, also with `--force`. The installer and `install doctor` name it in a
+note; neither fails because of it. To take the shipped version, remove the named
+files and run `apipe install claude --repo <target>` again. A record without
+hashes (written by an older station) keeps every differing file. `--design` and
+the vendored skills follow the rule above this section.
+
+`apipe run` does not read these copies: it takes its `testing-*` skills from the
+target's own `skills/`, then from the station, then from the package.
+
 ## Updating
 
 The station is the checkout `APIPE_HOME` points to. `apipe install claude`
 records where a target came from in `.apipe/station.json` (`version`, `commit`,
-`channel`, `source`, `installed_at`; `source` is `checkout` or `release`, and a release
-install has `commit: null`; commit it with the install). `install doctor`
+`channel`, `source`, `installed_at`, and `skills`, the hashes of "Your own skills";
+`source` is `checkout` or `release`, and a release install has `commit: null`;
+commit it with the install). `install doctor`
 compares it with the station: `ok` when they match, a `finding` (exit 1) when
 the station moved, `note: no station.json` for installs that predate the file.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -73,11 +74,60 @@ def _skills_named_by_roles() -> set[str]:
     return {a or b for a, b in named} & _all_skills()
 
 
-def test_the_list_is_every_first_party_skill_that_is_not_kanban_only():
-    """A new skills/ folder must be added to the reviewed list (or be Kanban-only/vendored)."""
-    expected = _all_skills() - _vendored() - _kanban_only()
-    assert set(install_claude.FIRST_PARTY_SKILLS) == expected
-    assert list(install_claude.FIRST_PARTY_SKILLS) == sorted(expected)
+#: First-party skills no role or generated instruction names; cleaning them is #766.
+LEFT_OUT = {"abstraction-and-evaluation", "clean-architecture", "doc-index",
+            "frontend-inspiration-sources", "frontend-ux", "repo-graph", "systems-under-the-hood"}
+
+
+def test_the_list_is_the_testing_set_and_pipeline_init():
+    """A new skills/ folder must be shipped, listed as left out, Kanban-only or vendored."""
+    shipped = set(install_claude.FIRST_PARTY_SKILLS)
+    assert shipped == {*install_claude.RUN_SKILLS, "pipeline-init"}
+    assert list(install_claude.FIRST_PARTY_SKILLS) == sorted(shipped)
+    assert not shipped & LEFT_OUT
+    assert _all_skills() - _vendored() - _kanban_only() == shipped | LEFT_OUT
+
+
+def unmet_references(skill: str, shipped: set[str]) -> list[str]:
+    """Skills, scripts and reference files the rendered text of `skill` sends the agent to
+    that a plain install does not deliver, unless the sentence marks them optional."""
+    folder = REPO / ".claude" / "skills" / skill
+    unmet = []
+    for doc in sorted(folder.rglob("*.md")):
+        text = doc.read_text(encoding="utf-8").replace("\r\n", "\n")
+        text = re.sub(r"\A---\n.*?\n---\n|<!--.*?-->", "", text, flags=re.DOTALL)
+        for block in text.split("\n\n"):
+            for sentence in re.split(r"(?<=[.!?])\s+", " ".join(block.split())):
+                if re.search(r"optional|if installed", sentence, re.I):
+                    continue
+                named = {n for n in re.findall(r"`/?([a-z0-9-]+)`", sentence) if n in _all_skills()}
+                named |= set(re.findall(r"`([a-z0-9-]+)`(?:'s `| skill\b| pass\b)", sentence))
+                named |= set(re.findall(
+                    r"\b(?:[Uu]se|[Ll]oad|[Rr]un)\b[^.`]{0,20}`([a-z0-9]+(?:-[a-z0-9]+)+)`", sentence))
+                unmet += sorted(named - shipped - {skill})
+                sentence = re.sub(r"https?://\S+", "", sentence)  # a web page is not a file here
+                unmet += [rel for rel in re.findall(r"\b(?:references|scripts|docs)/[\w./-]+\.\w+",
+                                                    sentence) if not (folder / rel).is_file()]
+    return unmet
+
+
+@pytest.mark.parametrize("skill", install_claude.FIRST_PARTY_SKILLS)
+def test_a_shipped_skill_only_sends_the_agent_to_what_is_shipped(skill):
+    assert unmet_references(skill, set(install_claude.FIRST_PARTY_SKILLS)) == []
+
+
+def test_the_reference_check_catches_a_skill_that_cannot_be_followed():
+    unmet = unmet_references("frontend-ux", set(install_claude.FIRST_PARTY_SKILLS))
+    assert {"impeccable", "frontend-polish", "web-ui-screenshots", "dogfood",
+            "scripts/check_contrast.py"} <= set(unmet)
+
+
+def test_shipped_skills_hold_nothing_that_only_this_repository_or_one_product_has():
+    for name in install_claude.FIRST_PARTY_SKILLS:
+        for doc in (REPO / "skills" / name).rglob("*.md"):
+            text = doc.read_text(encoding="utf-8")
+            for only_here in ("tests/v2", "55432", "P1 fixture", "pnpm acceptance"):
+                assert only_here not in text, f"{name}: {only_here}"
 
 
 def test_the_run_strategy_skills_are_in_the_list():
@@ -116,19 +166,122 @@ def test_second_install_changes_nothing(target, capsys):
     assert snapshot(target) == before
 
 
-def test_user_edited_skill_is_not_overwritten_without_force(target, capsys):
+def record(target: Path) -> dict:
+    return json.loads((target / ".apipe" / "station.json").read_text(encoding="utf-8"))
+
+
+OTHER = ".claude/skills/testing-security/SKILL.md"
+MINE = b"my own testing-unit rules\n"
+GRAPH = ".claude/skills/pipeline-init/references/graph.md"
+
+
+def put(target: Path, rel: str, data: bytes) -> None:
+    (target / rel).parent.mkdir(parents=True, exist_ok=True)
+    (target / rel).write_bytes(data)
+
+
+@pytest.mark.parametrize("extra", [(), ("--force",)])
+def test_own_skill_with_a_shipped_name_is_kept_on_a_first_install(target, capsys, extra):
+    put(target, ".claude/skills/pipeline-init/SKILL.md", MINE)
+    assert install(target, *extra) == 0
+    out = capsys.readouterr().out
+    assert "kept your own .claude/skills/pipeline-init (SKILL.md)" in out
+    assert "remove" in out and "apipe install claude" in out
+    assert (target / ".claude/skills/pipeline-init/SKILL.md").read_bytes() == MINE
+    # the folder is the user's as a whole: none of our references/ is mixed in
+    assert not (target / ".claude/skills/pipeline-init/references").exists()
+    assert (target / SKILL).is_file()
+    assert not any("pipeline-init" in rel for rel in record(target)["skills"])
+
+
+def test_an_edited_shipped_skill_survives_a_forced_upgrade_and_can_be_taken_back(target, capsys):
     assert install(target) == 0
-    mine = b"my own testing-unit rules\n"
-    (target / SKILL).write_bytes(mine)
-    (target / ".claude/skills/doc-index/SKILL.md").unlink()
+    shipped = (target / GRAPH).read_bytes()
+    put(target, GRAPH, MINE)
+    (target / ".claude/skills/pipeline-init/references/ui.md").unlink()
+    (target / SKILL).unlink()
     capsys.readouterr()
-    assert install(target) == 1
-    assert f"conflict: {SKILL} differs" in capsys.readouterr().err
-    assert (target / SKILL).read_bytes() == mine
-    assert not (target / ".claude/skills/doc-index/SKILL.md").exists()
     assert install(target, "--force") == 0
-    assert (target / SKILL).read_bytes() != mine
-    assert (target / ".claude/skills/doc-index/SKILL.md").is_file()
+    assert "kept your own .claude/skills/pipeline-init (references/graph.md)" in capsys.readouterr().out
+    assert (target / GRAPH).read_bytes() == MINE
+    assert not (target / ".claude/skills/pipeline-init/references/ui.md").exists()
+    assert (target / SKILL).is_file()  # other folders are still restored
+    (target / GRAPH).unlink()
+    assert install(target) == 0
+    assert (target / GRAPH).read_bytes() == shipped
+    assert (target / ".claude/skills/pipeline-init/references/ui.md").is_file()
+
+
+def test_an_untouched_older_shipped_version_is_updated(target, monkeypatch):
+    current = install_claude.skill_files
+    with monkeypatch.context() as m:
+        m.setattr(install_claude, "skill_files",
+                  lambda root=None: {**current(root), SKILL: (b"older shipped\n", True)})
+        assert install(target) == 0
+    put(target, SKILL, b"older shipped\r\n")  # a CRLF checkout of it is still untouched
+    assert install(target) == 0
+    assert (target / SKILL).read_bytes() == current(REPO)[SKILL][0]
+    assert doctor_output_has_no_skill_finding(target)
+
+
+def doctor_output_has_no_skill_finding(target: Path) -> bool:
+    findings, _notes = install_claude._skill_findings(target, REPO)
+    return not findings
+
+
+def test_a_record_without_hashes_keeps_what_differs(target, capsys):
+    """An older station wrote no hashes: a differing file cannot be told from the user's."""
+    assert install(target) == 0
+    old = record(target)
+    del old["skills"]
+    (target / ".apipe" / "station.json").write_text(json.dumps(old), encoding="utf-8")
+    put(target, SKILL, MINE)
+    (target / OTHER).unlink()
+    assert install(target, "--force") == 0
+    assert (target / SKILL).read_bytes() == MINE
+    assert (target / OTHER).is_file()
+    assert OTHER in record(target)["skills"] and SKILL not in record(target)["skills"]
+
+
+@pytest.mark.parametrize("skills", ["junk", ["x"], {SKILL: 7}])
+def test_a_malformed_hash_record_keeps_what_differs(target, skills):
+    assert install(target) == 0
+    old = record(target) | {"skills": skills}
+    (target / ".apipe" / "station.json").write_text(json.dumps(old), encoding="utf-8")
+    put(target, SKILL, MINE)
+    assert install(target, "--force") == 0
+    assert (target / SKILL).read_bytes() == MINE
+
+
+def test_doctor_names_a_kept_skill_as_a_note_and_stays_green(target, capsys):
+    with_manifest(target)
+    put(target, SKILL, MINE)
+    capsys.readouterr()
+    assert doctor(target) == 0
+    out = capsys.readouterr().out
+    assert "note: kept your own .claude/skills/testing-unit (SKILL.md)" in out
+    assert "finding:" not in out
+
+
+def test_install_and_doctor_name_the_missing_design_skills_in_one_line(target, capsys):
+    with_manifest(target)
+    for run in (install, doctor):
+        capsys.readouterr()
+        assert run(target) == 0
+        lines = [ln for ln in capsys.readouterr().out.splitlines() if "design skills not installed" in ln]
+        assert len(lines) == 1 and "--design" in lines[0], lines
+        for name in _vendored():
+            assert name in lines[0]
+    assert install(target, "--design") == 0
+    for run in (install, doctor):
+        capsys.readouterr()
+        assert run(target) == 0
+        assert "design skills not installed" not in capsys.readouterr().out
+
+
+def test_install_points_at_the_pipeline_init_skill(target, capsys):
+    assert install(target) == 0
+    assert "`pipeline-init` skill" in capsys.readouterr().out
 
 
 def test_dry_run_names_the_skills_and_writes_none(target, capsys):
@@ -149,14 +302,18 @@ def test_doctor_reports_a_removed_skill_and_is_clean_after_reinstall(target, cap
     assert doctor(target) == 0
 
 
-def test_doctor_reports_a_drifted_skill_with_the_force_command(target, capsys):
+def test_doctor_reports_an_outdated_skill_with_the_install_command(target, capsys):
     with_manifest(target)
-    (target / SKILL).write_text("drifted\n", encoding="utf-8")
+    current = install_claude.skill_files(REPO)[SKILL][0]
+    old = record(target)
+    put(target, SKILL, b"older shipped\n")
+    old["skills"][SKILL] = install_claude._skill_hash(b"older shipped\n")
+    (target / ".apipe" / "station.json").write_text(json.dumps(old), encoding="utf-8")
     capsys.readouterr()
     assert doctor(target) == 1
-    out = capsys.readouterr().out
-    assert f"skill file differs: {SKILL}; run `apipe install claude --force --repo " in out
-    assert install(target, "--force") == 0
+    assert f"skill file outdated: {SKILL}; run `apipe install claude --repo " in capsys.readouterr().out
+    assert install(target) == 0
+    assert (target / SKILL).read_bytes() == current
     assert doctor(target) == 0
 
 

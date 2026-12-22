@@ -242,11 +242,12 @@ def test_doctor_flags_design_drift(target, capsys):
     assert "hooks.Stop impeccable hook missing" in out
 
 
-def test_doctor_is_silent_about_design_on_a_plain_install(target, capsys):
+def test_doctor_only_notes_the_missing_design_skills_on_a_plain_install(target, capsys):
     with_manifest(target)
     capsys.readouterr()
     assert doctor(target) == 0
-    assert "design" not in capsys.readouterr().out.lower()
+    about = [ln for ln in capsys.readouterr().out.splitlines() if "design" in ln.lower()]
+    assert len(about) == 1 and about[0].startswith("note: design skills not installed:"), about
 
 
 ATTR_LINES = (".claude/skills/impeccable/** -text", ".claude/skills/emil-design-eng/** -text")
