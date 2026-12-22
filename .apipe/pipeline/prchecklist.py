@@ -10,6 +10,9 @@ The body is read twice and an item found by either reading is open (#764):
 `_loose_lines` pairs markers wherever they stand, `_strict_lines` only within
 the quote or list item that opened them, which is how GitHub does it. Neither is
 a Markdown parser. The second reading can only add items to the first.
+
+Both take time linear in the body. The second follows `_DEPTH` nested containers;
+from a line that goes deeper it shows every line and lets none end the section.
 """
 
 from __future__ import annotations
@@ -28,13 +31,20 @@ _UNTICKED = re.compile(rf"^{_PREFIX}{_MARKER}[ \t]+{_BOX}")
 # A marker with nothing after it, whose box is on the next line.
 _BARE = re.compile(rf"^{_PREFIX}{_MARKER}[ \t]*$")
 _NEXT_LINE_BOX = re.compile(rf"^{_QUOTE}{_BOX}")
+# A marker whose item begins with a link definition: GitHub removes it, so the
+# box on the next line begins the item.
+_DEFINITION = re.compile(rf"^{_PREFIX}{_MARKER}[ \t]+\[[^\]]+\]:")
 # A backtick fence's info string cannot hold a backtick (that is inline code).
 _FENCE = re.compile(rf"^([ \t]*)(?:>[ \t]*)*(?:{_MARKER}[ \t]+)?(`{{3,}}(?=[^`]*$)|~{{3,}})")
+_CLOSER = re.compile(r"^([ \t]*)(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$")
 _COMMENT = re.compile(rf"^{_QUOTE}<!--")
 _HEADING = re.compile(r"^(#{1,6})(?:\s|$)")
-_ACCEPTANCE = re.compile(r"^#{2,3}\s+.*acceptance", re.I)
+# `(?!\s)` keeps a long run of spaces linear and changes no match.
+_REQUIREMENTS = re.compile(r"^#{2,3}\s+(?!\s).*requirements", re.I | re.M)
+_ACCEPTANCE = re.compile(r"^#{2,3}\s+(?!\s).*acceptance", re.I | re.M)
 _ITEM_CHARS = 80
 _LISTED = 10
+_DEPTH = 100  # nested containers the second reading follows
 
 # The block starts of the strict reading, matched after the containers are removed.
 _QUOTE_START = re.compile(r" {0,3}> ?")
@@ -77,33 +87,46 @@ class ChecklistResult:
         return len(self.violations)
 
 
-def _closing_line(lines: list[str], start: int, opener: re.Match[str]) -> int | None:
-    """Index of the line that closes the fence opened on `lines[start]`."""
-    indent, fence = opener.group(1), opener.group(2)
-    closer = re.compile(rf"^([ \t]*)(?:>[ \t]*)*{fence[0]}{{{len(fence)},}}[ \t]*$")
-    for i in range(start + 1, len(lines)):
-        m = closer.match(lines[i])
-        if m and len(m.group(1)) <= len(indent) + 3:
-            return i
-    return None
+def _fence_ends(lines: list[str]) -> dict[int, int | None]:
+    """For each line that opens a fence, the index of the line that closes it.
+
+    Read from the end, keeping only the closers below that can still be the
+    first match: one is dropped for a nearer one that is as long and no more
+    indented. The kept ones differ in length or indent, so they stay few.
+    """
+    ends: dict[int, int | None] = {}
+    below: dict[str, list[tuple[int, int, int]]] = {"`": [], "~": []}  # nearest first
+    for i in range(len(lines) - 1, -1, -1):
+        opener = _FENCE.match(lines[i])
+        if opener:
+            indent, fence = opener.groups()
+            ends[i] = next((j for j, ind, size in below[fence[0]]
+                            if size >= len(fence) and ind <= len(indent) + 3), None)
+        closer = _CLOSER.match(lines[i])
+        if closer:
+            indent, fence = closer.groups()
+            below[fence[0]] = [(i, len(indent), len(fence))] + [
+                c for c in below[fence[0]] if c[2] > len(fence) or c[1] < len(indent)]
+    return ends
 
 
 def _loose_lines(text: str):
     """(line number, line, may end the section); markers pair across containers."""
     lines = text.splitlines()
+    fences = _fence_ends(lines)
+    comment_ends: list[int | None] = [None] * len(lines)  # the next line with `-->`
+    following = None
+    for i in range(len(lines) - 1, -1, -1):
+        comment_ends[i] = following
+        if "-->" in lines[i]:
+            following = i
     i = 0
     while i < len(lines):
-        end = None
         if _COMMENT.match(lines[i]):
             start = lines[i].index("<!--") + 2  # `<!-->` closes itself
-            if "-->" in lines[i][start:]:
-                end = i
-            else:
-                end = next((j for j in range(i + 1, len(lines)) if "-->" in lines[j]), None)
+            end = i if "-->" in lines[i][start:] else comment_ends[i]
         else:
-            opener = _FENCE.match(lines[i])
-            if opener:
-                end = _closing_line(lines, i, opener)
+            end = fences.get(i)
         if end is None:
             yield i + 1, lines[i], True
             i += 1
@@ -121,6 +144,8 @@ def _continued(line: str, stack: list[int]) -> tuple[int, str]:
 
     A container is the content width of a list item, or 0 for a block quote.
     """
+    if not line.strip():  # continues every list item down to the first quote
+        return (stack.index(0) if 0 in stack else len(stack)), ""
     for depth, width in enumerate(stack):
         if width:
             if line.startswith(" " * width):
@@ -137,8 +162,11 @@ def _continued(line: str, stack: list[int]) -> tuple[int, str]:
     return len(stack), line
 
 
-def _opened(rest: str, paragraph: bool) -> tuple[list[int], str]:
-    """The containers that start on this line, and what follows them."""
+def _opened(rest: str, paragraph: bool, room: int) -> tuple[list[int], str] | None:
+    """The containers that start on this line, and what follows them.
+
+    None if the line starts more than `room` of them.
+    """
     new: list[int] = []
     while not _rule(rest, paragraph):
         quote = _QUOTE_START.match(rest)
@@ -162,6 +190,8 @@ def _opened(rest: str, paragraph: bool) -> tuple[list[int], str]:
                 new.append(item.end() + 1)
                 rest = tail[1:]
         paragraph = False
+        if len(new) > room:
+            return None
     return new, rest
 
 
@@ -189,8 +219,9 @@ def _strict_lines(text: str):
     """(line number, line, may end the section); markers pair within their container.
 
     A fence or comment hides its lines only when it is closed inside the quote
-    or list item that opened it. Otherwise, and inside HTML blocks, every line
-    is shown and no `#` line ends the section.
+    or list item that opened it. Otherwise, inside HTML blocks and from a line
+    nested deeper than `_DEPTH`, every line is shown and no `#` line ends the
+    section.
     """
     lines = re.split(r"\r\n?|\n", text)  # Markdown's line ends, not `splitlines()`'s
     parsed = [line.expandtabs(4) for line in lines]
@@ -199,7 +230,12 @@ def _strict_lines(text: str):
     i = 0
     while i < len(lines):
         depth, rest = _continued(parsed[i], stack)
-        new, rest = _opened(rest, paragraph and depth == len(stack))
+        opened = _opened(rest, paragraph and depth == len(stack), _DEPTH - depth)
+        if opened is None:  # too deep to follow: nothing from here on is hidden
+            for j in range(i, len(lines)):
+                yield j + 1, lines[j], False
+            return
+        new, rest = opened
         blank = not rest.strip()
         starts_block = bool(_ATX.match(rest) or _BREAK.match(rest) or _block(rest, True))
         if paragraph and not new and not blank and not starts_block:
@@ -251,7 +287,7 @@ def _open_boxes(lines):
         box = _UNTICKED.match(line)
         if not box and bare == number - 1:
             box = _NEXT_LINE_BOX.match(line)
-        bare = number if _BARE.match(line) else 0
+        bare = number if _BARE.match(line) or _DEFINITION.match(line) else 0
         if level and box:
             yield number, (box.group(1) or "").strip() or "(empty item)"
 
@@ -279,8 +315,8 @@ def check_pr_body(body: str | None, draft: bool = False) -> ChecklistResult:
     """
     result = ChecklistResult()
     text = body or ""
-    has_req = re.search(r"^#{2,3}\s+.*requirements", text, re.I | re.M) is not None
-    has_acc = re.search(r"^#{2,3}\s+.*acceptance", text, re.I | re.M) is not None
+    has_req = _REQUIREMENTS.search(text) is not None
+    has_acc = _ACCEPTANCE.search(text) is not None
     if not has_req:
         result.violations.append(
             Violation(

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -239,4 +240,53 @@ def test_the_message_names_the_line():
     "<!--\n## Other\n- [ ] open",
 ])
 def test_unclear_structure_counts_as_open(acceptance):
+    assert "open" in failing(body(acceptance))
+
+
+# Review of #772: a body is at most 65,536 characters, and none may stall the gate.
+_SLOW = {
+    "stacked stars": "* " * 32000 + "a",
+    "stacked dashes": "- " * 32000 + "a",
+    "stacked dashes, then blank lines": "- " * 16000 + "a\n" + "\n" * 33000,
+    "nested items, then blank lines": "- " * 100 + "a\n" + "\n" * 65000,
+    "unclosed fences": "```x\n" * 13000,
+    "unclosed comments": "<!--\n" * 13000,
+    "spaces after a heading marker": "## " + " " * 65000 + "x",
+}
+
+
+@pytest.mark.parametrize("text", _SLOW.values(), ids=_SLOW)
+def test_a_large_body_is_read_in_time(text):
+    start = time.perf_counter()
+    check_pr_body(body(text))
+    check_pr_body(text)
+    assert time.perf_counter() - start < 10  # generous; quadratic reading took far longer
+
+
+_DEEP = 150  # past the nesting the second reading follows
+
+
+@pytest.mark.parametrize("acceptance", [
+    ">" * _DEEP + " ```\n\n- [ ] open\n\n```",
+    "- " * _DEEP + "a\n\n> ```\n\n- [ ] open\n\n```",
+    "- " * _DEEP + "a\n\n```\n- [ ] open\n```",  # shown as code, but no longer followed
+    "- " * _DEEP + "[ ] open",
+])
+def test_too_deep_counts_as_open(acceptance):
+    assert "open" in failing(body("- [x] done\n" + acceptance))
+
+
+def test_too_deep_does_not_end_the_section():
+    failing(body(">" * _DEEP + " a\n\n## Other\n- [ ] open"))
+
+
+def test_ordinary_nesting_is_still_followed():
+    assert not check_pr_body(body("- " * 30 + "a\n\n```\n- [ ] code\n```")).violations
+
+
+@pytest.mark.parametrize("acceptance", [
+    "- [a]: /u\n  [ ] open",
+    "> - [a]: /u\n>   [ ] open",
+])
+def test_box_after_a_link_definition(acceptance):
     assert "open" in failing(body(acceptance))
