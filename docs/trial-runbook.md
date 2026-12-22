@@ -97,6 +97,26 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   recorded as a defect instead. A run is counted before it starts; after three on
   one head without a completed one the run stops with `budget_exhausted` and
   starts no further reviewer. A usage limit gives the count back.
+- **Station upgraded during a feature (#776).** You can upgrade the station and run
+  `apipe run` again; do not upgrade the feature's worktree. A role file there is
+  accepted when it equals the station's rendering, or when the working file, the
+  index and `HEAD` all equal the same path at the base commit the controller
+  recorded for the feature (line endings aside, a symbolic link never). The run
+  then goes on with one `note:` naming those roles and the base commit; the note is
+  printed with the run's result. The worker keeps the base commit's role file
+  (`claude --agent` reads the worktree); the reviewer's verdict format comes from
+  the station's prompt. The run stops with `agent_role_preflight_failed` for a role
+  changed after the base, a missing role, a base commit that is unknown or cannot
+  be read, or a base that is not an ancestor of `HEAD`; restore the file as the
+  message says, or render this station's roles with `apipe agent init --force` and
+  commit them. A role that a newer station adds is reported missing. `apipe agent
+  doctor` still reports older roles as misconfigured.
+  The upgrade can also stop a feature elsewhere, and the belt does not migrate
+  these: a newer contract `schema_version` (no migration; re-plan), new required
+  sections in a testing skill the target keeps in its own `skills/`
+  (`INVALID_SKILL`), and a change to which files the frozen harness covers
+  (`frozen_oracle_modified`). The guard that the worktree's hooks call is always
+  the installed station's.
 - **Testing skills.** The `testing-*` skills come from the target's `skills/`, else
   from the pipeline's source checkout, else from the installed wheel. If none has
   them the run exits 2 with `testing_skills_missing` and the paths it looked at,

@@ -357,12 +357,14 @@ class RunResult:
 
 
 def check_preflight(preflight: Callable[[str, Path], dict], harness: str, project: Path) -> tuple[str, ...]:
-    """Refuse on missing/misconfigured agent roles; return notes for unknown ones."""
+    """Refuse on missing/misconfigured agent roles; return notes for unknown and accepted older ones."""
     report = preflight(harness, project)
     bad = [f"{kind}: {', '.join(report.get(kind) or [])}" for kind in ("missing", "misconfigured") if report.get(kind)]
     if bad:
-        raise BeltConfigError("agent_role_preflight_failed", "; ".join(bad))
-    return tuple(f"unknown agent role {r!r} (not a pipeline role)" for r in report.get("unknown") or [])
+        advice = [report["advice"]] if report.get("advice") else []
+        raise BeltConfigError("agent_role_preflight_failed", "; ".join(bad + advice))
+    return (*(report.get("notes") or ()),
+            *(f"unknown agent role {r!r} (not a pipeline role)" for r in report.get("unknown") or []))
 
 
 def _gh_probe(argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -1699,7 +1701,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                 f"the belt starts workers and verification under a process supervisor, which is not available: "
                 f"{supervisor.capabilities().get('reason')}. It needs Linux with a child subreaper; no worker was started")
         controller = Controller(args.db, process_supervisor=supervisor)
-        recorded = str(controller.get_feature(args.feature).get("canonical_worktree") or "")
+        feature = controller.get_feature(args.feature)
+        recorded = str(feature.get("canonical_worktree") or "")
         if not recorded or not Path(recorded).is_dir():
             raise BeltConfigError("worktree_missing",
                                   f"feature {args.feature} has no existing recorded worktree ({recorded!r})")
@@ -1716,6 +1719,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
         for note in getattr(controller, "stranded_hold_notes", []):
             print(f"apipe run: {note}", file=sys.stderr)
         report = agent_render.validate(args.harness, project)
+        if args.harness == "claude":  # #776: an upgraded station accepts the roles the feature started with
+            report = agent_render.accept_base_roles(project, report, str(feature.get("base_sha") or ""))
         check_preflight(lambda *_: report, args.harness, project)
         state_dir = args.db.resolve().parent / "belt"
         worker_hours = getattr(args, "worker_wait_hours", DEFAULT_WAIT_HOURS)
