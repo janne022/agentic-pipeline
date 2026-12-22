@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -24,6 +25,7 @@ from .controller import Controller, ControllerError
 from .traceability import TraceError, build_ledger
 
 PAGE = Path(__file__).with_name("local_board.html")
+WIDGET_PAGE = Path(__file__).with_name("local_widget.html")
 MAX_BODY = 65536
 
 
@@ -157,6 +159,262 @@ def board_event(event):
     )}
 
 
+#: A run with no recorded progress for this long is shown as stalled (#748).
+STALL_AFTER_SECONDS = 20 * 60
+#: This many schedule requests in a row that selected nothing, with no worker lease, are a stall at once.
+EMPTY_SCHEDULES_STALL = 3
+WIDGET_EVENT_WINDOW = 1000
+WIDGET_EVENTS_SHOWN = 5
+WIDGET_OTHERS_SHOWN = 10
+
+WIDGET_STEPS = (("worker", "Worker"), ("verification", "Verification"), ("ci", "CI"),
+                ("review", "Review"), ("merge", "Merge decision"))
+_CLOSED_STATES = {"LANDED_VERIFIED": "Landed", "CANCELLED": "Cancelled", "SUPERSEDED": "Superseded"}
+_STATE_STEP = {"INTEGRATION_READY": "ci", "CI_WAIT": "ci", "QA_READY": "review", "QA_DEFECTS": "review",
+               "QA_APPROVED": "merge", "MERGE_READY": "merge", "MERGING": "merge", "MERGE_RETRY": "merge",
+               "LANDED_VERIFIED": "merge"}
+_OWNER_STATES = {
+    "DRAFT": "The contract is not approved yet.",
+    "CONTRACT_APPROVED": "The contract is approved but the feature has not been made ready.",
+    "PAUSED": "The feature is paused.",
+    "BLOCKED_EXTERNAL": "The feature is blocked on something outside the pipeline.",
+    "QA_APPROVED": "Review is recorded as approved. The merge is your decision.",
+    "MERGE_READY": "The feature is recorded as ready to merge. The merge is your decision.",
+}
+#: Events that repeat without moving the run on, so they never reset the stall clock.
+_NOT_PROGRESS = ("RUN_TRACE_NOTE", "FEATURE_CARD_UPDATED", "FINAL_QA_REFUSED")
+_EVENT_TEXT = {
+    "FEATURE_CREATED": "Feature created",
+    "FEATURE_CARD_UPDATED": "Title or description edited",
+    "CONTRACT_APPROVED": "Contract approved",
+    "MODEL_ROUTED": "Model chosen for the worker",
+    "MODEL_DISPATCH_ROUTED": "Worker dispatch recorded",
+    "MILESTONE_SCHEDULED": "Milestone scheduled",
+    "MILESTONE_LEASE_ACQUIRED": "Worker took the milestone",
+    "MILESTONE_LEASE_EXPIRED": "Worker lease expired",
+    "MILESTONE_CHECKPOINTED": "Worker saved a checkpoint",
+    "RUN_EXITED_WITHOUT_TERMINAL": "Worker run ended without a result",
+    "REQUEST_MILESTONE_VERIFICATION": "Verification requested",
+    "MILESTONE_VERIFIED": "Milestone verified",
+    "EVIDENCE_INVALIDATED_BY_MUTATION": "Source changed; earlier evidence dropped",
+    "CI_NOTIFICATION_PROCESSED": "CI result recorded",
+    "FINAL_QA_ELIGIBLE": "Ready for review",
+    "FINAL_QA_REFUSED": "Review admission refused",
+    "REVIEW_APPROVED": "Review approved",
+    "REVIEW_INCONCLUSIVE": "Review inconclusive",
+    "SUBSTANTIVE_DEFECT_RECORDED": "Review found defects",
+    "REPAIR_RECORDED": "Repair recorded",
+    "TARGETED_VERIFICATION_RECORDED": "Repair approved by review",
+    "TARGETED_VERIFICATION_FAILED": "Repair rejected by review",
+    "RELEASE_MERGE_REQUESTED": "Merge requested",
+    "RELEASE_MERGED": "Merge recorded",
+    "RELEASE_MERGE_REFUSED": "Merge refused",
+    "LANDING_VERIFIED": "Landing verified",
+    "BLOCKED_EXTERNAL": "Blocked on an external prerequisite",
+}
+
+
+def _parse_time(value):
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _empty_schedule(event):
+    return event["event_type"] == "MILESTONE_SCHEDULED" and not event["milestone_id"]
+
+
+def _last_progress(events):
+    """The newest event that moved the run on (oldest first input), and the empty schedules after it."""
+    last, scheduled = None, None
+    empty = 0
+    for event in events:
+        if _empty_schedule(event):
+            empty += 1
+            continue
+        if event["event_type"] in _NOT_PROGRESS:
+            continue
+        if event["event_type"] == "MILESTONE_SCHEDULED":
+            if scheduled == event["milestone_id"]:
+                continue  # the same milestone again with nothing in between
+            scheduled = event["milestone_id"]
+        else:
+            scheduled = None
+        last, empty = event, 0
+    return last, empty
+
+
+def _duration(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours} h {minutes} min"
+    return f"{hours // 24} days"
+
+
+def widget_state(feature, events, now):
+    """What the widget says about one feature: step, verdict and why. Pure: no database, no clock.
+
+    ``feature`` is a ``board_feature`` result, ``events`` are ``board_event`` results oldest first
+    and ``now`` is an aware datetime. ``verdict`` is ``moving``, ``waiting``, ``stalled``,
+    ``owner`` or ``finished``. It reports records only, never whether a process is alive."""
+    state, ci, qa = feature["feature_state"], feature["ci_state"], feature["qa_state"]
+    milestones = sorted(feature["milestones"].values(), key=lambda m: m["ordinal"])
+    states = [m["state"] for m in milestones]
+    leased = bool(feature["active_leases"])
+
+    step = _STATE_STEP.get(state)
+    if step is None:
+        if "VERIFYING" in states:
+            step = "verification"
+        elif states and all(s == "VERIFIED" for s in states):
+            step = "ci"
+        else:
+            step = "worker"
+    problem = (state in ("QA_DEFECTS", "MERGE_RETRY", "BLOCKED_EXTERNAL")
+               or (step == "ci" and ci in ("FAILED", "CANCELLED", "STALE"))
+               or (step == "worker" and any(s in ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL") for s in states)))
+
+    progress, empty = _last_progress(events)
+    # Nothing but non-progress events in the window: the last progress is older than the oldest of them.
+    anchor = progress or (events[0] if events else None)
+    since = _parse_time(anchor["occurred_at"]) if anchor else None
+    age = max(0.0, (now - since).total_seconds()) if since else None
+    if since:
+        at = f"{since.astimezone(timezone.utc):%d %b %H:%M} UTC"
+        lasted = f"{'at least ' if progress is None else ''}{_duration(age)} (since {at})"
+        latest = f"Last progress {_duration(age)} ago, at {at}."
+    else:
+        lasted, latest = "an unknown time", "The time of the last progress is unknown."
+    loop = (f" {empty} schedule requests since then selected no milestone." if empty > 1 else "")
+
+    owner = None
+    direction = feature.get("product_direction") or {}
+    if state in _CLOSED_STATES:
+        pass
+    elif direction.get("required") and direction.get("state") != "approved":
+        owner = "The product direction is not approved."
+    elif state in _OWNER_STATES:
+        owner = _OWNER_STATES[state]
+    elif feature.get("feature_dependencies"):
+        owner = "It depends on another feature that has no trusted completion yet."
+    elif feature.get("worktree_hold"):
+        owner = "The worktree is held: " + feature["worktree_hold"]
+    elif "BLOCKED_EXTERNAL" in states:
+        owner = "A milestone is blocked on something outside the pipeline."
+
+    if state in _CLOSED_STATES:
+        verdict, headline, reason = "finished", _CLOSED_STATES[state], f"Nothing left to do. {latest}"
+        problem = False
+    elif owner:
+        verdict, headline, reason = "owner", "Waiting for you", f"{owner} No recorded progress for {lasted}.{loop}"
+    elif empty >= EMPTY_SCHEDULES_STALL and not leased:
+        verdict, headline = "stalled", "Stalled"
+        reason = (f"No recorded progress for {lasted}. {empty} schedule requests since then selected no "
+                  "milestone, and repeating them is not progress.")
+    elif age is not None and age >= STALL_AFTER_SECONDS:
+        verdict, headline = "stalled", "Stalled"
+        what = {"worker": ("A worker lease is recorded, but there has been" if leased
+                           else "No worker lease is recorded and there has been"),
+                "verification": "Verification has had", "ci": "The CI step has had",
+                "review": "The review has had", "merge": "The merge has had"}[step]
+        reason = f"{what} no recorded progress for {lasted}. The limit is {_duration(STALL_AFTER_SECONDS)}.{loop}"
+    elif step == "ci" and not problem and ci != "SUCCESS":
+        verdict, headline = "waiting", "Waiting for CI"
+        reason = f"The controller has no passing CI record yet. {latest}"
+    else:
+        verdict, headline, reason = "moving", "Moving", latest + loop
+        if state == "QA_DEFECTS":
+            headline = "Review found defects"
+        elif state == "MERGE_RETRY":
+            headline = "Merge retry"
+        elif problem and step == "ci":
+            headline = f"CI is recorded as {ci.lower()}"
+        elif problem:
+            headline = "Moving, after a failed attempt"
+
+    current = [key for key, _ in WIDGET_STEPS].index(step)
+    steps = []
+    for index, (key, label) in enumerate(WIDGET_STEPS):
+        if state == "LANDED_VERIFIED" or index < current:
+            mark = "done"
+        elif index > current:
+            mark = "todo"
+        elif state in ("CANCELLED", "SUPERSEDED"):
+            mark = "todo"
+        else:
+            mark = "problem" if problem or verdict == "stalled" else "current"
+        steps.append({"key": key, "label": label, "state": mark})
+
+    return {"verdict": verdict, "headline": headline, "reason": reason, "step": step, "steps": steps,
+            "since": anchor["occurred_at"] if anchor else None,
+            "age_seconds": None if age is None else int(age), "worker_active": leased,
+            "milestones_verified": states.count("VERIFIED"), "milestones_total": len(states),
+            "ci_state": ci, "qa_state": qa}
+
+
+def _event_lines(events):
+    """The latest events in plain words, newest first, with repeats folded into one counted line."""
+    lines = []
+    for event in reversed(events):
+        if _empty_schedule(event):
+            text = "Asked for the next milestone; none was ready"
+        else:
+            text = _EVENT_TEXT.get(event["event_type"], event["event_type"].replace("_", " ").capitalize())
+            if event["milestone_id"]:
+                text += f" ({event['milestone_id']})"
+        if lines and lines[-1]["text"] == text:
+            lines[-1]["count"] += 1
+        elif len(lines) == WIDGET_EVENTS_SHOWN:
+            break
+        else:
+            lines.append({"text": text, "occurred_at": event["occurred_at"], "count": 1})
+    return lines
+
+
+def _pr_url(repository, number):
+    if (type(number) is not int or number <= 0 or not isinstance(repository, str)
+            or not re.fullmatch(r"(?!\.)[A-Za-z0-9_.-]+/(?!\.)[A-Za-z0-9_.-]+", repository)):
+        return None
+    return f"https://github.com/{repository}/pull/{number}"
+
+
+def _widget_entry(controller, feature_id, now):
+    """board_feature plus board_event, so nothing private reaches the widget payload."""
+    state = controller.get_feature(feature_id)
+    events = [board_event(e) for e in controller.list_events(feature_id, limit=WIDGET_EVENT_WINDOW)]
+    feature = board_feature(state, controller)
+    return state, feature, events, widget_state(feature, events, now)
+
+
+def widget_payload(controller, now):
+    """The bounded, allow-listed answer of ``GET /api/widget``. Run ids are left out: the belt's
+    recovered run ids contain the lease id."""
+    newest = []
+    for card in controller.list_feature_cards():
+        tail = controller.list_events(card["feature_id"], limit=1)
+        newest.append((tail[-1]["seq"] if tail else 0, card["feature_id"]))
+    ordered = [feature_id for _, feature_id in sorted(newest, reverse=True)]
+    main, others = None, []
+    for feature_id in ordered[:1 + WIDGET_OTHERS_SHOWN]:
+        state, feature, events, view = _widget_entry(controller, feature_id, now)
+        entry = {"feature_id": feature_id, "title": feature["card"]["title"][:200],
+                 "verdict": view["verdict"], "headline": view["headline"]}
+        if main is None:
+            url = _pr_url(feature["repository"], state["pr_number"])
+            main = {**entry, **view, "repository": feature["repository"], "pr_url": url,
+                    "pr_number": state["pr_number"] if url else None,
+                    "workers": [str(lease["worker_id"])[:80] for lease in feature["active_leases"]],
+                    "events": _event_lines(events)}
+        else:
+            others.append(entry)
+    return {"main": main, "others": others, "more": max(0, len(ordered) - 1 - len(others))}
+
+
 def is_controller_database(path: Path) -> bool:
     """Inspect existing schema without initializing or altering another database."""
     try:
@@ -219,6 +477,10 @@ class BoardHandler(BaseHTTPRequestHandler):
         if path == "/":
             page = PAGE.read_text(encoding="utf-8").replace("__BOARD_TOKEN__", self.server.token)
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/widget":
+            return self._send(200, WIDGET_PAGE.read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/widget":
+            return self._send(200, widget_payload(self.server.controller, datetime.now(timezone.utc)))
         if path == "/api/cards":
             return self._send(200, {"cards": self.server.controller.list_feature_cards()})
         if path.startswith("/api/cards/") and path.endswith("/history"):
@@ -268,7 +530,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError
             path = urlsplit(self.path).path
-            if path.endswith("/history"):
+            if path.endswith("/history") or path in ("/widget", "/api/widget"):
                 return self._send(405, {"error": "read_only"})
             action_match = _ACTION_PATH.fullmatch(path)
             if action_match:
