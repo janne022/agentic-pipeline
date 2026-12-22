@@ -22,8 +22,8 @@ READ_ONLY = sorted(n for n, r in agent_roles.load_manifest().items() if r["acces
 PLANTED = "planted-by-worker"
 FLAGS = ("--restricted", "--disable-slash-commands", "--strict-mcp-config")
 #: inherited variables that would load project files again, or switch the guard hook off
-REMOVED = ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE",
-           "PIPELINE_GUARD_DISABLE", "PYTHONPATH", "PYTHONHOME", "BASH_ENV", "ENV")
+REMOVED = ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE",  # g0:allow:secrets #781 variable names
+           "PIPELINE_GUARD_DISABLE", "PYTHONPATH", "PYTHONHOME", "BASH_ENV", "ENV")  # g0:allow:secrets #781 variable names
 
 
 def trusted() -> dict:
@@ -49,7 +49,7 @@ def assert_isolated(argv, env, project):
     assert head.count("--settings") == 1 and json.loads(flag(head, "--settings")) == trusted()
     assert "--mcp-config" not in head and "--agent" not in head and "--add-dir" not in head
     assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
-    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"  # g0:allow:secrets #781 variable names
     assert not set(REMOVED) & set(env)
     if install_claude.install_mode() == "checkout":
         assert env["APIPE_HOME"] == str(install_claude.running_checkout())
@@ -150,7 +150,7 @@ MISSING = {
     "empty settings": _replace("--settings", "{}"),
     "no CLAUDE.md switch": _env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", None),
     "CLAUDE.md on": _env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "0"),
-    "no auto memory switch": _env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None),
+    "no auto memory switch": _env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None),  # g0:allow:secrets #781 variable names
     **{f"inherited {name}": _env(name, "1") for name in REMOVED},
 }
 

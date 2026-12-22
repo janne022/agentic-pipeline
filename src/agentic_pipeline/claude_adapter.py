@@ -50,11 +50,11 @@ SETTING_SOURCES = "project,local"  # write roles
 MIN_CLAUDE_VERSION = (2, 1, 248)
 REVIEWER_SETTING_SOURCES = "user"
 REVIEWER_FLAGS = ("--restricted", "--disable-slash-commands", "--strict-mcp-config")
-REVIEWER_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+REVIEWER_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}  # g0:allow:secrets #781 variable names
 # Inherited variables that load project files again, switch hooks or the guard off, or make the guard hook's
 # interpreter or shell read code by a path the worktree can answer.
 REVIEWER_REMOVED_ENV = (
-    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE",  # g0:allow:secrets #781 variable names
     "PIPELINE_GUARD_DISABLE", "PYTHONPATH", "PYTHONHOME", "BASH_ENV", "ENV")  # g0:allow:secrets #781 variable names
 DEFAULT_MAX_TURNS = 50
 DEFAULT_TIMEOUT_SECONDS = 3600.0
