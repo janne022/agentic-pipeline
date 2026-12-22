@@ -64,7 +64,8 @@ oracle_correction      ``plan_retry`` says ``test_correction_required``, or an e
 Waiting (exit 3) is not a stop: a worker still running after ``max_observe_polls`` or CI
 still pending after ``max_ci_polls`` (``apipe run`` sets them from ``--worker-wait-hours`` and
 ``--ci-wait-hours``, 4 hours each by default). Exit codes: 0 merge decision, 1 stop, 3 waiting or a
-worktree hold, 2 configuration error (``BeltConfigError``, including ``gh_unsuitable``, #744).
+worktree hold, 2 configuration error (``BeltConfigError``, including ``gh_unsuitable``, #744, and
+``claude_unsuitable``, #781).
 
 Process supervision (#666)
 --------------------------
@@ -107,6 +108,7 @@ from typing import Any, Callable, Protocol
 
 from . import agent_render, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
+from .claude_adapter import MIN_CLAUDE_VERSION
 from .controller import Controller, ControllerError
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
@@ -350,6 +352,31 @@ def check_gh(run: Callable[[list[str]], subprocess.CompletedProcess[str]] = _gh_
         lines = []  # the version is only for the message; the refusal stands
     version = (lines or ["unknown"])[0]
     raise BeltConfigError("gh_unsuitable", f"{path} (found version: {version}) has no `gh api --slurp` option; {advice}")
+
+
+def check_claude(run: Callable[[list[str]], subprocess.CompletedProcess[str]] = _gh_probe) -> None:
+    """#781: refuse a Claude Code without ``--restricted``; the reviewer is never started with less."""
+    needed = ".".join(map(str, MIN_CLAUDE_VERSION))
+    path, found = shutil.which("claude"), "none"
+    why = "no claude on PATH"
+    if path is not None:
+        found = "unreadable"
+        try:
+            done = run([path, "--version"])
+        except subprocess.TimeoutExpired:
+            why = f"{path}: `claude --version` timed out"
+        except (OSError, subprocess.SubprocessError) as exc:
+            why = f"{path} could not be run ({type(exc).__name__})"
+        else:
+            version = re.match(r"\s*(\d+)\.(\d+)\.(\d+)\b", done.stdout or "")
+            why = f"{path}: `claude --version` exited {done.returncode}" if done.returncode else path
+            if done.returncode == 0 and version:
+                if tuple(map(int, version.groups())) >= MIN_CLAUDE_VERSION:
+                    return
+                found = ".".join(version.groups())
+    raise BeltConfigError("claude_unsuitable", f"{why} (found version: {found}); the reviewer session needs "
+                                               f"`claude --restricted`, Claude Code {needed} or later. Update "
+                                               f"Claude Code and put it first on PATH; no worker was started")
 
 
 DEFAULT_QUOTA = {"max_calls": 400, "max_wall_time_seconds": 14400.0, "max_tokens": 2_000_000}
@@ -1403,6 +1430,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                                   f"--project {args.project} is not the feature's worktree {project}; "
                                   f"run from there or omit --project")
         check_gh()  # #744: before a hold is released or a worker can start
+        if args.harness == "claude":
+            check_claude()  # #781: likewise
         for rel in controller.release_stranded_worker_holds(args.feature, actor="belt"):  # #735: only on proof
             ended = ", ".join("pid %s (%s)" % (w["pid"], w["how"]) for w in rel["workers"])
             print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: recorded worker {ended} ended",

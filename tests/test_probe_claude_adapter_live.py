@@ -22,14 +22,14 @@ def load_probe():
 
 
 class CompletingTransport(FakeClaudeTransport):
-    def launch(self, argv, cwd):
-        super().launch(argv, cwd)
+    def launch(self, argv, cwd, env=None):
+        super().launch(argv, cwd, env)
         self.complete()
 
 
 class StillRunningTransport(CompletingTransport):
-    def launch(self, argv, cwd):
-        super().launch(argv, cwd)
+    def launch(self, argv, cwd, env=None):
+        super().launch(argv, cwd, env)
         self.code = None  # result event delivered, process not yet gone
 
 

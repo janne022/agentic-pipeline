@@ -33,8 +33,8 @@ class PidClaude(FakeClaude):
         transport.pid = self.pid
         outer = self
 
-        def launch(argv, cwd):
-            FakeClaudeTransport.launch(transport, argv, cwd)
+        def launch(argv, cwd, env=None):
+            FakeClaudeTransport.launch(transport, argv, cwd, env)
             if outer.finish:
                 transport.complete(outer.finish)
 

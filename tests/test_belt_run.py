@@ -268,6 +268,7 @@ class _CliRig:
         monkeypatch.setattr(belt, "Controller", lambda db, **kw: self.rig.ctrl)
         monkeypatch.setattr(belt, "make_supervisor", _StubSupervisor)  # the real one makes pytest a subreaper
         monkeypatch.setattr(belt, "check_gh", lambda: None)  # no real gh
+        monkeypatch.setattr(belt, "check_claude", lambda: None)  # no real claude
         monkeypatch.setattr(belt.agent_render, "validate", lambda *_: self.rig.preflight_result)
 
         def factory(project, state_dir=None, **_):
