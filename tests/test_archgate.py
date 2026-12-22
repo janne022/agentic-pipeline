@@ -252,18 +252,92 @@ def test_dynamic_python_import_is_listed_as_not_checked(tmp_path):
     assert "not checked: pkg/api/views.py:2 (dynamic import)" in notes
 
 
-def test_unparsable_python_file_is_listed_not_checked(tmp_path):
+def assert_could_not_check(violations: list[str], path: str) -> None:
+    assert len(violations) == 1, violations
+    assert violations[0].startswith(f"GATE:architecture:{path}:0: ")
+    assert "could not be checked" in violations[0] and "does not parse" in violations[0]
+
+
+def test_changed_unparsable_python_file_in_scope_fails(tmp_path):
     repo = build(tmp_path)
     changed = change(repo, {"pkg/api/views.py": "from pkg.core.models import Model\ndef (:\n"})
-    _, notes = gate(repo, changed)
+    violations, notes = gate(repo, changed)
+    assert_could_not_check(violations, "pkg/api/views.py")
     assert "not checked: pkg/api/views.py (unparsable)" in notes
+
+
+def test_changed_unparsable_python_file_guesses_no_fallback_edges(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "from pkg.legacy.old import OLD\ndef (:\n"})
+    violations, notes = gate(repo, changed)
+    assert_could_not_check(violations, "pkg/api/views.py")
+    assert any("0 breach(es) at head" in n for n in notes)
+
+
+def test_changed_unparsable_file_in_an_independent_group_only_fails(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/feat_a/a.py": "def (:\n"})
+    violations, _ = gate(repo, changed)
+    assert_could_not_check(violations, "pkg/feat_a/a.py")
+
+
+def test_changed_unparsable_file_in_a_forbidden_from_only_fails(tmp_path):
+    contracts = CONTRACTS.replace('from: ["pkg/api/**"]', 'from: ["pkg/api/**", "tools/**"]')
+    repo = build(tmp_path, {".apipe/pipeline.yaml": contracts, "tools/x.py": "X = 1\n"})
+    changed = change(repo, {"tools/x.py": "def (:\n"})
+    violations, _ = gate(repo, changed)
+    assert_could_not_check(violations, "tools/x.py")
+
+
+def test_changed_unparsable_file_outside_every_contract_does_not_fail(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"tools/x.py": "def (:\n", "pkg/legacy/old.py": "def (:\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert "not checked: tools/x.py (unparsable)" in notes
+    assert "not checked: pkg/legacy/old.py (unparsable)" in notes
 
 
 def test_unparsable_python_file_unchanged_is_not_listed(tmp_path):
     repo = build(tmp_path, {"pkg/core/broken.py": "def (:\n"})
     changed = change(repo, {"pkg/api/views.py": "from pkg.core.models import Model\n"})
-    _, notes = gate(repo, changed)
+    violations, notes = gate(repo, changed)
+    assert violations == []
     assert not any("unparsable" in n for n in notes)
+
+
+def test_unchanged_unparsable_file_keeps_the_extractor_edges(tmp_path):
+    repo = build(tmp_path, {"pkg/api/broken.py": "from pkg.legacy.old import OLD\ndef (:\n"})
+    changed = change(repo, {"pkg/core/extra.py": "X = 1\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert any("baseline: 1 existing breach(es)" in n for n in notes)
+    all_violations, _ = gate(repo, changed, all_breaches=True)
+    assert len(all_violations) == 1 and "pkg/api/broken.py:1" in all_violations[0]
+
+
+def test_repairing_an_unparsable_file_keeps_its_old_breach_a_baseline(tmp_path):
+    repo = build(tmp_path, {"pkg/api/views.py": "from pkg.legacy.old import OLD\ndef (:\n"})
+    changed = change(repo, {"pkg/api/views.py": "from pkg.legacy.old import OLD\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert any("baseline: 1 existing breach(es)" in n for n in notes)
+
+
+def test_python_file_with_a_byte_order_mark_parses(tmp_path):
+    repo = build(tmp_path)
+    changed = change(repo, {"pkg/api/views.py": "\ufefffrom pkg.core.models import Model\n"})
+    violations, notes = gate(repo, changed)
+    assert violations == []
+    assert not any("unparsable" in n for n in notes)
+
+
+def test_module_command_fails_on_a_changed_unparsable_non_ascii_path(tmp_path, monkeypatch, capsys):
+    repo = build(tmp_path)
+    change(repo, {"pkg/api/vy\u00e9.py": "def (:\n"})
+    monkeypatch.chdir(repo)
+    assert archgate.main(["--base", "main"]) == 1
+    assert "could not be checked" in capsys.readouterr().out
 
 
 def test_typescript_require_literal_is_an_edge_and_fails(tmp_path):

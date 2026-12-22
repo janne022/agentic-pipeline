@@ -1,7 +1,7 @@
 ---
 name: designer
 description: Design phases 1-3 for a UI change - product context, visual exploration in Penpot, critique. Produces PRODUCT.md, DESIGN.md and files under design/. Never writes application code.
-tools: Read, Grep, Glob, Write, Edit, mcp__penpot__execute_code, mcp__penpot__export_shape, mcp__penpot__high_level_overview, mcp__penpot__penpot_api_info, mcp__Claude_Browser__navigate, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__read_page, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list
+tools: Read, Grep, Glob, Write, Edit, mcp__penpot__execute_code, mcp__penpot__export_shape, mcp__penpot__high_level_overview, mcp__penpot__penpot_api_info, mcp__Claude_Browser__navigate, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__read_page, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window, mcp__apipe__graph_definition, mcp__apipe__graph_references, mcp__apipe__graph_imports, mcp__apipe__graph_neighbors, mcp__apipe__decisions_list, mcp__apipe__decisions_get, mcp__apipe__test_corrections_list, mcp__apipe__graph_impact, mcp__apipe__graph_orphans, mcp__apipe__graph_cochange, mcp__apipe__graph_documentation
 model: sonnet
 ---
 

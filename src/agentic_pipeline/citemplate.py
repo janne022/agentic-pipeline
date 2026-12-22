@@ -1,7 +1,7 @@
 """citemplate — `apipe ci-template`: generate .github/workflows/pipeline.yml.
 
 One job per gate; job names EXACTLY the canonical names (C1). Triggers:
-pull_request (opened/synchronize/reopened/edited) + push to default_branch. The push
+pull_request (opened/synchronize/reopened/edited/ready_for_review) + push to default_branch. The push
 variant omits pr-checklist (expressed as a job-level `if` condition).
 ONE checkout per job, followed by a targeted history fetch for diff gates, then
 per-stack setup steps; timeout-minutes from the GateSpec.
@@ -23,6 +23,7 @@ from typing import Any
 
 import yaml
 
+from .decisions import record_paths
 from .supplychain import LOCKFILES as NODE_LOCKFILES
 
 # The stacks this generator emits CI setup steps for. The README's `## Stacks`
@@ -493,6 +494,31 @@ def _release_gate_steps(name: str, source) -> list[dict[str, Any]]:
     ]
 
 
+def _has_decision_records(repo_root: Path | None) -> bool:
+    """Whether any `docs/decisions/*.md` opens frontmatter, valid or not."""
+    if repo_root is None:
+        return False
+    return any(p.read_bytes().startswith(b"---") for p in record_paths(repo_root))
+
+
+def _decision_records_step(release: bool, self_hosted: bool) -> dict[str, Any]:
+    """Fail on an invalid record or a stale `.apipe/decisions.json` (#335).
+
+    Follows the gate steps: the pinned wheel in release mode (fetched by the
+    step before), the vendored module otherwise (pyyaml set up the same way).
+    """
+    step: dict[str, Any] = {"name": "Check decision records"}
+    if release:
+        step["env"] = {"APIPE_GATE_WHEEL": "${{ steps.gatewheel.outputs.wheel }}"}
+        step["run"] = 'uvx --from "$APIPE_GATE_WHEEL" --python 3.12 apipe decisions check'
+        return step
+    run = "python -B .apipe/pipeline/decisionscheck.py"
+    if self_hosted:
+        run = f"uv run --no-project --python 3.12 --with {PYYAML_PIN} {run}"
+    step["run"] = run
+    return step
+
+
 def _diff_source_step() -> list[dict[str, Any]]:
     """Name the diff for the CI run and fetch the ref it names.
 
@@ -627,6 +653,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     gate_source = getattr(manifest, "gate_source", None)
     release = gate_source if gate_source is not None and gate_source.mode == "release" else None
     _, uv_ref, uv_version = _repo_actions(repo_root)
+    has_records = _has_decision_records(repo_root)
 
     jobs: dict[str, Any] = {}
     for gate in plan:
@@ -707,6 +734,8 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
                     "name": "Compose up/down handled by the runner",
                     "run": "true",
                 })
+        if name == "decision-citation" and has_records:
+            steps.append(_decision_records_step(release is not None, self_hosted))
         if fork_guard:
             # A fork PR carries its own .apipe/pipeline/ gate code; on a
             # self-hosted runner that would run on the owner's machine (#298).
@@ -735,7 +764,7 @@ def generate_workflow(manifest, repo_root: Path | None = None) -> str:
     document = {
         "name": "pipeline",
         "on": {
-            "pull_request": {"types": ["opened", "synchronize", "reopened", "edited"]},
+            "pull_request": {"types": ["opened", "synchronize", "reopened", "edited", "ready_for_review"]},
             "push": {"branches": [default_branch]},
         },
         "permissions": {"contents": "read"},

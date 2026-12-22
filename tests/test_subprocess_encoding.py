@@ -48,6 +48,7 @@ GIT_GH_VARIABLE = {
     ("model_routing.py", "policy_root"): "cmd is a git list built just above",
     ("handoff.py", "_default_runner"): "runs the gh argv handoff builds",
     ("belt_claude.py", "default_run"): "wrapper; every caller passes a git or gh argv",
+    ("belt.py", "_gh_probe"): "wrapper; check_gh passes a gh argv (#744)",
 }
 
 # Calls that may hold bytes that are not UTF-8 and are not checked (none: #558 gave the

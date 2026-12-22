@@ -219,6 +219,32 @@ def test_an_empty_invariant_layer_of_an_earlier_milestone_stops_without_burning_
     assert len(run.implementer.starts) == 2  # M1's and M2's own runs; none for the failure
 
 
+@pytest.mark.parametrize("ids", [[], [" "]])
+def test_an_invalid_oracle_of_an_earlier_milestone_without_case_ids_stops_and_charges_nothing(tmp_path, ids):
+    """#742: the controller refuses an oracle failure without case ids, so the belt stops and files nothing."""
+    ctrl, run, repo = _rig(tmp_path)
+    real, calls = ctrl.run_independent_milestone_verification, []
+
+    def verify(fid, mid, **kw):
+        calls.append(mid)
+        if len(calls) == 2:  # M1 re-run on M2's head
+            return {"verification": {"passed": False, "failing_ids": ids, "oracle_invalid": True, "output": "bad oracle"}}
+        return real(fid, mid, **kw)
+
+    ctrl.run_independent_milestone_verification = verify
+    result = run.run(FID)
+    assert result.outcome == "decision" and result.decision.reason == "oracle_correction", result.render()
+    assert result.decision.milestone_id == "M1"
+    summary = result.decision.evidence["summary"]
+    assert "earlier milestone M1" in summary and _head(repo)[:12] in summary and "bad oracle" in summary, summary
+    assert ctrl.failure_attempts(FID, "M1") == [] and ctrl.failure_attempts(FID, "M2") == []
+    assert len(run.implementer.starts) == 2  # M1's and M2's own runs; none for the failure
+    # resume: M1 is verified again (the oracle is fine now), no worker is needed
+    again = run.run(FID)
+    assert again.outcome == "merge_decision", again.render()
+    assert len(run.implementer.starts) == 2 and calls == ["M1", "M1", "M1", "M2"]
+
+
 def _flag_second_verification(ctrl, **flags):
     """M1's re-run on M2's head (the second verification) returns a failure carrying ``flags``."""
     real, calls = ctrl.run_independent_milestone_verification, []

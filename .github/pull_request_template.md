@@ -5,7 +5,9 @@
 ## Acceptance
 
 <!-- evidence that each requirement holds: commands run, outputs, links.
-     Graph changes: state the exact head SHA the graph tests ran on. -->
+     Graph changes: state the exact head SHA the graph tests ran on.
+     A ready (non-draft) PR with an unticked `- [ ]` item here fails pr-checklist:
+     tick what you verified, move what cannot be ticked out of this section. -->
 
 ## Decisions
 
