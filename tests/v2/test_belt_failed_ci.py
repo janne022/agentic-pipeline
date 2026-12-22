@@ -6,12 +6,14 @@ On main before #756 the first of these runs never ended: the belt observed the s
 """
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
 
+import test_belt_reverify
 from agentic_pipeline import belt
-from agentic_pipeline.controller import ControllerError
+from agentic_pipeline.controller import ControllerError, controller_cli_main
 from belt_fakes import FakeController
 from test_belt_repair import _head, _QA, _RepairWorker, _time_passes, _view
 from test_belt_reverify import FID, _rig
@@ -126,7 +128,8 @@ def test_a_spent_budget_stops(tmp_path):
     result = run.run(FID)
     assert "budget is spent" in _stopped(result, "budget_exhausted")
     assert run.implementer.starts == ["M1", "M2", FIX, FIX] and len(run.ci.heads) == 1 + belt.CI_FIX_RUNS
-    assert "resolve-failure-decision" in result.decision.needed
+    assert "Controller.resolve_failure_decision(" in result.decision.needed
+    assert "no CLI command" in result.decision.needed
     _stopped(run.run(FID), "budget_exhausted")
     assert len(run.implementer.starts) == 4 and not run.qa.heads
 
@@ -165,7 +168,7 @@ def test_a_fix_run_that_leaves_the_worktree_off_the_head_stops_without_a_second_
         else:
             tracked = subprocess.check_output(["git", "ls-files"], cwd=repo, text=True).split()[0]
             (repo / tracked).write_text("half done\n")
-        return {"state": "failed", "output": "not pushed", "infrastructure_error": True}
+        return {"state": "failed", "output": "not pushed"}
 
     run.implementer.observe = end_without_push
     for _ in range(2):
@@ -442,3 +445,194 @@ def test_a_usage_limit_that_left_the_worktree_changed_verifies_nothing(tmp_path)
     result = run.run(FID)
     assert result.outcome == "merge_decision", result.render()
     assert run.implementer.starts == ["M1", "M2", FIX, FIX]
+
+
+# -- what a stop says can be done (#756 F2) ---------------------------------------------------------------------
+
+def _independent(tmp_path, monkeypatch):
+    """The same two milestones, neither depending on the other."""
+    two = test_belt_reverify._two_milestones
+
+    def contract():
+        out = two()
+        for m in out["milestones"]:
+            m["depends_on"] = []
+        out.pop("contract_sha256", None)
+        return out
+
+    monkeypatch.setattr(test_belt_reverify, "_two_milestones", contract)
+
+
+def _stop_of(tmp_path, kind):
+    """A rig driven to one of the failed-CI stops."""
+    if kind == "repair":
+        ctrl, run, repo = _fix_rig(tmp_path, "DEFECTS_FOUND", "APPROVED", bad=0)
+
+        def observe(name, pr, real=run.ci.observe):
+            broken = (repo / "repair.txt").exists() and not (repo / "byhand.txt").exists()
+            run.ci.bad = 99 if broken else 0
+            return real(name, pr)
+
+        run.ci.observe = observe
+    else:
+        ctrl, run, repo = _fix_rig(tmp_path, bad=1, commit_fix=False)
+    result = run.run(FID)
+    assert result.outcome == "decision", result.render()
+    return ctrl, run, repo, result
+
+
+def _already_there(run, repo):
+    """Ordinary workers after a hand fix: the code is there, so they commit nothing."""
+    def start(task, role, context, ownership):
+        run.implementer.starts.append(task["milestone_id"])
+        run.implementer.runs[task["run_id"]] = _head(repo)
+        return {"run_id": task["run_id"], "milestone_id": task["milestone_id"]}
+
+    run.implementer.start = start
+
+
+def _invalidate_by_hand(ctrl, repo, needed, capsys):
+    """Commit by hand, then run the command the stop names, as written."""
+    command = re.search(r"apipe controller (invalidate-mutation .*?) and then apipe run", needed).group(1)
+    _commit(repo, "byhand.txt")
+    argv = command.replace("<pushed-head-sha>", _head(repo)).split()
+    assert controller_cli_main(["--db", str(ctrl.db_path), "--repo", str(repo), *argv]) == 0, capsys.readouterr()
+
+
+def test_the_command_a_stop_names_takes_a_hand_fix_to_a_merge_decision(tmp_path, monkeypatch, capsys):
+    _independent(tmp_path, monkeypatch)
+    ctrl, run, repo, result = _stop_of(tmp_path, "no-commit")
+    assert "re-approve" not in result.decision.needed and "cancel" not in result.decision.needed
+    _invalidate_by_hand(ctrl, repo, result.decision.needed, capsys)
+    _already_there(run, repo)
+    run.ci.observe = _CI(repo, bad=0).observe
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert ctrl.get_feature(FID)["head_sha"] == _head(repo) and run.qa.heads[-1] == _head(repo)
+
+
+@pytest.mark.parametrize("kind, independent", [("no-commit", False), ("repair", False), ("repair", True)])
+def test_a_stop_says_when_no_command_takes_new_code(tmp_path, monkeypatch, capsys, kind, independent):
+    if independent:
+        _independent(tmp_path, monkeypatch)
+    ctrl, run, repo, result = _stop_of(tmp_path, kind)
+    needed = result.decision.needed
+    assert "no command takes a new commit" in needed and "invalidate-mutation" not in needed
+    f = ctrl.get_feature(FID)
+    with pytest.raises(ControllerError) as exc:  # what the old text advised
+        ctrl.approve_contract(FID, contract=test_belt_reverify._two_milestones(), approver="owner",
+                              expected_revision=f["revision"], idempotency_key="again")
+    assert exc.value.code == "illegal_feature_transition"
+    _invalidate_by_hand(ctrl, repo, f"apipe controller invalidate-mutation --feature {FID} --head-sha "
+                        f"<pushed-head-sha> --expected-revision {f['revision']} --idempotency-key x "
+                        f"and then apipe run", capsys)
+    _already_there(run, repo)
+    run.ci.observe = _CI(repo, bad=0).observe
+    # When either of these starts to reach a merge decision, name invalidate-mutation in that stop.
+    if kind == "repair" and independent:  # the milestones get through; the second QA review does not
+        with pytest.raises(ControllerError) as exc:
+            run.run(FID)
+        assert exc.value.code == "qa_budget_exhausted"
+    else:
+        assert run.run(FID).outcome != "merge_decision"
+
+
+@pytest.mark.parametrize("fault", ["too-large", "contract-problem"])
+def test_the_other_stops_of_a_fix_run_go_on_after_rerun_checks(tmp_path, monkeypatch, fault):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    ci, package = run.ci.observe, ctrl.build_session_package
+
+    def observe(name, pr):
+        if fault == "too-large":
+            monkeypatch.setattr(belt, "PROMPT_LIMIT_BYTES", 10)
+        else:
+            ctrl.build_session_package = lambda *_: {"contract": {"problem": "no requirements"}}
+        return ci(name, pr)
+
+    run.ci.observe = observe
+    result = run.run(FID)
+    _stopped(result, "owner_decision")
+    assert "re-run the failing checks" in result.decision.needed and "approve" not in result.decision.needed
+    assert run.implementer.starts == ["M1", "M2"]
+    monkeypatch.undo()
+    ctrl.build_session_package, run.ci.observe = package, _CI(run.project, bad=0).observe
+    assert run.run(FID).outcome == "merge_decision"
+
+
+# -- a fix run that could not run (#756 F4) ---------------------------------------------------------------------
+
+_NOT_STARTED = {"state": "failed", "output": "claude run did not start: boom", "infrastructure_error": True,
+                "no_result": True}
+_NO_RESULT = {"state": "failed", "output": "claude run ended failed", "no_result": True}
+
+
+def _cannot_run(run, times, obs=_NOT_STARTED):
+    """The first ``times`` fix runs end without running; the worktree is untouched."""
+    start, observe, broken = run.implementer.start, run.implementer.observe, {}
+
+    def fail_start(task, role, context, ownership):
+        if "cifix" in task["run_id"] and (task["run_id"] in broken or len(broken) < times):
+            if task["run_id"] not in broken:
+                broken[task["run_id"]] = True
+                run.implementer.starts.append(FIX)
+            return {"run_id": task["run_id"], "milestone_id": task["milestone_id"]}
+        return start(task, role, context, ownership)
+
+    run.implementer.start = fail_start
+    run.implementer.observe = lambda r: dict(obs) if r["run_id"] in broken else observe(r)
+
+
+@pytest.mark.parametrize("obs", [_NOT_STARTED, _NO_RESULT], ids=["start_error", "no_result"])
+def test_a_fix_run_that_could_not_run_gets_another_and_costs_no_budget(tmp_path, obs):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    _cannot_run(run, 1, obs)
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts == ["M1", "M2", FIX, FIX]
+    rows = ctrl.failure_attempts(FID)
+    assert [(r["classification"], bool(r["consumed_budget"])) for r in rows] == [
+        ("product", True), ("infrastructure", False)]
+    assert not any(belt.CI_NO_COMMIT_ID in r["failing_ids"] for r in rows)
+
+
+def test_fix_runs_that_never_run_end_in_a_bounded_stop(tmp_path):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    _cannot_run(run, 2 * belt.CI_INFRA_TRIES)
+    for batch in (1, 2):  # the action the stop names: run again, for one more bounded batch
+        result = run.run(FID)
+        assert "could not run" in _stopped(result, "owner_decision")
+        assert f"up to {belt.CI_INFRA_TRIES} more fix runs" in result.decision.needed
+        assert run.implementer.starts.count(FIX) == batch * belt.CI_INFRA_TRIES
+    assert [bool(r["consumed_budget"]) for r in ctrl.failure_attempts(FID)].count(True) == 1
+    result = run.run(FID)  # the infrastructure works again
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts.count(FIX) == 2 * belt.CI_INFRA_TRIES + 1
+
+
+def test_rerun_checks_go_on_after_the_infrastructure_stop(tmp_path):
+    _, run, _ = _fix_rig(tmp_path)
+    _cannot_run(run, 99)
+    _stopped(run.run(FID), "owner_decision")
+    run.ci.bad = 0
+    assert run.run(FID).outcome == "merge_decision"
+    assert run.implementer.starts.count(FIX) == belt.CI_INFRA_TRIES
+
+
+def test_a_restart_after_filing_the_infrastructure_failure_counts_it_once(tmp_path):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    _cannot_run(run, 99)
+    real, crashed = ctrl.record_failed_attempt, []
+
+    def crash(*args, **kw):
+        out = real(*args, **kw)
+        if "ci-fix-infra" in kw["idempotency_key"] and not crashed:
+            crashed.append(1)
+            raise _Crash("filed")
+        return out
+
+    ctrl.record_failed_attempt = crash
+    with pytest.raises(_Crash):
+        run.run(FID)
+    _stopped(run.run(FID), "owner_decision")
+    assert run.implementer.starts.count(FIX) == belt.CI_INFRA_TRIES
+    assert sum(belt.CI_INFRA_ID in r["failing_ids"] for r in ctrl.failure_attempts(FID)) == belt.CI_INFRA_TRIES

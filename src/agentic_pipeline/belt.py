@@ -147,6 +147,8 @@ REPAIR_TRIES = 2  # #684: a repair worker that ends without a pushed new head is
 CI_FIX_RUNS = 2  # #756: CI fix worker runs per feature (one per failed head)
 CI_CHECK_ID = "required-ci"  # in every CI failure's ids, so different check names stay one product streak
 CI_NO_COMMIT_ID = "ci-fix-no-commit"
+CI_INFRA_ID = "ci-fix-infrastructure"
+CI_INFRA_TRIES = 2  # #756: fix runs of one failed head that may end in an infrastructure failure before a stop
 REVIEW_TRIES = 3  # reviewer runs started on one head; a run a usage limit ended is given back
 RERUN_CLASSIFICATIONS = ("infrastructure", "flaky")  # failures of the repaired head that verifying again can clear
 
@@ -210,8 +212,8 @@ def _git_descends(worktree: Path, old_head: str, new_head: str) -> bool:
 
 def _git_at_head(worktree: Path, head: str) -> bool:
     """HEAD is ``head`` and no tracked file differs from it."""
-    command = ["git", "status", "--porcelain=v2", "--branch", "-uno"]  # -uno: tracked files only
-    out = subprocess.run(command, cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    out = subprocess.run(["git", "status", "--porcelain=v2", "--branch", "-uno"],  # -uno: tracked files only
+                         cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace",
                          timeout=120, check=False)
     lines = out.stdout.splitlines()
     return (out.returncode == 0 and f"# branch.oid {head}" in lines
@@ -1388,6 +1390,13 @@ class Belt:
             idempotency_key=self._key("ci-fix-no-commit", rep["run_id"]),
             failing_ids=[CI_CHECK_ID, CI_NO_COMMIT_ID], output=rep.get("output", ""))
 
+    def _file_infrastructure(self, rep: dict) -> None:
+        """A fix run that never started or hit an infrastructure error says nothing about the code: no budget."""
+        self.ctl.record_failed_attempt(
+            self.fid, rep["milestone_id"], recorder="belt",
+            idempotency_key=self._key("ci-fix-infra", rep["run_id"]),
+            failing_ids=[CI_CHECK_ID, CI_INFRA_ID], output=rep.get("output", ""), infrastructure_error=True)
+
     def _ci_failed(self, f: dict, pr: int, receipt: dict) -> RunResult | None:
         """The controller recorded FAILED CI for the current head: start the one fix run for it, or stop."""
         head = f["head_sha"]
@@ -1410,8 +1419,8 @@ class Belt:
             return self._stop(
                 "owner_decision", None,
                 f"CI on head {head[:12]} did not pass: {names}; {spent}, so no worker was started",
-                "re-run the checks if the failure is not caused by the code, then run apipe run again; otherwise "
-                "decide by hand: fix and re-approve the contract, or cancel", evidence)
+                "re-run the checks if the failure is not caused by the code, then run apipe run again; "
+                f"{self._new_code_action()}", evidence)
         contract = f.get("contract_sha256")
         rows, epoch = self._ci_rows()
         ran = self.st.get("ci_fix") or {}
@@ -1419,7 +1428,15 @@ class Belt:
         ran = {} if ran.get("limit") else ran
         filed = any(r["head_sha"] == head and r["contract_hash"] == contract and CI_NO_COMMIT_ID in r["failing_ids"]
                     for r in rows)
-        if ran.get("done") or filed:
+        if ran.get("infra"):  # another run for this head, up to the bound; each stop opens the next bounded batch
+            tried = sum(r["head_sha"] == head and r["contract_hash"] == contract and CI_INFRA_ID in r["failing_ids"]
+                        for r in rows)
+            seen, key = self.st.setdefault("ci_infra_stopped", {}), f"{contract}:{head}:{epoch}"
+            if tried - seen.get(key, 0) >= CI_INFRA_TRIES:
+                seen[key] = tried
+                self._save()
+                return self._ci_infrastructure_stop(head, names, str(ran.get("output", "")), evidence)
+        elif ran.get("done") or filed:
             return self._ci_no_commit_stop(head, names, str(ran.get("output", "")))
         mid = _milestones(f)[-1]["id"]
         row = self.ctl.record_failed_attempt(
@@ -1429,15 +1446,15 @@ class Belt:
         heads = {r["head_sha"] for r in [*rows, row] if r["contract_hash"] == contract}
         blocking = row["decision"] not in ("retry", "retry_strong")
         if blocking or len(heads) > CI_FIX_RUNS:
-            grant = (f", or grant a new budget with apipe controller resolve-failure-decision for {mid}"
-                     if blocking else "")
+            other = (f"a new budget, and with it a new fix run, is granted only by the Python call "
+                     f"Controller.resolve_failure_decision({self.fid!r}, {mid!r}, decider=..., resolution=...), no CLI "
+                     f"command does it; then run apipe run again" if blocking else self._new_code_action())
             return self._stop(
                 "budget_exhausted", mid,
                 f"required CI failed again on head {head[:12]} ({names}); the CI fix budget is spent "
                 f"({len(heads)} failed heads)",
-                f"read the failing checks; re-run them if the code is not the cause{grant}; otherwise re-approve or "
-                f"cancel the contract (a commit pushed by hand is not verified on its own); then run apipe run again",
-                evidence)
+                f"read the failing checks; if the code is not the cause, re-run them and run apipe run again; "
+                f"otherwise {other}", evidence)
         self.st["ci_fix"] = rep = {
             "head": head, "contract": contract, "epoch": epoch, "pr": pr, "milestone_id": mid, "lease_id": None,
             "run_id": f"belt-{self.fid}-cifix-{head[:12]}-r{self.ctl.get_feature(self.fid)['revision']}",
@@ -1454,7 +1471,33 @@ class Belt:
             f"the CI fix worker made no new pushed commit on head {head[:12]} ({names}); one run per failed head, and "
             f"it counts as a failed attempt; last worker output: {output[:300]}",
             "read the worker output; re-run the failing checks if the code is not the cause, then run apipe run again; "
-            "otherwise re-approve or cancel the contract (a commit pushed by hand is not verified on its own)")
+            f"{self._new_code_action()}")
+
+    def _ci_infrastructure_stop(self, head: str, names: str, output: str, evidence: dict) -> RunResult:
+        return self._stop(
+            "owner_decision", None,
+            f"the CI fix worker could not run on head {head[:12]} ({names}): {CI_INFRA_TRIES} runs ended in an "
+            f"infrastructure failure, none counted against the fix budget; last output: {output[:300]}",
+            f"fix what the output reports (the claude installation, sign-in, network or GitHub access), then run apipe "
+            f"run again: it starts up to {CI_INFRA_TRIES} more fix runs; or re-run the failing checks if the code is "
+            f"not the cause, then run apipe run again; {self._new_code_action()}",
+            {"stop": "ci_fix_infrastructure", **evidence})
+
+    def _new_code_action(self) -> str:
+        """What gets new code into a feature whose CI failed. ``approve-contract`` is refused in this state.
+        ``invalidate-mutation`` does not do it after a QA review (the next review is refused as
+        ``qa_budget_exhausted``) or while a milestone depends on another (the belt re-verifies it before the one it
+        needs, and the failure spends that one's budget)."""
+        f = self.ctl.get_feature(self.fid)
+        why = ("its QA review budget is used" if f.get("qa_state") != "NOT_REQUESTED" else
+               "milestones depend on each other" if any(m.get("depends_on") for m in _milestones(f)) else "")
+        if why:
+            return (f"if the code is the cause, no command takes a new commit for this feature ({why}, and a commit "
+                    f"pushed by hand is not verified): finish the pull request by hand, outside the belt")
+        rev = f["revision"]
+        return (f"if the code is the cause, commit and push a fix by hand, run apipe controller invalidate-mutation "
+                f"--feature {self.fid} --head-sha <pushed-head-sha> --expected-revision {rev} --idempotency-key "
+                f"{self.fid}-handfix-r{rev} and then apipe run again")
 
     def _after_ci_fix(self, f: dict) -> RunResult | None:
         """What is left once a CI fix run was handed over: file an empty one, and verify only at the head."""
@@ -1468,7 +1511,7 @@ class Belt:
         # filed only now: on a VERIFYING milestone the attempt would move it to FAILED_RETRYABLE, a second worker
         if (not ran.get("new_head") and not ran.get("limit") and not ran.get("filed")
                 and states.get(ran["milestone_id"]) == "VERIFIED"):
-            self._file_no_commit(ran)
+            (self._file_infrastructure if ran.get("infra") else self._file_no_commit)(ran)
             ran["filed"] = True
             self._save()
         if "VERIFYING" in states.values() and not self.at_head(self.project, f["head_sha"]):
@@ -1540,13 +1583,16 @@ class Belt:
         problem = next((p["contract"]["problem"] for p in packages if (p.get("contract") or {}).get("problem")), None)
         if problem:
             return self._stop("owner_decision", mid, str(problem),
-                              "approve a contract that contains every requirement", {"problem": str(problem)})
+                              "re-run the failing checks if the code is not the cause, then run apipe run again; "
+                              f"{self._new_code_action()}", {"problem": str(problem)})
         context = _ci_fix_prompt(fid, head, rep["pr"], packages, rep["checks"], rep["excerpt"])
         size = len(context.encode("utf-8"))
         if size > PROMPT_LIMIT_BYTES:
             return self._stop("owner_decision", mid,
                               f"CI fix prompt too large: {size} bytes; a command-line argument is limited to "
-                              f"{PROMPT_LIMIT_BYTES} bytes", "shorten the contract or fix the checks by hand",
+                              f"{PROMPT_LIMIT_BYTES} bytes",
+                              "re-run the failing checks if the code is not the cause, then run apipe run again; "
+                              f"{self._new_code_action()}",
                               {"stop": "prompt_too_large", "bytes": size, "limit": PROMPT_LIMIT_BYTES})
         try:
             routing = rep.get("routing")
@@ -1590,6 +1636,8 @@ class Belt:
         elif (obs.get("state") == "completed" and new and new != head and obs.get("pr_number") in (None, rep["pr"])
                 and self.descends(self.project, head, new)):
             rep["new_head"] = new
+        if not (rep.get("new_head") or rep.get("limit")) and (obs.get("infrastructure_error") or obs.get("no_result")):
+            rep["infra"] = True
         self._save()
         return self._hand_over_ci_fix(rep)
 
