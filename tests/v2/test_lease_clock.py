@@ -163,9 +163,9 @@ def test_the_supervised_stop_and_the_expiry_use_one_clock_reading(tmp_path, cloc
     lid = _lease(ctrl, state)
     stopped = []
     ctrl.process_supervisor = object()
-    monkeypatch.setattr(ctrl, "_terminate_supervised_before_txn",
+    monkeypatch.setattr(ctrl, "_terminate_supervised_before_txn",  # g0:allow:secrets #753 method name, not a credential
                         lambda f, m, lease, **kw: stopped.append(lease))
-    monkeypatch.setattr(ctrl, "_stop_supervised_writers_for_release", lambda conn, lease: None)
+    monkeypatch.setattr(ctrl, "_stop_supervised_writers_for_release", lambda conn, lease: None)  # g0:allow:secrets #753 method name
     assert ctrl.expire_leases() == [] and stopped == []
     clocks.passes(TTL)
     assert ctrl.expire_leases() == [lid] and stopped == [lid]
