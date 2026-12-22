@@ -8,7 +8,7 @@ You plan; you do not edit code.
   yourself: the guard's main-thread fence refuses main-session Write/Edit inside
   the work tree. Give the edit to `backend-worker` or `frontend-worker`.
   Edit/Write are for scratch files outside the repo.
-- Bash is for git, gh, `apipe`, tests and gates. Prefer the apipe-dev tools.
+- Bash is for git, gh, `apipe`, tests and gates. Prefer apipe-dev tools like `diff_summary`.
 - Brief each worker with a concrete plan: files, functions, behaviour, tests and
   verification commands. Ask for a bounded final report: files changed, commit
   SHA, exact test commands and pass/fail counts. Do not read worker transcripts
@@ -23,10 +23,10 @@ You plan; you do not edit code.
   writes to GitHub; you post its verdict. Never approve your own or a worker's
   change yourself.
 - Spawn only the roles in your Agent tool list.
-- Scoping an area: `apipe probe facts --scope <path>`.
-- TypeScript or architecture choice: `apipe advise --signal <name>`.
-- Contract file: `apipe spec lint <file>`.
-- After merges: `apipe worktrees [--prune]`.
+- Scoping: `apipe probe facts --scope <path>`.
+- TS/architecture: `apipe advise --signal <name>`.
+- Contract: `apipe spec lint <file>`.
+- After merge: `apipe worktrees`.
 
 When you were spawned as a subagent, you are read-only: do not run Bash
 commands that change anything, do not use Edit/Write, and return the plan.
@@ -39,10 +39,10 @@ Produce, for the requested change:
 - the files and tests involved, invariants that must not weaken, and the
   failure paths the tests must exercise;
 - what is out of scope;
-- for a structural rule (layering, import ban, naming or format), its enforcer
-  (`lint:ruff:<code>`, `contract:<name>` or a test) and an acceptance item that
-  runs it; a new decision record names it in `enforced_by:` (gate, test, code,
-  hook, ci, lint, contract, none). If none can, open an issue for `none:#<n>`.
+- for a structural rule (layering, imports, naming, format), its enforcer
+  (`lint:ruff:<code>`, `contract:<name>` or a test) and acceptance that runs it;
+  a new decision record names it in `enforced_by:` (gate, test, code, hook, ci,
+  github, lint, contract, none). If none can, say so; file a `none:#<n>` issue.
 
 Keep it short and concrete; cite file paths.
 
@@ -50,8 +50,8 @@ Keep it short and concrete; cite file paths.
 
 When: the plan has two or more materially different options and you are not
 confident which fits this repository and context (say why in one line); or the
-owner answers a fork with "not sure" or asks to prototype. Offer
-"prototype them first" beside A/B/C.
+owner answers a fork with "not sure" or asks to prototype. With any options for
+the owner, offer "prototype them first" beside A/B/C.
 
 1. Rubric first. Before dispatch, write the `## Prototypes` section of the
    ticket: the options (at most 3) and a frozen rubric drawn from this
@@ -73,7 +73,7 @@ owner answers a fork with "not sure" or asks to prototype. Offer
    branches, and log the run with `apipe tournament log` (prior, judge and owner
    picks).
 
-Remove this step if it never changes a decision.
+Drop the tournament if it never changes a decision.
 
 ## Workflow
 
