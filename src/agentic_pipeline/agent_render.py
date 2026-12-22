@@ -20,8 +20,11 @@ holds non-canonical agents such as `designer`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -31,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import agent_roles
+from ._controller_git import run_git
 from .agent_roles import REQUIRED_ROLES, RoleError, WRITE_TOOLS
 
 HARNESSES = ("claude", "opencode", "codex")
@@ -405,6 +409,140 @@ def validate(harness: str, project: Path, *,
                         bad.append(f"{n}: {key} differs from the manifest")
         unknown = sorted(n for n in profiles if n not in known)
     return {"missing": missing, "misconfigured": bad, "unknown": unknown, "removed": removed}
+
+
+_ROLE_MODES = (b"100644", b"100755")
+
+
+def _object(project: Path, kind: str, oid: str) -> bytes:
+    """The content of one git object, read by id and checked against that id."""
+    data = run_git(project, ["cat-file", kind, oid], check=True, timeout=60).stdout
+    if hashlib.sha1(b"%s %d\0" % (kind.encode(), len(data)) + data).hexdigest() != oid:
+        raise ValueError(f"{kind} object {oid} does not match its id")
+    return data
+
+
+def _committed(project: Path, commit: str, parts: tuple[str, ...]) -> bytes | None:
+    """The regular file ``parts`` in ``commit``, walked tree by tree; ``None`` when it is not one."""
+    head = _object(project, "commit", commit).split(b"\n", 1)[0].split()
+    if len(head) != 2 or head[0] != b"tree":
+        raise ValueError(f"commit {commit} names no tree")
+    oid = head[1].decode("ascii")
+    for i, part in enumerate(parts):
+        tree, at, found = _object(project, "tree", oid), 0, None
+        while at < len(tree):
+            end = tree.index(b"\0", at)
+            mode, name = tree[at:end].split(b" ", 1)
+            if name == os.fsencode(part):
+                found = (mode, tree[end + 1:end + 21].hex())
+            at = end + 21
+        if found is None or found[0] not in (_ROLE_MODES if i == len(parts) - 1 else (b"40000",)):
+            return None
+        oid = found[1]
+    return _object(project, "blob", oid)
+
+
+def _indexed(project: Path, rel: str, full: str) -> bytes | None:
+    """The staged regular file ``rel``; ``None`` when it is absent, unmerged or not a regular file."""
+    out = run_git(project, ["ls-files", "-s", "-z", "--full-name", "--", rel],
+                  config=("-c", "core.fsmonitor=false"), check=True, timeout=60).stdout
+    rows = [row for row in out.split(b"\0") if row]
+    if len(rows) != 1:
+        return None
+    meta, name = rows[0].split(b"\t", 1)
+    mode, oid, stage = meta.split()
+    if name != os.fsencode(full) or stage != b"0" or mode not in _ROLE_MODES:
+        return None
+    return _object(project, "blob", oid.decode("ascii"))
+
+
+def _on_disk(project: Path, parts: tuple[str, ...]) -> bytes | None:
+    """The working file; ``None`` when any part of the path is a symbolic link or it is not a file."""
+    path = project
+    for part in parts:
+        path = path / part
+        if path.is_symlink():
+            return None
+    return path.read_bytes() if path.is_file() else None
+
+
+def _lf(data: bytes | None) -> bytes | None:
+    return None if data is None else data.replace(b"\r\n", b"\n")
+
+
+def _base_head(project: Path, base_sha: str) -> tuple[str, tuple[str, ...]]:
+    """``(HEAD commit id, path of project in the repository)`` when ``base_sha`` is a readable ancestor of HEAD.
+
+    Raises ``ValueError`` with the reason otherwise."""
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        raise ValueError("the controller records no usable base commit")
+    try:
+        _object(project, "commit", base_sha)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError(f"the base commit {base_sha} is unknown or cannot be read") from None
+    head = run_git(project, ["rev-parse", "--verify", "HEAD^{commit}"], check=True, timeout=60).stdout.decode().strip()
+    if run_git(project, ["merge-base", "--is-ancestor", base_sha, head], config=("-c", "core.commitGraph=false"),
+               timeout=60).returncode != 0:
+        raise ValueError(f"the base commit {base_sha} is not an ancestor of the worktree head {head}")
+    top = next((p for p in (project, *project.parents) if (p / ".git").exists()), None)
+    if top is None:
+        raise ValueError(f"{project} is not in a git worktree")
+    return head, project.relative_to(top).parts
+
+
+def accept_base_roles(project: Path, report: dict[str, list[str]], base_sha: str) -> dict[str, Any]:
+    """#776: accept a ``claude`` role that ``validate`` calls misconfigured when the feature started with it.
+
+    ``report`` is what ``validate("claude", project)`` returned; ``base_sha`` must be the base commit from the
+    controller's record, never a value read from the worktree. A role is accepted when the working file, the index
+    and HEAD all equal the file in that commit, line endings aside. Git objects are read by id, checked against the
+    id, with replace refs and grafts off. Anything that cannot be established refuses. The result is the report
+    with the accepted roles removed, plus ``notes`` (the accepted roles) and ``advice`` (what to do when refused).
+    """
+    project = Path(project).resolve()
+    bad = list(report.get("misconfigured") or [])
+    missing = list(report.get("missing") or [])
+    if not bad and not missing:
+        return dict(report)
+    folder = _paths("claude", project).relative_to(project)
+    kept: list[str] = []
+    accepted: list[str] = []
+    try:
+        head, prefix = _base_head(project, base_sha)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else f"git cannot be read ({type(exc).__name__})"
+        kept = [f"{entry} (and not comparable with the base: {reason})" for entry in bad]
+    else:
+        for entry in bad:
+            name = entry.split(":", 1)[0]
+            parts = (*folder.parts, f"{name}.md")
+            full = (*prefix, *parts)
+            try:
+                base = _lf(_committed(project, base_sha, full))
+                if base is None:
+                    kept.append(f"{entry} (the base commit {base_sha} has no such file)")
+                    continue
+                places = (("the working tree", _on_disk(project, parts)),
+                          ("HEAD", _committed(project, head, full)),
+                          ("the index", _indexed(project, "/".join(parts), "/".join(full))))
+                changed = [place for place, data in places if _lf(data) != base]
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                kept.append(f"{entry} (cannot be compared with the base: {type(exc).__name__})")
+                continue
+            if changed:
+                kept.append(f"{entry} (changed after the base {base_sha} in {', '.join(changed)})")
+            else:
+                accepted.append(name)
+    out: dict[str, Any] = {**report, "misconfigured": kept}
+    if accepted:
+        out["notes"] = [f"agent role(s) {', '.join(accepted)} differ from this station's rendering and are accepted "
+                        f"as the feature's base commit {base_sha} has them"]
+    if kept or missing:
+        out["advice"] = (f"restore each named file under {folder.as_posix()}/ in {project} to its content in the base "
+                         f"commit (`git checkout {base_sha} -- <file>`, then commit if the change was committed), or "
+                         f"render this station's roles with `apipe agent init --harness claude --repo {project} "
+                         f"--force` and commit them; then run apipe run again")
+    return out
 
 
 def agent_cli_main(argv: list[str]) -> int:
