@@ -9,9 +9,11 @@ cross-repo imports.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from pathlib import Path, PurePath
+from typing import Callable
 
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
 from .init_skips import vendored_dirs, walk
@@ -563,7 +565,10 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     `.gitignore` path.
     """
     path = Path(repo_root) / ".gitignore"
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    # Bytes in, bytes appended: what the target has stays as it is, whatever
+    # its line ends or encoding.
+    data = path.read_bytes() if path.exists() else b""
+    text = data.decode("utf-8-sig", errors="replace")
     ignored = {line.strip().strip("/") for line in text.splitlines()}
     missing = [
         e
@@ -572,19 +577,66 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     ]
     if not missing:
         return path
-    if text and not text.endswith("\n"):
-        text += "\n"
-    path.write_text(
-        text + ARTIFACTS_GITIGNORE_COMMENT + "\n" + "".join(e + "\n" for e in missing),
-        encoding="utf-8",
-        newline="\n",
-    )
+    eol = b"\r\n" if b"\r\n" in data else b"\n"
+    if data and not data.endswith(b"\n"):
+        data += eol
+    added = [ARTIFACTS_GITIGNORE_COMMENT, *missing]
+    path.write_bytes(data + b"".join(line.encode("utf-8") + eol for line in added))
     return path
 
 
-def write_pr_template(repo_root: Path) -> Path:
-    out = Path(repo_root) / ".github" / "pull_request_template.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
+# Every PR template a station version has written (SHA-256, LF line ends). A
+# file with one of these was not changed by the target and may be replaced. When
+# the template changes, ADD the new hash; never remove one.
+PR_TEMPLATE_SHA256 = (
+    "dd8695f493a01e11b48c6ac2b65ba19ddc3dac4eebda96ae5cddd8a9b39e4880",  # e632c2f2
+    "35decce7f40ce8a1f12e1f9a157b85f15a6853ba7c9c06e4a9d1630611a226fb",  # cb18f38a
+    "8df4f6b2acaf4633cf103da01c884d28cbd45ae8e2438f37af4255059ef8c2ac",  # 15274196
+    "84a3ac886c5317c299099ae5c410c12a238f8725264d2c6886861bb771f1f688",  # #469
+)
+
+# Last line of a proposal: the hash of everything above it. The text depends on
+# the target, so no list of hashes can tell an untouched proposal from an edited
+# one; the file has to carry its own.
+_SEAL = b"# apipe-sha256: "
+
+
+def _seal(body: bytes) -> bytes:
+    return body + _SEAL + hashlib.sha256(body).hexdigest().encode("ascii") + b"\n"
+
+
+def _seal_holds(data: bytes) -> bool:
+    body, mark, _ = data.rpartition(_SEAL)
+    return bool(mark) and _seal(body) == data
+
+
+def _replace_unchanged(path: Path, new: bytes, is_station: Callable[[bytes], bool],
+                       force: bool) -> bool:
+    """Write `new` to `path` unless the target changed the file; False when it
+    was kept. `new` and what `is_station` receives have LF line ends, so a CRLF
+    checkout is not an edit."""
+    if path.is_file():
+        old = path.read_bytes().replace(b"\r\n", b"\n")
+        if old == new:
+            return True
+        if not force and not is_station(old):
+            return False
+    path.write_bytes(new)
+    return True
+
+
+def _write_proposal(path: Path, text: str, force: bool) -> bool:
+    body = text.encode("utf-8")
+    return _replace_unchanged(
+        path, _seal(body), lambda old: old == body or _seal_holds(old), force)
+
+
+def _kept_note(repo_root: Path, path: Path) -> str:
+    return (f"kept {path.relative_to(repo_root).as_posix()}: it is not a version apipe "
+            "wrote; `apipe init --force` replaces it")
+
+
+def _pr_template_text() -> str:
     lines = [
         "## Requirements",
         "",
@@ -610,43 +662,63 @@ def write_pr_template(repo_root: Path) -> Path:
         *FRONTEND_UX_CHECKLIST,
         "",
     ]
-    out.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    return "\n".join(lines)
+
+
+def _pr_template_path(repo_root: Path) -> Path:
+    return Path(repo_root) / ".github" / "pull_request_template.md"
+
+
+def write_pr_template(repo_root: Path) -> Path:
+    """Write the current template, over whatever is there."""
+    out = _pr_template_path(repo_root)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(_pr_template_text(), encoding="utf-8", newline="\n")
     return out
 
 
-def init_repo(repo_root: Path, gate_source: "GateSource | None" = None) -> int:
+def init_repo(repo_root: Path, gate_source: "GateSource | None" = None,
+              *, force: bool = False) -> int:
+    """Set up `repo_root`. Vendored gate code is always refreshed; a proposal or
+    the PR template is kept when the target changed it, unless `force`."""
     repo_root = Path(repo_root).resolve()
     release = gate_source is not None and gate_source.mode == "release"
     proposal = propose_manifest_yaml(repo_root, gate_source)
     proposed_path = repo_root / ".apipe" / "pipeline.yaml.proposed"
     proposed_path.parent.mkdir(parents=True, exist_ok=True)
-    proposed_path.write_text(proposal, encoding="utf-8", newline="\n")
+    proposal_written = _write_proposal(proposed_path, proposal, force)
 
     vendored = [] if release else vendor_pipeline(repo_root)
-    template = write_pr_template(repo_root)
+    template = _pr_template_path(repo_root)
+    template.parent.mkdir(parents=True, exist_ok=True)
+    template_written = _replace_unchanged(
+        template, _pr_template_text().encode("utf-8"),
+        lambda old: hashlib.sha256(old).hexdigest() in PR_TEMPLATE_SHA256, force)
     gitignore = ensure_artifacts_gitignored(repo_root)
 
-    labels_proposed = None
+    labels_proposed, labels_written = None, True
     if not (repo_root / ".apipe" / "labels.yaml").exists():
         from .labels import PROPOSED_PATH, propose_labels
 
         labels_proposed = repo_root / PROPOSED_PATH
-        with open(labels_proposed, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(propose_labels(repo_root))
+        labels_written = _write_proposal(labels_proposed, propose_labels(repo_root), force)
 
     print(proposal_summary(repo_root))
     if labels_proposed is not None:
-        print(f"proposed labels: {labels_proposed}")
+        print(f"proposed labels: {labels_proposed}" if labels_written
+              else _kept_note(repo_root, labels_proposed))
         print("review and tailor it, commit as .apipe/labels.yaml, "
               "then run `apipe labels sync --apply`")
-    print(f"proposed manifest: {proposed_path}")
+    print(f"proposed manifest: {proposed_path}" if proposal_written
+          else _kept_note(repo_root, proposed_path))
     print("review it, then commit as .apipe/pipeline.yaml")
     if release:
         print(f"gate_source: release {gate_source.version} (sha256 pinned); "
               "skipped vendoring: gate code comes from the pinned wheel, not this tree")
     else:
         print(f"vendored {len(vendored)} files into .apipe/pipeline/")
-    print(f"PR template: {template}")
+    print(f"PR template: {template}" if template_written
+          else _kept_note(repo_root, template))
     print(
         f"gitignore: {ARTIFACTS_GITIGNORE_ENTRY} and {PYCACHE_GITIGNORE_ENTRY} "
         f"ignored in {gitignore}"
