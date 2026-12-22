@@ -33,6 +33,11 @@ from ._controller_base import (
 )
 
 
+#: #771: what the owner can do about an unresolved merge that did not happen: nothing in the controller.
+_STAYS_MERGING = ("if it did not merge, the feature stays MERGING: there is no operation that releases it; "
+                  "do not merge again")
+
+
 def _release_enabled(root: Path) -> bool:
     """Whether the repo turned the release boundary on (``release.enabled`` in ``.apipe/pipeline.yaml``, #277).
 
@@ -925,7 +930,7 @@ class _ReleaseMixin:
                             "release_merge_unresolved", "$.merge", "recorded merge outcome", None,
                             category="ACCEPTANCE_GAP", retryable=False,
                             required_action="the merge was requested but its outcome is unknown; read back the PR "
-                                            "and use verify_landing, do not merge again")
+                                            f"and use verify_landing if it merged; {_STAYS_MERGING}")
                     snap = json.loads(prior["result_snapshot_json"])
                     if prior["event_type"] == "RELEASE_MERGE_REFUSED":
                         raise ControllerError(snap["code"], "$.merge", "merge-exec accepts the pinned head",
@@ -1002,8 +1007,8 @@ class _ReleaseMixin:
             raise ControllerError(
                 "release_merge_unresolved", "$.merge", "merge outcome", type(exc).__name__,
                 category="ACCEPTANCE_GAP", retryable=False,
-                required_action="the merge may or may not have happened; read back the PR and use verify_landing, "
-                                "do not merge again") from exc
+                required_action="the merge may or may not have happened; read back the PR and use verify_landing "
+                                f"if it merged; {_STAYS_MERGING}") from exc
         if out.get("ok") is True:
             merged = _record_release_outcome(
                 self, feature_id, idempotency_key, idem_payload, event_type="RELEASE_MERGED", suffix="merged",
@@ -1015,12 +1020,14 @@ class _ReleaseMixin:
             raise ControllerError(
                 "release_merge_unresolved", "$.merge", "asserted landing", out.get("refused"),
                 category="ACCEPTANCE_GAP", retryable=False,
-                required_action="read back the PR and use verify_landing with the landed sha; do not merge again")
-        if out.get("result_unknown"):  # #771: the merge timed out: neither refused nor done, do not rewind
+                required_action=f"read back the PR and use verify_landing with the landed sha {out['land_sha']}; "
+                                "if that is refused the feature stays MERGING: there is no operation that "
+                                "releases it; do not merge again")
+        if out.get("result_unknown"):  # #771: neither refused nor done is shown, so do not rewind
             raise ControllerError(
                 "release_merge_unresolved", "$.merge", "merge outcome", out.get("refused"),
                 category="ACCEPTANCE_GAP", retryable=False,
-                required_action="read back the PR and use verify_landing if it merged, do not merge again")
+                required_action=f"read back the PR and use verify_landing if it merged; {_STAYS_MERGING}")
         code = "release_head_moved" if out.get("head_moved") else "release_merge_refused"
         _record_release_outcome(
             self, feature_id, idempotency_key, idem_payload, event_type="RELEASE_MERGE_REFUSED", suffix="refused",

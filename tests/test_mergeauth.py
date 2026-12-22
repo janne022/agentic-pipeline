@@ -291,8 +291,8 @@ class TestMergeShaAfterRebase:
     def test_returns_none_before_merge_lands(self, monkeypatch):
         clock = RecordingClock()
         rows = [
-            _Completed(stdout=json.dumps({"mergeCommit": None, "state": "MERGED", "mergedAt": None})),
-        ]
+            _Completed(stdout=json.dumps({"mergeCommit": None, "state": "OPEN", "mergedAt": None})),
+        ] * 2
         fake = FakeGh(rows)
         monkeypatch.setattr(gh_run, "run", fake)
         assert merge_sha_after_rebase(
@@ -312,6 +312,19 @@ class TestMergeShaAfterRebase:
             REPO, 15, PR15_HEAD, sleep=clock, rounds=5
         )
         assert out == new_oid
+@pytest.mark.parametrize("last", [
+    _Completed(returncode=1, stderr="error connecting to api.github.com"),
+    _Completed(stdout="<html>"),
+    _Completed(stdout="{}"),
+    _Completed(stdout=json.dumps({"mergeCommit": None, "state": "MERGED", "mergedAt": None})),
+], ids=["network", "unreadable", "no-state", "merged-without-commit"])
+def test_a_last_read_that_does_not_say_is_not_reported_as_not_merged(monkeypatch, last):
+    open_row = _Completed(stdout=json.dumps({"mergeCommit": None, "state": "OPEN", "mergedAt": None}))
+    monkeypatch.setattr(gh_run, "run", FakeGh([open_row, last]))
+    with pytest.raises(mergeauth.MergeStateUnknown):
+        merge_sha_after_rebase(REPO, 15, PR15_HEAD, sleep=RecordingClock(), rounds=2)
+
+
 def test_required_checks_include_branch_protection_contexts(monkeypatch):
     calls = []
 

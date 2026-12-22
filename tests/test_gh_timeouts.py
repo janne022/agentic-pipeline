@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import ast
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -85,7 +87,44 @@ def _is_gh(node: ast.AST, gh_paths: set[str]) -> bool:
     first = node.elts[0]
     if isinstance(first, ast.Constant):
         return first.value == "gh"
-    return isinstance(first, ast.Name) and first.id in gh_paths  # path = shutil.which("gh")
+    return _which_gh(first) or (isinstance(first, ast.Name) and first.id in gh_paths)
+
+
+_SHELLS = {"os.system", "os.popen", "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell"}
+
+
+def _says_gh(node: ast.AST) -> bool:
+    """A string or f-string whose first word is ``gh``."""
+    if isinstance(node, ast.JoinedStr) and node.values:
+        node = node.values[0]
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and (node.value == "gh" or node.value.startswith("gh ")))
+
+
+def _which_gh(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and _dotted(node.func) == "shutil.which"
+            and [getattr(a, "value", None) for a in node.args] == ["gh"])
+
+
+def _split_gh(node: ast.AST) -> bool:
+    """``"gh pr list".split()`` or ``shlex.split("gh pr list")``."""
+    if not isinstance(node, ast.Call):
+        return False
+    if _dotted(node.func) == "shlex.split":
+        return bool(node.args) and _says_gh(node.args[0])
+    return isinstance(node.func, ast.Attribute) and node.func.attr == "split" and _says_gh(node.func.value)
+
+
+def _assigned(nodes: list, matches) -> set[str]:
+    return {t.id for n in nodes if isinstance(n, ast.Assign) and matches(n.value)
+            for t in n.targets if isinstance(t, ast.Name)}
+
+
+def _runs_text(call: ast.Call) -> bool:
+    """A call that takes its program as text: a shell, or ``subprocess``."""
+    name = _dotted(call.func)
+    return (name in _SHELLS or name.startswith("subprocess.")
+            or any(k.arg == "shell" for k in call.keywords))
 
 
 def _sites(source: str) -> dict[str, list[ast.Call | None]]:
@@ -96,14 +135,21 @@ def _sites(source: str) -> dict[str, list[ast.Call | None]]:
     scopes = [(f.name, f) for f in _functions(tree)] + [("<module>", tree)]
     for name, scope in scopes:
         nodes = list(ast.walk(scope))
-        gh_paths = {t.id for n in nodes if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
-                    and _dotted(n.value.func) == "shutil.which"
-                    and [getattr(a, "value", None) for a in n.value.args] == ["gh"]
-                    for t in n.targets if isinstance(t, ast.Name)}
+        def is_program(value):  # GH = "gh", exe = shutil.which("gh")
+            return _which_gh(value) or (isinstance(value, ast.Constant) and value.value == "gh")
+
+        gh_paths = _assigned(nodes, is_program) | _assigned(tree.body, is_program)
+        texts = _assigned(nodes, _says_gh) | _assigned(tree.body, _says_gh)
         calls = [n for n in nodes if isinstance(n, ast.Call)]
         inner |= {id(side) for n in nodes if isinstance(n, ast.Compare)  # argv == ["gh"] runs nothing
                   for side in (n.left, *n.comparators)}
-        for literal in (n for n in nodes if _is_gh(n, gh_paths) and id(n) not in inner):
+        for call in calls:  # a command given as text: os.system("gh ..."), run("gh ...", shell=True)
+            program = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "args"), None)
+            if (program is not None and id(call) not in inner and _runs_text(call)
+                    and (_says_gh(program) or (isinstance(program, ast.Name) and program.id in texts))):
+                inner.add(id(call))
+                found.setdefault(name, []).append(call)
+        for literal in (n for n in nodes if (_is_gh(n, gh_paths) or _split_gh(n)) and id(n) not in inner):
             inner.add(id(literal))
             names = {t.id for n in nodes if isinstance(n, ast.Assign) and n.value is literal
                      for t in n.targets if isinstance(t, ast.Name)}
@@ -154,10 +200,30 @@ def test_every_gh_call_site_has_a_timeout():
     'exe = shutil.which("gh")\n    subprocess.run([exe, "x"])',
     'somewrapper(["gh", "x"])',
     'argv = ["gh", "x"]',
+    'subprocess.run("gh pr list".split())',
+    'argv = "gh pr list".split()\n    subprocess.run(argv)',
+    'subprocess.run("gh pr list", shell=True)',
+    'cmd = f"gh pr view {n}"\n    subprocess.check_output(cmd, shell=True)',
+    'os.system("gh pr list")',
+    'os.popen("gh pr list")',
+    'asyncio.create_subprocess_exec("gh", "pr", "list")',
+    'asyncio.create_subprocess_shell("gh pr list")',
+    'subprocess.run([GH, "x"])',
+    'exe = "gh"\n    subprocess.run([exe, "x"])',
+    'subprocess.run([shutil.which("gh"), "x"])',
 ])
 def test_the_inventory_catches_a_call_without_a_timeout(body):
-    source = f"def f():\n    {body}\n"
+    source = f'GH = "gh"\ndef f():\n    {body}\n'
     assert _problems({"a.py": source}, {}, {})
+
+
+@pytest.mark.parametrize("body", [
+    'raise SourceError(f"gh {path}: failed")',
+    'log.append("gh pr list")',
+    'subprocess.run("ghost --run", shell=True)',
+])
+def test_the_inventory_ignores_words_about_gh(body):
+    assert _problems({"a.py": f"def f():\n    {body}\n"}, {}, {}) == []
 
 
 def test_the_inventory_checks_what_a_wrapper_does():
@@ -387,6 +453,7 @@ def test_a_merge_that_times_out_is_read_again_and_reported_unknown_not_repeated(
     out = mergedecide.merge_exec("o/r", 7, confirm=True, sleep=lambda _: None)
     assert out["ok"] is False and out["result_unknown"] is True
     assert "unknown" in out["refused"] and "gh timed out after 4 s" in out["refused"]
+    assert "did not merge" in out["refused"] and "no operation" in out["refused"]
     assert _merges(fake_gh) == 1
     assert any(call[:2] == ["pr", "view"] for call in fake_gh.calls())
     assert_all_gone(fake_gh)
@@ -407,3 +474,81 @@ def test_a_landing_check_that_times_out_is_not_reported_as_a_missing_path(fake_g
     out = mergedecide.merge_exec("o/r", 7, confirm=True, sleep=lambda _: None)
     assert out["ok"] is False and out["land_sha"] == "b" * 40
     assert "could not be checked" in out["refused"] and "unasserted" in out["refused"]
+
+
+# ------------------------------------------------------------------ a signal that ends the caller
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows sends Ctrl-C to the whole console; there is no SIGTERM")
+@pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP"])
+def test_a_signal_that_ends_the_caller_ends_its_gh_and_the_child(tmp_path, signum):
+    fake = FakeGh(tmp_path)
+    code = ("import sys; from agentic_pipeline import gh_run; "
+            "gh_run.run([sys.executable, sys.argv[1], 'api'])")
+    parent = subprocess.Popen([sys.executable, "-c", code, str(fake.script)],
+                              env={**os.environ, "PYTHONPATH": str(SRC.parent)})
+    try:
+        deadline = time.monotonic() + 30
+        pids = tmp_path / "pids"
+        while not (pids.exists() and len(pids.read_text(encoding="utf-8").split()) == 2):
+            assert time.monotonic() < deadline and parent.poll() is None
+            time.sleep(0.05)
+        number = getattr(signal, signum)
+        parent.send_signal(number)
+        assert parent.wait(timeout=20) == -number  # it still ends by that signal
+        assert_all_gone(fake)
+    finally:
+        parent.kill()
+
+
+_SIGNAL_WHILE_STARTING = """
+import os, signal, subprocess, sys
+from agentic_pipeline import gh_run
+real = subprocess.Popen
+class Popen(real):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        with open(sys.argv[1], "w") as out:
+            out.write(str(self.pid))
+        os.kill(os.getpid(), signal.SIGTERM)
+subprocess.Popen = Popen
+gh_run.run([sys.executable, "-c", "import time; time.sleep(600)"])
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_a_signal_while_the_child_is_started_still_ends_the_child(tmp_path):
+    pid = tmp_path / "pid"
+    done = subprocess.run([sys.executable, "-c", _SIGNAL_WHILE_STARTING, str(pid)], timeout=30, check=False,
+                          env={**os.environ, "PYTHONPATH": str(SRC.parent)})
+    assert done.returncode == -signal.SIGTERM
+    deadline = time.monotonic() + 10
+    while _running(int(pid.read_text())) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _running(int(pid.read_text()))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_the_signal_handling_is_put_back_and_leaves_other_handlers_alone():
+    def mine(_signum, _frame):
+        pass
+
+    before = signal.signal(signal.SIGHUP, mine), signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        with gh_run._ends_with_caller():
+            assert signal.getsignal(signal.SIGHUP) is mine
+            assert signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, signal.SIG_IGN, None)
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        assert signal.getsignal(signal.SIGHUP) is mine
+    finally:
+        signal.signal(signal.SIGHUP, before[0])
+        signal.signal(signal.SIGTERM, before[1])
+
+
+def test_gh_runs_from_a_thread_that_cannot_take_signals(fake_gh):
+    fake_gh.answer({"api": "ok"})
+    results: list[str] = []
+    thread = threading.Thread(target=lambda: results.append(gh_run.run(["gh", "api", "x"]).stdout))
+    thread.start()
+    thread.join(timeout=60)
+    assert results == ["ok"]

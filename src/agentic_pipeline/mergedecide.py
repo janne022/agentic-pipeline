@@ -631,78 +631,89 @@ def merge_exec(
         out["refused"] = f"final head/base unreadable: {exc}"
         return out
 
-    # A merge that timed out may or may not have happened: it is never repeated, the state is read.
-    timed_out = ""
+    # From here the merge command has been started (#771). It is never repeated, and "refused"
+    # needs a successful read that shows the PR is not merged; anything less is unknown.
+    failed = ""  # why the command did not report success
+    unfinished = False  # it did not end by itself, so GitHub may still perform it
     try:
         gh = gh_run.run(
             ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
              "--match-head-commit", before])
     except subprocess.TimeoutExpired as exc:
-        timed_out = f"gh pr merge {number}: {gh_run.timeout_message(exc)}"
-    if not timed_out and gh.returncode != 0:
-        out["refused"] = (
-            f"gh pr merge {number} --rebase exited {gh.returncode}: "
-            f"{(gh.stderr or '').strip()}"
-        )
-        return out
+        failed, unfinished = f"gh pr merge {number}: {gh_run.timeout_message(exc)}", True
+    except Exception as exc:  # e.g. output that is not UTF-8: what the command did is not known
+        failed, unfinished = f"gh pr merge {number} did not report: {type(exc).__name__}: {exc}", True
+    else:
+        if gh.returncode != 0:
+            failed = f"gh pr merge {number} --rebase exited {gh.returncode}: {(gh.stderr or '').strip()}"
 
-    from .mergeauth import merge_sha_after_rebase
-    try:
-        landed = merge_sha_after_rebase(repo, number, before, sleep=sleep)
-    except SourceError as exc:
-        if not timed_out:
-            raise
-        landed = None
-        out["reread_error"] = str(exc)
-    if landed is None and timed_out:
+    def _unknown(why: str) -> dict:
         out["refused"] = (
-            f"{timed_out}; the result is unknown: a re-read did not show PR #{number} as merged. "
-            "The merge was not repeated; check the PR on GitHub before running it again"
+            f"{why}; the result is unknown. The merge was not repeated; check PR #{number} on GitHub. "
+            "If it did not merge, merge-exec may be run again once you have confirmed that; a controller "
+            "release stays MERGING, and there is no operation that releases it"
         )
         out["result_unknown"] = True
         return out
-    if timed_out:
-        out["note"] = f"{timed_out}; a re-read shows the PR merged"
+
+    try:
+        landed = mergeauth.merge_sha_after_rebase(repo, number, before, sleep=sleep)
+    except mergeauth.MergeStateUnknown as exc:
+        out["reread_error"] = str(exc)
+        return _unknown(f"{failed or f'gh pr merge {number} exited 0'}; "
+                        f"the PR state could not be read afterwards ({exc})")
     if landed is None:
-        out["refused"] = (
+        if unfinished:
+            return _unknown(f"{failed}; a re-read did not show PR #{number} as merged")
+        out["refused"] = failed or (
             f"merge command exited 0 but the PR state never advanced off "
             f"head {before[:12]} within the poll budget"
         )
         return out
+
+    out["land_sha"] = landed  # the PR is merged: every exit from here names the commit
+    if failed and not unfinished:
+        out["refused"] = (
+            f"{failed}; yet a re-read shows PR #{number} merged at {landed[:12]}, "
+            "so the merge is not recorded as this run's"
+        )
+        return out
+    if failed:
+        out["note"] = f"{failed}; a re-read shows the PR merged"
 
     # The landed paths are on the default branch: assert them at the merge
     # SHA itself. A rebase merge commit contains the PR's tree by
     # construction, so the contents API at the landed sha answers directly.
     # An unreadable list is NOT an empty one: a merge whose landing cannot
     # be asserted has not been proven, so it does not report ok.
-    paths = _pr_changed_paths(repo, number)
-    if paths is None:
-        out["refused"] = (
-            f"merged in name, but the changed-file list could not be read, "
-            f"so the landing of {landed[:12]} is unasserted"
-        )
-        out["land_sha"] = landed
-        return out
-    missing = []
-    for path in paths:
-        try:
-            proc = gh_run.run(["gh", "api", f"repos/{repo}/contents/{path}?ref={landed}"],
-                              errors="replace")  # only the return code is used
-        except subprocess.TimeoutExpired as exc:
+    checking = "the changed-file list"
+    try:
+        paths = _pr_changed_paths(repo, number)
+        if paths is None:
             out["refused"] = (
-                f"merged in name, but {path} could not be checked ({gh_run.timeout_message(exc)}), "
+                f"merged in name, but the changed-file list could not be read, "
                 f"so the landing of {landed[:12]} is unasserted"
             )
-            out["land_sha"] = landed
             return out
-        if proc.returncode != 0:
-            missing.append(path)
+        missing = []
+        for checking in paths:
+            proc = gh_run.run(["gh", "api", f"repos/{repo}/contents/{checking}?ref={landed}"],
+                              errors="replace")  # only the return code is used
+            if proc.returncode != 0:
+                missing.append(checking)
+    except Exception as exc:  # the merge happened: an error here must not lose that
+        why = (gh_run.timeout_message(exc) if isinstance(exc, subprocess.TimeoutExpired)
+               else f"{type(exc).__name__}: {exc}")
+        out["refused"] = (
+            f"merged in name, but {checking} could not be checked ({why}), "
+            f"so the landing of {landed[:12]} is unasserted"
+        )
+        return out
     if missing:
         out["refused"] = (
             f"merged in name; {len(missing)} of {len(paths)} changed paths "
             f"are not on {base} at {landed[:12]}: {missing[:5]}"
         )
-        out["land_sha"] = landed
         return out
 
     out.update({

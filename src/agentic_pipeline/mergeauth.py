@@ -35,6 +35,10 @@ class SourceTimeout(SourceError):
     """A read did not finish in time (#771); it may be read again."""
 
 
+class MergeStateUnknown(SourceError):
+    """The re-reads after a merge command ended without showing whether the PR merged (#771)."""
+
+
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
@@ -380,21 +384,32 @@ def merge_sha_after_rebase(
     Rebase is server-side: the PR head ref goes first, the underlying merge
     commit appears after. A fast reader sees `mergeCommit: null` and must
     wait, not conclude. Returns the post-rebase commit oid, or None when the
-    polling budget expires (the executor treats that as the timed-out branch).
+    last read succeeded and shows the PR not merged (OPEN or CLOSED).
+
+    Raises `MergeStateUnknown` when the polling ends otherwise (#771): the last
+    read timed out, failed, was unreadable, or showed a merge without its
+    commit. Not knowing is never reported as "not merged".
     """
     fields = ",".join(["mergeCommit", "state", "mergedAt"])
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", fields]
+    unknown = "no read of the PR state was made"  # empty after a read that shows "not merged"
     for _ in range(rounds):
         sleep(4.0)
         try:
             data = _load(_run_gh(argv))
-        except SourceTimeout:
+            state, merged_at = data.get("state"), data.get("mergedAt")
+            oid = (data.get("mergeCommit") or {}).get("oid")
+        except Exception as exc:  # any failed read leaves the state unknown
+            unknown = f"{type(exc).__name__}: {exc}"
             continue
-        merged_at = data.get("mergedAt")
-        oid = (data.get("mergeCommit") or {}).get("oid")
         if merged_at and oid and oid != before_sha:
             return oid
-        if data.get("state") != "OPEN":
-            break
-        continue
+        if state in ("OPEN", "CLOSED") and not merged_at:
+            unknown = ""
+            if state == "CLOSED":
+                break
+        else:
+            unknown = f"PR #{number} reads as state {state!r} without a landed merge commit"
+    if unknown:
+        raise MergeStateUnknown(unknown)
     return None

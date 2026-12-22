@@ -7,6 +7,7 @@ fake records every call, so "no merge call" is an observable result.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "v2"))
 
+from agentic_pipeline import gh_run, mergeauth, mergedecide, mergerepo  # noqa: E402
 from agentic_pipeline.controller import Controller, ControllerError  # noqa: E402
 from agentic_pipeline.manifest import ManifestError, load_validate  # noqa: E402
 from test_p3_controller import (  # noqa: E402
@@ -291,6 +293,136 @@ def test_a_timed_out_merge_is_unresolved_and_not_recorded_as_refused(tmp_path):
     with pytest.raises(ControllerError) as again:
         _submit(ctrl, head, ok)
     assert again.value.code == "release_merge_unresolved" and ok.merges == 0
+
+
+# --- what a merge command that was started may be recorded as (#771) -----------
+
+def _done(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+def _state(state, merged=False):
+    return _done(stdout=json.dumps({"state": state, "mergedAt": "t" if merged else None,
+                                    "mergeCommit": {"oid": LANDED} if merged else None}))
+
+
+TIMEOUT = subprocess.TimeoutExpired("gh", 60)
+OPEN, MERGED, CLOSED = _state("OPEN"), _state("MERGED", merged=True), _state("CLOSED")
+NETWORK = _done(1, stderr="error connecting to api.github.com")
+
+
+def _real_merge(monkeypatch, head, merge, reads, contents=None):
+    """The real ``merge_exec`` behind its gates, with ``gh`` scripted. ``reads`` answers the re-reads in
+    order and its last entry repeats; an exception is raised instead of returned."""
+    merges: list[list[str]] = []
+    left = list(reads)
+
+    def gh(argv, **_kw):
+        if argv[1:3] == ["pr", "merge"]:
+            merges.append(argv)
+            answer = merge
+        elif argv[1:3] == ["pr", "view"]:
+            answer = left.pop(0) if len(left) > 1 else left[0]
+        else:
+            answer = contents if contents is not None else _done(stdout="{}")
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(gh_run, "run", gh)
+    verdict = mergedecide.Verdict(pr=40, repo=TEST_REPO, head_sha=head, decision=mergedecide.MERGEABLE)
+    monkeypatch.setattr(mergedecide, "decide", lambda *a, **k: verdict)
+    monkeypatch.setattr(mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(mergerepo, "pr_oid", lambda *a: head)
+    monkeypatch.setattr(mergedecide, "check_conflicts", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(mergedecide, "enforcement_diff_paths", lambda *a, **k: {
+        "readable": True, "enforcement_paths": [], "workflow_or_gates": False})
+    monkeypatch.setattr(mergedecide, "_pr_changed_paths", lambda *a, **k: ["a.py"])
+
+    def merge_exec(*args, **kwargs):
+        return mergedecide.merge_exec(*args, sleep=lambda _: None, **kwargs)
+
+    merge_exec.merges = merges
+    return merge_exec
+
+
+UNKNOWN_OUTCOMES = {
+    "exit0-all-reads-time-out": (_done(), [TIMEOUT]),
+    "exit0-open-then-timeouts": (_done(), [OPEN, TIMEOUT]),
+    "exit0-network-errors": (_done(), [NETWORK]),
+    "exit0-unreadable-answer": (_done(), [_done(stdout="<html>")]),
+    "exit0-answer-is-not-an-object": (_done(), [_done(stdout="[]")]),
+    "exit0-answer-without-a-state": (_done(), [_done(stdout="{}")]),
+    "exit0-gh-cannot-start-for-the-read": (_done(), [OSError("no gh")]),
+    "exit0-merged-without-a-commit": (_done(), [_state("MERGED")]),
+    "nonzero-reads-time-out": (_done(1, stderr="HTTP 502"), [TIMEOUT]),
+    "nonzero-network-errors": (_done(1, stderr="HTTP 502"), [NETWORK]),
+    "nonzero-but-merged": (_done(1, stderr="HTTP 502"), [MERGED]),
+    "timeout-reads-say-open": (TIMEOUT, [OPEN]),
+    "timeout-reads-time-out": (TIMEOUT, [TIMEOUT]),
+    "merge-output-undecodable": (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), [OPEN]),
+    "merge-raises-oserror": (OSError("boom"), [OPEN]),
+}
+
+
+@pytest.mark.parametrize("case", UNKNOWN_OUTCOMES)
+def test_a_started_merge_without_a_read_of_the_state_is_unresolved(tmp_path, monkeypatch, case):
+    ctrl, head = _eligible(tmp_path)
+    merge_exec = _real_merge(monkeypatch, head, *UNKNOWN_OUTCOMES[case])
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, merge_exec)
+    assert exc.value.code == "release_merge_unresolved", exc.value
+    assert "no operation" in str(exc.value.required_action)
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
+    assert _events(ctrl)[-1] == "RELEASE_MERGE_REQUESTED"
+    for key, code in (("rel-1", "release_merge_unresolved"), ("rel-2", "release_not_eligible")):
+        with pytest.raises(ControllerError) as again:
+            _submit(ctrl, head, merge_exec, key=key)
+        assert again.value.code == code
+    assert len(merge_exec.merges) == 1
+    assert ctrl.verify_journal_replay(FEATURE) is True
+
+
+@pytest.mark.parametrize("merge, reads", [
+    (_done(), [OPEN]),
+    (_done(), [TIMEOUT, NETWORK, OPEN]),
+    (_done(), [CLOSED]),
+    (_done(1, stderr="head commit does not match"), [OPEN]),
+    (_done(1, stderr="not mergeable"), [TIMEOUT, OPEN]),
+], ids=["exit0-open", "exit0-last-read-open", "exit0-closed", "nonzero-open", "nonzero-late-open"])
+def test_a_merge_is_refused_only_when_a_read_shows_it_did_not_happen(tmp_path, monkeypatch, merge, reads):
+    ctrl, head = _eligible(tmp_path)
+    merge_exec = _real_merge(monkeypatch, head, merge, reads)
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, merge_exec)
+    assert exc.value.code == "release_merge_refused", exc.value
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "QA_APPROVED"
+    assert _events(ctrl)[-1] == "RELEASE_MERGE_REFUSED"
+
+
+@pytest.mark.parametrize("merge, reads", [(_done(), [TIMEOUT, OPEN, MERGED]), (TIMEOUT, [MERGED])],
+                         ids=["exit0", "timeout"])
+def test_a_later_read_that_shows_the_merge_records_it(tmp_path, monkeypatch, merge, reads):
+    ctrl, head = _eligible(tmp_path)
+    merge_exec = _real_merge(monkeypatch, head, merge, reads)
+    assert _submit(ctrl, head, merge_exec)["land_sha"] == LANDED
+    assert _events(ctrl)[-1] == "RELEASE_MERGED"
+
+
+@pytest.mark.parametrize("broken", ["contents", "paths"])
+def test_an_error_while_asserting_the_landing_is_unresolved_with_the_sha(tmp_path, monkeypatch, broken):
+    ctrl, head = _eligible(tmp_path)
+    merge_exec = _real_merge(monkeypatch, head, _done(), [MERGED],
+                             contents=OSError("boom") if broken == "contents" else None)
+    if broken == "paths":
+        def paths(*_a, **_k):
+            raise OSError("boom")
+        monkeypatch.setattr(mergedecide, "_pr_changed_paths", paths)
+    with pytest.raises(ControllerError) as exc:
+        _submit(ctrl, head, merge_exec)
+    assert (exc.value.code, exc.value.expected_schema) == ("release_merge_unresolved", "asserted landing")
+    assert LANDED in exc.value.required_action and "no operation" in exc.value.required_action
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
 
 
 def test_landed_but_unasserted_merge_is_unresolved(tmp_path):
