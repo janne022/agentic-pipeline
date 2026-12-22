@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
-from agentic_pipeline import mergedecide
+from agentic_pipeline import gh_run, mergedecide
 from agentic_pipeline.mergeauth import SourceError
 from agentic_pipeline.mergedecide import (
     BLOCKED,
@@ -73,6 +73,7 @@ def make_script(monkeypatch, mapping):
                 return out
         return _Res(returncode=1, stderr=f"unmatched: {text}")
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     return run
 
 
@@ -668,6 +669,7 @@ def test_pr_files_duplicate_path_refuses_untrustworthy_listing(monkeypatch):
         [{"filename": "a.py", "status": "modified"}],
     ])})()
     monkeypatch.setattr(mergedecide.subprocess, "run", lambda *a, **kw: result)
+    monkeypatch.setattr(gh_run, "run", lambda *a, **kw: result)
     assert mergedecide._pr_changed_paths("o/r", 4) is None
 
 

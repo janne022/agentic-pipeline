@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from agentic_pipeline import ci_verdict, mergeauth
+from agentic_pipeline import gh_run, ci_verdict, mergeauth
 from agentic_pipeline.mergeauth import SourceError
 
 
@@ -25,6 +25,7 @@ class Result:
 def test_permission_403_is_not_retried_as_rate_limit(monkeypatch):
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (calls.append(a) or Result()))
+    monkeypatch.setattr(gh_run, "run", lambda *a, **k: (calls.append(a) or Result()))
     sleeps = []
     with pytest.raises(SourceError, match="403"):
         endpoint = "/".join(("repos", "acme", "project", "actions", "runs"))
@@ -427,8 +428,8 @@ TRANSIENT = [
      "gh api repos/o/r: gh: You have exceeded a secondary rate limit. (HTTP 403)", MEMORY),
     ("GitHub 429", "gh api repos/o/r: gh: Too Many Requests (HTTP 429)", MEMORY),
     ("GitHub unavailable", "gh api repos/o/r: gh: Repository is temporarily unavailable.", MEMORY),
-    ("gh api HTTPError 503", "gh api repos/o/r: gh: HTTP 503", GH),
-    ("gh api HTTPError 504", "gh api repos/o/r: gh: HTTP 504", GH),
+    ("gh api HTTPError 503", "gh api repos/o/r: gh: HTTP 503", MEMORY),
+    ("gh api HTTPError 504", "gh api repos/o/r: gh: HTTP 504", MEMORY),
 ]
 
 NOT_TRANSIENT = [

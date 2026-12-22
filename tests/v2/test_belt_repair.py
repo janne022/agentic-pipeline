@@ -458,8 +458,8 @@ class _Reviewers:
         outer = self
 
         class T(FakeClaudeTransport):
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 outer.started += 1
                 head = re.search(r"HEAD: ([0-9a-f]{40})", " ".join(argv)).group(1)
                 if isinstance(step, str):
@@ -630,6 +630,7 @@ def test_the_next_apipe_run_frees_the_lapsed_repair_lease_of_an_ended_worker(tmp
     monkeypatch.setattr(belt, "Controller", real_controller)
     monkeypatch.setattr(belt, "Belt", rig_belt)
     monkeypatch.setattr(belt, "check_gh", lambda: None)
+    monkeypatch.setattr(belt, "check_claude", lambda: None)  # no real claude
     monkeypatch.setattr(belt, "check_preflight", lambda *a: [])
     monkeypatch.setattr(belt.agent_render, "validate", lambda *a: {})
     args = SimpleNamespace(db=tmp_path / "c.db", feature=FID, project=None, harness="claude", as_json=True,

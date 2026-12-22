@@ -11,6 +11,10 @@ live run here): ``-p``/``--print`` with the prompt, ``--output-format stream-jso
 ``--append-system-prompt``. Stream events used: ``system``/``init`` with
 ``session_id``, ``assistant`` messages with ``tool_use`` blocks, and a final
 ``result`` event (``subtype``, ``is_error``, ``result``, ``permission_denials``).
+A read-only run loads nothing the reviewed worker can change (#781): ``--restricted``, user setting sources,
+no slash commands, strict MCP, ``--settings`` with the installed station's guard hook, and an environment
+without the variables that would turn project files on again. ``_check_argv`` refuses to start without them.
+
 All of it is unverified until ``scripts/probe_claude_adapter_live.py`` is run by
 the owner; anything unrecognised resolves to ``unknown``, never completion.
 Nothing in this module runs ``claude`` at import or in tests: the transport is
@@ -32,6 +36,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
+from . import install_claude
 from .agent_roles import RoleError, WRITE_TOOLS, _claude_tool, is_mcp_tool, load_manifest
 from .model_routing import RoutingCeilingReached, RoutingError
 
@@ -40,7 +45,17 @@ READ_ONLY_PERMISSION_MODE = "dontAsk"
 WRITE_PERMISSION_MODE = "acceptEdits"
 DENIED_DELEGATION_TOOLS = ("Task", "Agent")
 READ_ONLY_DENIED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "MultiEdit") + DENIED_DELEGATION_TOOLS
-SETTING_SOURCES = "project,local"
+SETTING_SOURCES = "project,local"  # write roles
+# #781: read-only roles. ``--restricted`` needs Claude Code 2.1.248 and ignores user, project and local settings.
+MIN_CLAUDE_VERSION = (2, 1, 248)
+REVIEWER_SETTING_SOURCES = "user"
+REVIEWER_FLAGS = ("--restricted", "--disable-slash-commands", "--strict-mcp-config")
+REVIEWER_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}  # g0:allow:secrets #781 variable names
+# Inherited variables that load project files again, switch hooks or the guard off, or make the guard hook's
+# interpreter or shell read code by a path the worktree can answer.
+REVIEWER_REMOVED_ENV = (
+    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE",  # g0:allow:secrets #781 variable names
+    "PIPELINE_GUARD_DISABLE", "PYTHONPATH", "PYTHONHOME", "BASH_ENV", "ENV")  # g0:allow:secrets #781 variable names
 DEFAULT_MAX_TURNS = 50
 DEFAULT_TIMEOUT_SECONDS = 3600.0
 
@@ -90,8 +105,11 @@ def _bounded(text: Any, limit: int = MAX_EXCERPT_CHARS) -> str:
 class ClaudeTransport(Protocol):
     """One headless ``claude`` process per run, with a process group of its own."""
 
-    def launch(self, argv: Sequence[str], cwd: Path) -> None:
-        """Start the process in ``cwd``; raise ``ClaudeAdapterError`` on failure."""
+    def launch(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None) -> None:
+        """Start the process in ``cwd``; raise ``ClaudeAdapterError`` on failure.
+
+        ``env`` is the whole environment of a read-only run (#781) and is passed only for one; without it the
+        process inherits the caller's."""
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
         """Return at most ``limit`` parsed stream events; a bad line is ``{"type": "_malformed"}``."""
@@ -157,14 +175,14 @@ class SubprocessTransport:
     def dropped(self) -> int:
         return self._queue.dropped
 
-    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+    def launch(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None) -> None:
         if self._process is not None:
             raise ClaudeAdapterError("transport_reused", "one transport serves one process")
         try:
             posix = os.name == "posix"
             flags = 0 if posix else getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # g0:allow:secrets #274 flag name, not a secret
             self._process = subprocess.Popen(
-                list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, start_new_session=posix and self._own_session, creationflags=flags,
                 process_group=0 if posix and not self._own_session else None)
         except OSError as exc:
@@ -344,8 +362,11 @@ class RoleTransport:
                                      category="CONFIG_ERROR")
         return self._inner
 
-    def launch(self, argv: Sequence[str], cwd: Path) -> None:
-        self._need().launch(argv, cwd)
+    def launch(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None) -> None:
+        if env is None:
+            self._need().launch(argv, cwd)
+        else:  # only a read-only run has one; a supervised transport takes none and fails here
+            self._need().launch(argv, cwd, env=env)
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
         return self._need().drain(limit)
@@ -370,7 +391,7 @@ class DetachedTransport:
 
     pid = None
 
-    def launch(self, argv: Sequence[str], cwd: Path) -> None:
+    def launch(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str] | None = None) -> None:
         raise ClaudeAdapterError("transport_detached", "a detached run has no process to launch")
 
     def drain(self, limit: int) -> list[dict[str, Any]]:
@@ -483,11 +504,47 @@ class ClaudeAdapter:
                 "routing_failed", f"router raised {type(exc).__name__}", category="CONFIG_ERROR",
             ) from exc
 
+    # --- the read-only session (#781) ---
+
+    def _of_worktree(self, path: str | Path) -> bool:
+        """Whether the path, as written or with links resolved, is in the worktree."""
+        path = Path(path)
+        return any(p.is_relative_to(self.project_dir) for p in (Path(os.path.abspath(path)), path.resolve()))
+
+    def reviewer_settings(self) -> str:
+        """``--settings`` of a read-only run: the guard hook as ``apipe install claude`` renders it.
+
+        The hook runs the station's code, so a station inside the worktree is refused: the worker could change it.
+        """
+        station = [Path(__file__), install_claude.running_checkout() if install_claude.install_mode() == "checkout"
+                   else install_claude.release_exe()]
+        inside = [str(p) for p in station if p is None or self._of_worktree(p)]
+        if inside:
+            raise self._unsafe(f"the station's guard must be outside the worktree {self.project_dir}; inside it: "
+                               f"{', '.join(inside)}")
+        return json.dumps({"hooks": {"PreToolUse": [install_claude.hook_entry()]}}, sort_keys=True)
+
+    def reviewer_env(self) -> dict[str, str]:
+        """The environment of a read-only run: the caller's, without what would load project files."""
+        env = {k: v for k, v in os.environ.items() if k not in REVIEWER_REMOVED_ENV}
+        env.update(REVIEWER_ENV)
+        # a relative entry is looked up from the child's working directory, which is the worktree
+        env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
+                                      if os.path.isabs(p) and not self._of_worktree(p))
+        if install_claude.install_mode() == "checkout":  # the hook command reads its checkout from this
+            env[install_claude.HOME_VAR] = str(install_claude.running_checkout())
+        return env
+
+    @staticmethod
+    def _unsafe(diagnostic: str) -> ClaudeAdapterError:
+        return ClaudeAdapterError("unsafe_reviewer_permissions", diagnostic, category="SECURITY_INCIDENT")
+
     def command(self, definition: Mapping[str, Any], prompt: str, session_id: str, *, resume: bool,
                 model: str | None) -> list[str]:
         """Build argv. Read-only roles get a restricted tool set (``--tools``), not just pre-approval."""
         exe = self.executable or shutil.which("claude") or "claude"
-        if definition["access"] == "read-only":
+        read_only = definition["access"] == "read-only"
+        if read_only:
             builtin = [t for t in definition["builtin_tools"] if t not in READ_ONLY_DENIED_TOOLS]
             mode, available, allowed = self.read_only_permission_mode, builtin, builtin
             denied = READ_ONLY_DENIED_TOOLS
@@ -499,11 +556,14 @@ class ClaudeAdapter:
                 "--permission-mode", mode, "--permission-prompts", "none",
                 "--tools", ",".join(available), "--allowedTools", ",".join(allowed),
                 "--disallowedTools", ",".join(denied),
-                "--max-turns", str(self.max_turns), "--setting-sources", SETTING_SOURCES,
+                "--max-turns", str(self.max_turns),
+                "--setting-sources", REVIEWER_SETTING_SOURCES if read_only else SETTING_SOURCES,
                 "--strict-mcp-config", "--append-system-prompt", definition["instructions"]]
-        if self.mcp_config:
+        if read_only:  # #781; no --mcp-config either, whatever the adapter was given
+            argv += ["--restricted", "--disable-slash-commands", "--settings", self.reviewer_settings()]
+        elif self.mcp_config:
             argv += ["--mcp-config", self.mcp_config]
-        if definition["access"] != "read-only" and definition.get("name"):
+        if not read_only and definition.get("name"):
             # The session is then a worker for the guard's main-thread fence (#683); a missing
             # .claude/agents/<role>.md is claude's concern at launch, not the argv's.
             argv += ["--agent", definition["name"]]
@@ -511,23 +571,36 @@ class ClaudeAdapter:
             argv += ["--model", model]
         return argv + ["--", prompt]
 
-    @staticmethod
-    def _check_argv(definition: Mapping[str, Any], argv: Sequence[str]) -> None:
-        """Refuse before spawning when a read-only role's built argv is not restricted."""
+    def _check_argv(self, definition: Mapping[str, Any], argv: Sequence[str],
+                    env: Mapping[str, str] | None) -> None:
+        """Refuse before spawning when a read-only role's command line or environment is not restricted."""
         if definition["access"] != "read-only":
             return
+        head = list(argv[:argv.index("--")] if "--" in argv else argv)  # what follows is the prompt
 
         def flag(name: str) -> str:
-            return argv[argv.index(name) + 1] if name in argv[:-2] else ""
+            return head[head.index(name) + 1] if head.count(name) == 1 and head[-1] != name else ""
+
+        exe = head[0] if head else ""
+        if os.path.dirname(exe) and (not os.path.isabs(exe) or self._of_worktree(exe)):
+            raise self._unsafe(f"the claude executable {exe!r} is not an absolute path outside the worktree")
+        missing = [name for name in REVIEWER_FLAGS if name not in head]
+        if flag("--setting-sources") != REVIEWER_SETTING_SOURCES:
+            missing.append(f"--setting-sources {REVIEWER_SETTING_SOURCES}")
+        if flag("--settings") != self.reviewer_settings():
+            missing.append("--settings with the station's guard hook")
+        missing += [f"{k}={v}" for k, v in REVIEWER_ENV.items() if (env or {}).get(k) != v]
+        missing += [f"an environment without {k}" for k in REVIEWER_REMOVED_ENV if env is None or k in env]
+        if missing or "--mcp-config" in head:
+            raise self._unsafe(f"a read-only role needs {', '.join(missing) or 'no --mcp-config'}")
 
         tools = set(flag("--tools").split(",")) - {""}
         bad = (flag("--permission-mode") != READ_ONLY_PERMISSION_MODE or flag("--permission-prompts") != "none"
                or not tools or tools & set(READ_ONLY_DENIED_TOOLS) or any(t.startswith("mcp__") for t in tools)
                or not set(READ_ONLY_DENIED_TOOLS) <= set(flag("--disallowedTools").split(",")))
         if bad:
-            raise ClaudeAdapterError("unsafe_reviewer_permissions",
-                                     "read-only roles need --tools without shell/write tools, dontAsk mode, "
-                                     "no prompts and a deny list", category="SECURITY_INCIDENT")
+            raise self._unsafe("read-only roles need --tools without shell/write tools, dontAsk mode, "
+                               "no prompts and a deny list")
 
     def _launch(self, record: dict[str, Any], prompt: str, *, resume: bool) -> None:
         definition = record["definition"]
@@ -535,12 +608,17 @@ class ClaudeAdapter:
         if model is None and definition["claude_model"] != "inherit":
             model = definition["claude_model"]
         argv = self.command(definition, prompt, record["session_id"], resume=resume, model=model)
+        env = self.reviewer_env() if definition["access"] == "read-only" else None
+        self._check_argv(definition, argv, env)  # what is launched, on a start and on a resume
         transport = self.transport_factory()
         bind = getattr(transport, "bind", None)
         if callable(bind):  # a transport that must know who it runs for (the belt's: lease, role access)
             bind(access=definition["access"], run_id=record["run_id"], feature_id=record["feature_id"],
                  milestone_id=record["milestone_id"], lease_id=record["lease_id"])
-        transport.launch(argv, self.project_dir)
+        if env is None:
+            transport.launch(argv, self.project_dir)
+        else:
+            transport.launch(argv, self.project_dir, env=env)
         record["transport"] = transport
         record["launches"] += 1
         record["result"] = None
@@ -579,8 +657,6 @@ class ClaudeAdapter:
         if head_sha is not None and (not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha)):
             raise ClaudeAdapterError("invalid_head_sha", "ownership.head_sha must be a full lowercase SHA",
                                      category="CONFIG_ERROR")
-        if definition["access"] == "read-only":
-            self._check_argv(definition, self.command(definition, "x", "s", resume=False, model=None))
         routing = self._route(task, role)
         record: dict[str, Any] = {
             "harness": "claude", "version": self.version,

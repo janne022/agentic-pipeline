@@ -35,8 +35,8 @@ class ScriptedClaude(FakeClaude):
         outer = self
 
         class T(FakeClaudeTransport):
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 is_qa = "qa-judge" in " ".join(argv)
                 outer.roles.append("qa" if is_qa else "worker")
                 queue = outer.qa if is_qa else outer.worker
@@ -122,6 +122,7 @@ def test_cli_run_with_claude_no_longer_reports_adapter_unavailable(tmp_path, cap
     ctrl.feature["canonical_worktree"] = str(tmp_path)
     monkeypatch.setattr(belt, "Controller", lambda db, **kw: ctrl)
     monkeypatch.setattr(belt, "check_gh", lambda: None)  # no real gh
+    monkeypatch.setattr(belt, "check_claude", lambda: None)  # no real claude
     monkeypatch.setattr(belt, "make_supervisor", lambda: type("S", (), {
         "available": True, "close": lambda self: None, "capabilities": lambda self: {}})())
     code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db"),

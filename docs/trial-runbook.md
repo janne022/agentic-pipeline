@@ -70,6 +70,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
 - **Reviewer.** The `qa-judge` run holds no lease, so it is started as a plain child
   of the belt in the belt's session, with a process group of its own, and leaves no
   worktree hold.
+- **What the reviewer loads (#781).** Nothing from the worktree or your user settings: managed settings, the
+  station's guard hook, the role instructions and the belt's prompt. No project hooks, agents, skills, MCP
+  servers or `CLAUDE.md`; it reads the worktree's files only as the code under review. It needs Claude Code
+  2.1.248 or later (`claude --restricted`); `apipe run` stops with `claude_unsuitable` before any worker
+  otherwise. Run the belt from a station outside the feature's worktree, or the reviewer is refused. Workers
+  still load the worktree's settings, hooks, agents, skills and `CLAUDE.md`, so what one worker writes there
+  reaches the next. Details: `docs/portable-lifecycle-contract.md`.
 - **Repair after QA defects (#746).** When final QA records defects, the run starts
   one repair worker under a repair lease, records the pushed new head with
   `record_repair`, verifies every milestone again, waits for CI on the new head and
@@ -154,6 +161,8 @@ Work through this once before the first feature. Tick every line.
   `~/src/andaluz-casa-nextjs`), not under `/mnt/c`.
 - [ ] `uv --version` works (the guard hook needs `uv` on `PATH`; without it the
   hook errors and does not block).
+- [ ] `claude --version` is 2.1.248 or later. `apipe run` refuses to start otherwise
+  (`claude_unsuitable`).
 - [ ] `gh api --help` lists `--slurp`. `apipe run` refuses to start without it
   (`gh_unsuitable`). Ubuntu 26.04's packaged gh 2.46.0 lacks it; the official
   release (https://github.com/cli/cli/releases) has it.

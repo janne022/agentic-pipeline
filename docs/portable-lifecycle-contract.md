@@ -396,8 +396,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   fake `tests/conformance/claude_fake.py`, registered in the shared conformance suite). Roles, tools and
   access come from `agent_roles_data/manifest.json`; read-only roles get `--tools` limited to their read tools (no Bash/MCP), `--disallowedTools` naming
   shell, write and delegation tools, `dontAsk` mode and `--permission-prompts none`; every run gets
-  `--max-turns`, a wall-clock timeout, `--setting-sources project,local` and `--strict-mcp-config`
-  (never `--bare`); the prompt follows a `--` separator; init `mcp_server_errors`/`plugin_errors` fail the
+  `--max-turns`, a wall-clock timeout and `--strict-mcp-config`
+  (never `--bare`); write roles get `--setting-sources project,local`; the prompt follows a `--` separator; init `mcp_server_errors`/`plugin_errors` fail the
   run; the final `result` event is authoritative, not the exit code, and error results are read from
   `errors`; the model comes from `DispatchRouter` when one is given (routing record in the receipt,
   refusal with no fallback). Receipts are launcher-observed claims with the session id, exit status, a
@@ -409,6 +409,28 @@ run. No automatic reset of review history or inferred successful cleanup.
   the exact `--tools`/`--disallowedTools`/`dontAsk`/`--permission-prompts` semantics (so read-only enforcement),
   the `Task` vs `Agent` tool name, the init error field names, result error subtypes, and group
   termination with a real `claude`. Unrecognised or inconsistent output resolves to `unknown`.
+- **What a read-only run loads (#781).** The reviewed worker can write everything in its worktree, so a
+  read-only run (`qa-judge` and every other read-only role, on a start and on a resume) loads none of it:
+  `--restricted`, `--setting-sources user`, `--disable-slash-commands`, `--strict-mcp-config`, no
+  `--mcp-config`, `--settings` holding only the guard hook as `apipe install claude` renders it, and
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. It loads managed settings,
+  that hook, the role instructions of the installed station and the belt's prompt: no project or user
+  settings, hooks, agents, skills, commands, MCP servers or `CLAUDE.md`. The working directory is still the
+  worktree, so the reviewer reads the files there as data. From the inherited environment the adapter removes
+  the variables that would load project files again or switch the hook off
+  (`claude_adapter.REVIEWER_REMOVED_ENV`) and `PATH` entries that are relative or inside the worktree, and it
+  sets `APIPE_HOME` to the station's checkout. It refuses to start (`unsafe_reviewer_permissions`) when any of
+  this is missing, or when the station or the `claude` path is inside the worktree. This needs Claude Code
+  2.1.248 or later; there is no fallback. Not covered: a worker runs as the same user, so it can change files
+  outside its worktree that the user can write, the station and `claude` among them. That the flags have this
+  effect was observed once by hand (the comment on #781); the tests check what is passed, not what Claude Code
+  does with it.
+- **What a write run loads.** `--setting-sources project,local` in the worktree: its settings files with their
+  hooks, permissions, environment and default agent, `CLAUDE.md` and what it imports, its agents (the role
+  file named by `--agent`), skills and commands; `.mcp.json` is not loaded (`--strict-mcp-config`). A worker
+  can write these, so a worker of an earlier milestone can influence a later one. This is not closed.
+- Codex and OpenCode have no equivalent of the read-only isolation: their adapters start in the worktree with
+  its project instructions and configuration. `apipe run` has no belt ports for them.
 - `opencode_adapter.py` implements role-scoped server runs, observation,
   cancellation, persisted-session inspection, launcher-observed receipts, and
   controller verification requests for OpenCode `1.18.10`. It refuses review
