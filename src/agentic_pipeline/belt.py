@@ -37,11 +37,13 @@ reason                 trigger
 product_direction      direction required and not ``approved``
 owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/CANCELLED,
                        a ``decision_required`` that is not a spec ambiguity, an unknown
-                       feature state, or ``max_qa_rounds`` review rounds with defects
+                       feature state, ``max_qa_rounds`` review rounds with defects, or a worker's
+                       lease that is no longer active at the verification request (#742)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684)
-oracle_correction      ``plan_retry`` says ``test_correction_required``
+oracle_correction      ``plan_retry`` says ``test_correction_required``, or an earlier milestone's oracle
+                       is invalid and names no failing case id (nothing is recorded, #742)
 =====================  =====================================================================
 
 Waiting (exit 3) is not a stop: a worker still running after ``max_observe_polls`` or CI
@@ -617,10 +619,21 @@ class Belt:
             self._save()
             self._file_failure(d)
             return self._refused_wait(self.ctl.get_feature(fid))
-        self.ctl.request_milestone_verification(
-            fid, mid, lease_id=d["lease_id"], head_sha=obs.get("head_sha") or f["head_sha"],
-            summary=str(obs.get("output") or "worker completed"),
-            expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("verify-request", run_id))
+        try:
+            self.ctl.request_milestone_verification(
+                fid, mid, lease_id=d["lease_id"], head_sha=obs.get("head_sha") or f["head_sha"],
+                summary=str(obs.get("output") or "worker completed"),
+                expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("verify-request", run_id))
+        except ControllerError as exc:
+            if exc.code != "stale_or_fenced_lease":
+                raise
+            return self._stop(  # #742: nothing is verified, and the belt never takes a new lease itself
+                "owner_decision", mid,
+                f"{exc.code}: the lease of {mid} is no longer active (expired or fenced); the worker's result was not "
+                f"accepted for verification",
+                f"confirm the worker of {mid} has ended, then release the lease: apipe controller expire-leases "
+                f"(if it stays active: apipe controller recover-worker); the next run dispatches {mid} under a new lease",
+                {"code": exc.code, "lease_id": d["lease_id"], "run_id": run_id})
         return None
 
     def _record_usage(self, usage: Any, key: str, milestone_id: str | None) -> None:
@@ -767,6 +780,16 @@ class Belt:
                 plan, failure = {}, {"failing_ids": [], "output": f"verification refused: {exc}"}
             if failure is not None:
                 head = f["head_sha"]
+                if (failure.get("oracle_invalid") and not failure.get("infrastructure_error")
+                        and not any(str(i).strip() for i in failure.get("failing_ids") or ())):
+                    # #742: the controller refuses to record an oracle failure without case ids: stop, file nothing,
+                    # so no budget is used and the next run verifies the earlier milestone again
+                    return f, True, self._stop(
+                        "oracle_correction", earlier["id"],
+                        f"earlier milestone {earlier['id']} fails on the new commit {head}: the oracle is invalid and "
+                        f"names no failing case id; {m['id']} is not charged. {str(failure.get('output', ''))[:500]}",
+                        f"approve a test correction for {earlier['id']} (the failing oracle is invalid)",
+                        {"verifying": m["id"], "head_sha": head})
                 ids = ", ".join(map(str, failure.get("failing_ids") or ())) or "none named"
                 d = self.st.get("dispatch")
                 if not d or d["milestone_id"] != m["id"] or d.get("failure"):
