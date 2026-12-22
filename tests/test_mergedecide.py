@@ -711,3 +711,15 @@ class TestPrBodyRule:
             repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
         decide(REPO, 16, repo_path=Path("."), sleep=lambda s: None)
         assert len(stub.calls) == 1
+
+
+@pytest.mark.parametrize("mark,met", [(" ", False), ("x", True)])
+def test_an_open_acceptance_item_is_not_a_merge(monkeypatch, mark, met):
+    _seams(monkeypatch, body=f"## Requirements\n- r\n\n## Acceptance\n- [{mark}] the run is green\n",
+           review=[{"user": {"login": "qa-judge"}, "body": f"APPROVE, 0 blocking; reviewed {HEAD}"}],
+           repo_slug=REPO, fetch=lambda p, repo, number: HEAD)
+    verdict = mergedecide.decide(REPO, 16, repo_path=Path("."), sleep=lambda _: None)
+    cond = next(c for c in verdict.conditions if c.name == "e-pr-body")
+    assert cond.met is met and not cond.blocked
+    assert verdict.mergeable is met
+    assert ("the run is green (line 5)" in cond.evidence) is not met

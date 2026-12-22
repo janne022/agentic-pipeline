@@ -8,7 +8,7 @@ b. a delegated review POSTED as a PR comment by a non-author, naming the
    head SHA it reviewed
 c. `mergeable`/`mergeStateStatus` clean at that same SHA
 d. `apipe check` ladder green against the **real** PR diff (base...head)
-e. the PR body carries `## Requirements` + `## Acceptance`
+e. the PR body carries `## Requirements` + `## Acceptance`, no item open
 
 Anything short of all five is `not yet`, and the output names every
 unmet condition with its evidence. Evidence problems (an endpoint that
@@ -32,6 +32,7 @@ from . import mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
 from .mergereview import ReviewGhError
 from .mergerepo import PullNumberError
+from .prchecklist import check_pr_body
 
 # The ladder seam: tests stub this; production calls through mergerepo.
 _run_ladder_in_worktree = mergerepo._run_ladder_in_worktree
@@ -484,7 +485,7 @@ def _repo_slug(repo_path: Path) -> str:
 
 
 def _check_pr_body(repo: str, number: int, head: str) -> Condition:
-    """D-M1(e): the body carries ## Requirements + ## Acceptance (case-insens)."""
+    """D-M1(e): the body passes `pr-checklist` as a ready PR: headings, no open item."""
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", "body"]
     proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
     if proc.returncode != 0:
@@ -495,19 +496,12 @@ def _check_pr_body(repo: str, number: int, head: str) -> Condition:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise SourceError(f"invalid JSON from gh: {exc}") from exc
-    body = data.get("body") or ""
-    has_req = re.search(r"^#{2,3}\s+.*requirements", body, re.I | re.M)
-    has_acc = re.search(r"^#{2,3}\s+.*acceptance", body, re.I | re.M)
-    if has_req and has_acc:
-        return Condition(
-            "e-pr-body",
-            True,
-            "body carries ## Requirements and ## Acceptance",
-        )
-    missing = [n for n, ok in (("## Requirements", has_req), ("## Acceptance", has_acc)) if not ok][0]
+    violations = check_pr_body(data.get("body") or "").violations
+    if violations:
+        return Condition("e-pr-body", False, "; ".join(v.evidence for v in violations))
     return Condition(
-        "e-pr-body", False,
-        f"PR body is missing a `{missing}` heading",
+        "e-pr-body", True,
+        "body carries ## Requirements and ## Acceptance, with no open acceptance item",
     )
 
 
