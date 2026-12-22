@@ -48,7 +48,8 @@ class _CIMixin:
         The controller process mints its own per-run credential (never returned or stored)
         and feeds the receipt to ``process_ci_notification``. A failed receipt is recorded
         as FAILED; other non-passed receipts are not recorded; a receipt for another head
-        is journaled and ignored as stale."""
+        is journaled and ignored as stale. An unrecorded receipt's redacted diagnostic and
+        ``unrecognised_error`` flag are returned so the caller can tell a broken reader from pending CI."""
         if not ci_admission.platform_supported():
             raise ControllerError(ci_admission.UNSUPPORTED_CODE, "$.ci_receipt",
                                   "Linux launcher-issued credential", "unsupported platform",
@@ -60,7 +61,12 @@ class _CIMixin:
         state = receipt.get("state") if isinstance(receipt, dict) else None
         head = receipt.get("head") if isinstance(receipt, dict) else None
         if state not in ("passed", "failed") or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
-            return {"admitted": False, "observed_state": state, "reason": "no_admissible_receipt"}
+            from .ci_verdict import _safe_error
+
+            found = receipt if isinstance(receipt, dict) else {}
+            return {"admitted": False, "observed_state": state, "reason": "no_admissible_receipt",
+                    "diagnostic": _safe_error(Exception(str(found.get("diagnostic") or ""))),
+                    "unrecognised_error": found.get("unrecognised_error") is True}
         key = f"observe-ci:{feature_id}:{head}:{state}:{feature['revision']}"
         if state == "failed":
             res = self.process_ci_notification(feature_id, head_sha=head, ci_state="FAILED", idempotency_key=key,

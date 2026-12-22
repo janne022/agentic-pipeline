@@ -911,21 +911,11 @@ def _decisions_index(dec, repo: Path, args) -> int:
 def _decisions_check(dec, repo: Path, args) -> int:
     import json
 
-    from . import enforcers
+    from . import decisionscheck, enforcers
 
     records, errors = enforcers.load_checked(repo)
-    index = repo / dec.INDEX_REL
-    problems = list(errors)
-    drift = False
-    if records or index.exists():
-        fresh = dec.index_text(repo)
-        current = index.read_text(encoding="utf-8") if index.exists() else None
-        drift = current != fresh
-        if drift:
-            problems.append(
-                f"{dec.INDEX_REL}: index drift — committed index does not match a "
-                f"fresh regeneration; run `apipe decisions index --write`"
-            )
+    problems = decisionscheck.problems(repo, records, errors)
+    drift = len(problems) > len(errors)
     if problems:
         for problem in problems:
             print(f"decision error: {problem}", file=sys.stderr)

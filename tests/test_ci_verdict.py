@@ -151,7 +151,20 @@ def test_commit_status_outcome_classification(monkeypatch, status, expected):
                         type("C", (), {"blocked": False, "met": False,
                                        "evidence": f"unit: commit status '{status}'"})())
     monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
-    assert ci_verdict.verdict("acme/project", 12)["state"] == expected
+    result = ci_verdict.verdict("acme/project", 12)
+    assert result["state"] == expected
+    assert result["unrecognised_error"] is False  # #744: real CI evidence is not a broken reader
+
+
+@pytest.mark.parametrize("evidence, unrecognised", [("unreadable: unknown flag: --slurp", True),
+                                                    ("unreadable: HTTP 503", False)])
+def test_blocked_evidence_flags_only_an_unrecognised_error(monkeypatch, evidence, unrecognised):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: "b" * 40)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergedecide, "_check_contexts", lambda *a, **k:
+                        type("C", (), {"blocked": True, "met": False, "evidence": evidence})())
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    assert ci_verdict.verdict("acme/project", 12)["unrecognised_error"] is unrecognised
 
 
 def test_stable_green_current_head_is_passed(monkeypatch):

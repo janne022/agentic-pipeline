@@ -147,11 +147,11 @@ The PR body must contain these exact headings:
 - Required CI: <check names> on <head SHA>
 ```
 
-The `pr-checklist` gate checks the `## Requirements` and `## Acceptance` headings;
-copy the headings exactly, even if a subheading supplies extra detail. Link the
-issue/card, name the base and head revisions, and list the changed behavior and
-known limitations. Attach the command output or a durable PR comment for evidence;
-do not claim a run you did not execute.
+`pr-checklist` needs `## Requirements` and `## Acceptance` verbatim and fails a
+ready PR with unticked Acceptance items: stay draft until each is verified and
+ticked, or moved out. Link the issue/card, base and head revisions, changed
+behavior and limitations. Attach output or a durable PR comment as evidence;
+never claim an unexecuted run.
 
 ### 5. Wait for CI; recover forward, never around
 

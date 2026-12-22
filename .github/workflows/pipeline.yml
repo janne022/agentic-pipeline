@@ -7,6 +7,7 @@ name: pipeline
     - synchronize
     - reopened
     - edited
+    - ready_for_review
   push:
     branches:
     - main
@@ -310,6 +311,8 @@ jobs:
       env:
         APIPE_DIFF_SOURCE: ${{ steps.diff.outputs.source }}
       run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py decision-citation
+    - name: Check decision records
+      run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/decisionscheck.py
   unit:
     name: unit
     runs-on:
