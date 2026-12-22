@@ -27,7 +27,7 @@ def commit(cwd, name):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    monkeypatch.setattr(wt, "_gh_pr_state", lambda branch, cwd: None)
+    monkeypatch.setattr(wt, "_gh_pr", lambda branch, cwd: None)
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     main = tmp_path / "main"
@@ -73,20 +73,21 @@ def test_classification(repo):
 
 def test_gh_merged_and_failure_is_unknown(repo, monkeypatch):
     add_wt(repo, "squashed")
-    monkeypatch.setattr(wt, "_gh_pr_state", lambda b, c: "MERGED")
+    # A squash merge: the PR head is not an ancestor of the base, only gh knows.
+    monkeypatch.setattr(wt, "_gh_pr", lambda b, c: ("MERGED", "0" * 40))
     assert status_of(wt.collect(repo, "main", fetch=False))["squashed"] == "merged"
-    monkeypatch.setattr(wt, "_gh_pr_state", lambda b, c: None)
+    monkeypatch.setattr(wt, "_gh_pr", lambda b, c: None)
     assert status_of(wt.collect(repo, "main", fetch=False))["squashed"] == "active"
 
 
-def test_fresh_branch_at_base_tip_is_active_and_kept(repo):
+def test_fresh_branch_at_base_tip_is_kept(repo):
     # #326 / #323: a new, clean branch created at the origin/main tip has no
     # work yet, but its head is trivially an ancestor of origin/main. With no
-    # MERGED PR it is active, and --prune must keep the worktree and branch.
+    # MERGED PR it has no commits yet, and --prune must keep it and its branch.
     fresh = repo.parent / "wts" / "fresh-one"
     git(repo, "worktree", "add", str(fresh), "-b", "fresh-one", "origin/main")
     report = wt.collect(repo, "main", fetch=False)
-    assert status_of(report)["fresh-one"] == "active"
+    assert status_of(report)["fresh-one"] == "no commits yet"
     wt.prune(report)
     assert fresh.exists()
     assert "fresh-one" in git(repo, "branch", "--list").split()
@@ -95,8 +96,156 @@ def test_fresh_branch_at_base_tip_is_active_and_kept(repo):
 def test_branch_at_base_tip_with_merged_pr_is_merged(repo, monkeypatch):
     fresh = repo.parent / "wts" / "ff-one"
     git(repo, "worktree", "add", str(fresh), "-b", "ff-one", "origin/main")
-    monkeypatch.setattr(wt, "_gh_pr_state", lambda b, c: "MERGED")
+    head = git(fresh, "rev-parse", "HEAD")
+    monkeypatch.setattr(wt, "_gh_pr", lambda b, c: ("MERGED", head))
     assert status_of(wt.collect(repo, "main", fetch=False))["ff-one"] == "merged"
+
+
+def fresh_wt(main, name, start="origin/main"):
+    path = main.parent / "wts" / name
+    git(main, "worktree", "add", str(path), "-b", name, start)
+    return path
+
+
+def advance_base(main, name="later"):
+    commit(main, f"{name}.txt")
+    git(main, "push", "origin", "main")
+
+
+def assert_kept_without_commits(main, path):
+    report = wt.collect(main, "main")
+    assert status_of(report)[path.name] == "no commits yet"
+    wt.prune(report)
+    assert path.exists()
+    assert path.name in git(main, "branch", "--list").split()
+    note = next(i["note"] for i in report["worktrees"] if Path(i["path"]).name == path.name)
+    assert "no commit made on this branch" in note
+
+
+def assert_removed(main, path):
+    report = wt.collect(main, "main")
+    assert status_of(report)[path.name] == "merged"
+    wt.prune(report)
+    assert not path.exists()
+
+
+def test_fresh_branch_is_kept_after_the_base_moved_on(repo):
+    path = fresh_wt(repo, "fresh")
+    advance_base(repo)
+    assert_kept_without_commits(repo, path)
+
+
+def test_cli_listing_names_no_commits_yet(repo, capsys):
+    fresh_wt(repo, "fresh")
+    advance_base(repo)
+    assert apipe_main(["worktrees", "--repo", str(repo), "--prune"]) == 0
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if x.startswith("no commits yet "))
+    assert "fresh" in line and "no commit made on this branch" in line
+    assert "1 no commits yet; removed 0" in out
+
+
+@pytest.mark.parametrize("update", [
+    ("merge", "--ff-only", "origin/main"),
+    ("rebase", "origin/main"),
+    ("reset", "--hard", "origin/main"),
+])
+def test_fresh_branch_that_only_caught_up_is_kept(repo, update):
+    path = fresh_wt(repo, "caught-up")
+    advance_base(repo)
+    git(path, *update)
+    advance_base(repo, "even-later")
+    assert_kept_without_commits(repo, path)
+
+
+def test_branch_started_at_a_merged_side_commit_is_kept(repo):
+    add_wt(repo, "done", merged=True)
+    path = fresh_wt(repo, "follow-up", "done")
+    advance_base(repo)
+    report = wt.collect(repo, "main")
+    assert status_of(report)["follow-up"] == "no commits yet"
+
+
+def test_restarted_branch_name_forgets_its_old_commits(repo):
+    old = add_wt(repo, "reused", merged=True)
+    git(repo, "worktree", "remove", str(old))
+    path = repo.parent / "wts" / "reused"
+    git(repo, "worktree", "add", str(path), "-B", "reused", "origin/main")
+    advance_base(repo)
+    assert_kept_without_commits(repo, path)
+
+
+@pytest.mark.parametrize("base_moves_on", [False, True])
+def test_fast_forward_merged_branch_is_removed(repo, base_moves_on):
+    path = add_wt(repo, "ff-merged")
+    git(repo, "merge", "--ff-only", "ff-merged")
+    git(repo, "push", "origin", "main")
+    if base_moves_on:
+        advance_base(repo)
+    assert_removed(repo, path)
+
+
+def test_rebased_then_fast_forward_merged_branch_is_removed(repo):
+    path = add_wt(repo, "rebased")
+    advance_base(repo)
+    git(path, "rebase", "origin/main")
+    git(repo, "merge", "--ff-only", "rebased")
+    git(repo, "push", "origin", "main")
+    assert_removed(repo, path)
+
+
+def merged_without_local_commits(repo, name):
+    """A branch whose commits were made elsewhere, then merged into the base."""
+    git(repo, "checkout", "-b", "elsewhere")
+    commit(repo, f"{name}.txt")
+    git(repo, "checkout", "main")
+    git(repo, "merge", "--no-ff", "-m", "merge elsewhere", "elsewhere")
+    git(repo, "push", "origin", "main")
+    return fresh_wt(repo, name, "elsewhere")
+
+
+def test_merged_branch_without_local_commits_needs_the_pr_head(repo, monkeypatch):
+    path = merged_without_local_commits(repo, "checked-out")
+    head = git(path, "rev-parse", "HEAD")
+    assert status_of(wt.collect(repo, "main"))["checked-out"] == "no commits yet"
+    # A MERGED PR of the same branch name with another head proves nothing.
+    monkeypatch.setattr(wt, "_gh_pr", lambda b, c: ("MERGED", "0" * 40))
+    assert_kept_without_commits(repo, path)
+    monkeypatch.setattr(wt, "_gh_pr", lambda b, c: ("OPEN", head))
+    assert_kept_without_commits(repo, path)
+    monkeypatch.setattr(wt, "_gh_pr", lambda b, c: ("MERGED", head))
+    assert_removed(repo, path)
+
+
+def test_without_a_reflog_a_fast_forward_is_kept(repo):
+    git(repo, "config", "core.logAllRefUpdates", "false")
+    path = add_wt(repo, "unlogged")
+    git(repo, "merge", "--ff-only", "unlogged")
+    git(repo, "push", "origin", "main")
+    assert_kept_without_commits(repo, path)
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_fresh_locked_or_dirty_worktree_is_kept(repo, dirty):
+    path = fresh_wt(repo, "guarded")
+    if dirty:
+        (path / "x.txt").write_text("x", encoding="utf-8")
+    git(repo, "worktree", "lock", str(path))
+    advance_base(repo)
+    report = wt.collect(repo, "main")
+    assert status_of(report)["guarded"] == ("dirty" if dirty else "no commits yet")
+    wt.prune(report)
+    assert path.exists()
+
+
+@pytest.mark.parametrize("base_moves_on", [False, True])
+def test_detached_worktree_classification_is_unchanged(repo, base_moves_on):
+    path = repo.parent / "wts" / "detached"
+    git(repo, "worktree", "add", "--detach", str(path), "origin/main")
+    if base_moves_on:
+        advance_base(repo)
+    expected = "merged" if base_moves_on else "active"
+    assert status_of(wt.collect(repo, "main"))["detached"] == expected
 
 
 def test_cli_parser_capabilities_line_is_unchanged():
@@ -171,3 +320,33 @@ def test_cli_json_shape(repo, capsys):
 
 def test_not_a_repo_is_config_error(tmp_path, capsys):
     assert apipe_main(["worktrees", "--repo", str(tmp_path), "--no-fetch"]) == 2
+
+
+@pytest.mark.parametrize("make", [
+    ("cherry-pick", "picked"),
+    ("merge", "--no-ff", "-m", "merge on branch", "picked"),
+])
+def test_cherry_pick_or_merge_commit_counts_as_own_work(repo, make):
+    git(repo, "checkout", "-b", "picked")
+    commit(repo, "picked.txt")
+    git(repo, "checkout", "main")
+    path = fresh_wt(repo, "own-work")
+    advance_base(repo)
+    git(path, "reset", "--hard", "origin/main")
+    git(path, *make)
+    git(repo, "merge", "--ff-only", "own-work")
+    git(repo, "push", "origin", "main")
+    assert_removed(repo, path)
+
+
+@pytest.mark.parametrize("returncode,stdout,expected", [
+    (0, '{"state": "MERGED", "headRefOid": "abc"}', ("MERGED", "abc")),
+    (1, "", None),
+    (0, "not json", None),
+    (0, "[]", None),
+])
+def test_gh_pr_reads_state_and_head_or_nothing(tmp_path, monkeypatch, returncode, stdout, expected):
+    monkeypatch.setattr(wt.shutil, "which", lambda name: name)
+    monkeypatch.setattr(wt.subprocess, "run",
+                        lambda args, **kw: subprocess.CompletedProcess(args, returncode, stdout, ""))
+    assert wt._gh_pr("some-branch", tmp_path) == expected
