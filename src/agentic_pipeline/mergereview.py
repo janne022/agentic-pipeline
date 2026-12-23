@@ -30,6 +30,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import gh_run
+
 # A SHA citation as reviewers actually write it: 7-40 hex anywhere in the
 # comment body. A citation inside a code fence, table cell, or bullet list all
 # count: the contract is that the SHA appears, not where it appears.
@@ -86,7 +88,10 @@ def pr_author(repo: str, number: int) -> str:
     argv = [
         "gh", "pr", "view", str(number), "--repo", repo, "--json", "author",
     ]
-    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
+    try:
+        proc = gh_run.run(argv)
+    except subprocess.TimeoutExpired as exc:
+        raise ReviewGhError(f"gh {' '.join(argv)}: {gh_run.timeout_message(exc)}") from exc
     if proc.returncode != 0:
         raise ReviewGhError(
             f"gh {' '.join(argv)}: {(proc.stderr or '').strip()}"
@@ -114,10 +119,10 @@ def issue_comments(
     endpoint = f"repos/{repo}/issues/{number}/comments?per_page=100"
     last = ""
     for attempt in range(1, attempts + 1):
-        proc = subprocess.run(
-            ["gh", "api", endpoint, "--paginate", "--slurp"],
-            capture_output=True, text=True, encoding="utf-8", check=False,
-        )
+        try:
+            proc = gh_run.run(["gh", "api", endpoint, "--paginate", "--slurp"])
+        except subprocess.TimeoutExpired as exc:
+            raise ReviewGhError(f"gh api {endpoint}: {gh_run.timeout_message(exc)}") from exc
         if proc.returncode == 0:
             from . import mergeauth
             try:

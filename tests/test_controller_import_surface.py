@@ -49,7 +49,7 @@ approve_product_direction approve_test_correction build_session_package
 check_quota_ceilings create_feature dependency_add_blocked
 detect_source_or_contract_mutation enqueue_outbox evaluate_demotion evaluate_escalation
 evaluate_release expire_leases failure_attempts get_feature get_product_direction
-get_telemetry handle_native_compatibility_request list_events list_feature_cards
+get_telemetry handle_native_compatibility_request latest_lease_end list_events list_feature_cards
 list_test_corrections
 observe_ci plan_retry process_ci_notification reconcile_outbox record_checkpoint
 record_dispatch_routing record_failed_attempt record_repair record_review_verdict
@@ -63,7 +63,7 @@ update_feature_card
 verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
-SCHEMA_SQL_SHA256 = "9d45f4cd0303d8b7575f533c121f5f44f9bad85533f72a407291a3985b5cd17e"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
+SCHEMA_SQL_SHA256 = "f27e79517691a7b838464c4392f7e3347b8c9f0ee8331f7241b188cca773cf3f"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
 BEGIN_IMMEDIATE_COUNT = 41  # +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
@@ -170,7 +170,7 @@ def test_features_mixin_holds_the_feature_methods():
 
 DISPATCH_MIXIN_METHODS = """
 _require_dependency_worktree_current _earliest_ready_milestone schedule_next_milestone
-expire_leases acquire_lease _require_active_lease _historical_worker_receipt
+expire_leases acquire_lease _require_active_lease latest_lease_end _historical_worker_receipt
 build_session_package _build_session_package record_checkpoint register_owned_resource
 spawn_supervised_process supervised_process_exit_status _supervised_row_owned _resolve_resources_for_lease
 _terminate_supervised_before_txn _stop_supervised_writers_for_release

@@ -309,8 +309,16 @@ When the repository has decision records (a `docs/decisions/*.md` with
 frontmatter), `apipe ci-template` adds a "Check decision records" step to the
 `decision-citation` job. It fails on a record that does not parse and on a
 `.apipe/decisions.json` that does not match the records (fix the second with
-`apipe decisions index --write`). A repository without records gets no step, so
-regenerate the workflow after adding the first one.
+`apipe decisions index --write`). A committed `.apipe/decisions.json` gets the
+step too. A repository with neither gets no step.
+
+The step is chosen when the workflow is generated. After adding the first record,
+regenerate the workflow. Until then `apipe decisions check` fails and `apipe
+install doctor` reports a finding, both naming `apipe ci-template --repo .`. A
+workflow that `apipe ci-template` did not generate is not judged.
+
+`apipe ci-template` also warns on stderr when a `.apipe/pipeline/` file the
+workflow runs is missing; run `apipe init` to add it.
 
 - Vendored gates run `.apipe/pipeline/decisionscheck.py`. A target adopted
   before that file existed re-runs `apipe init` to get it; until then the step

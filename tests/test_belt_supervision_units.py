@@ -201,6 +201,7 @@ class _Supervisor:
 @pytest.fixture(autouse=True)
 def _no_real_gh(monkeypatch):
     monkeypatch.setattr(belt, "check_gh", lambda: None)  # #744: tested in test_belt_gh_check.py
+    monkeypatch.setattr(belt, "check_claude", lambda: None)  # no real claude
 
 
 def _args(tmp_path, **extra):

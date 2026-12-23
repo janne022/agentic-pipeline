@@ -35,8 +35,8 @@ class ScriptedClaude(FakeClaude):
         outer = self
 
         class T(FakeClaudeTransport):
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 is_qa = "qa-judge" in " ".join(argv)
                 outer.roles.append("qa" if is_qa else "worker")
                 queue = outer.qa if is_qa else outer.worker
@@ -119,6 +119,7 @@ def test_cli_run_with_claude_no_longer_reports_adapter_unavailable(tmp_path, cap
     ctrl.feature["canonical_worktree"] = str(tmp_path)
     monkeypatch.setattr(belt, "Controller", lambda db, **kw: ctrl)
     monkeypatch.setattr(belt, "check_gh", lambda: None)  # no real gh
+    monkeypatch.setattr(belt, "check_claude", lambda: None)  # no real claude
     monkeypatch.setattr(belt, "make_supervisor", lambda: type("S", (), {
         "available": True, "close": lambda self: None, "capabilities": lambda self: {}})())
     code = cli.main(["run", "--feature", "feat", "--harness", "claude", "--db", str(tmp_path / "c.db"),
@@ -161,7 +162,8 @@ def test_qa_report_without_verdict_is_not_an_approval(tmp_path):
     reviews = [kw for n, kw in rig.ctrl.calls if n == "record_review_verdict"]
     assert reviews[0]["verdict"] == "DEFECTS_FOUND"
     assert "no usable VERDICT" in reviews[0]["defects"][0]
-    assert res.outcome == "merge_decision" and len(reviews) == 2  # only the second, valid report approves
+    # recorded: no second reviewer is asked for the same head, and the repair worker that pushes nothing stops the run
+    assert res.outcome == "decision" and len(reviews) == 1 and rig.merge_calls == []
 
 
 def test_qa_head_mismatch_is_not_an_approval(tmp_path):

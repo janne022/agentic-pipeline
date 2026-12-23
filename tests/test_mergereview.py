@@ -12,6 +12,8 @@ D-M1(b) shape, reduced to unit tests on the gh-seam:
 
 from __future__ import annotations
 
+from agentic_pipeline import gh_run
+
 import json
 import itertools
 import subprocess
@@ -77,8 +79,8 @@ class _RunScript:
         self.outputs = list(outputs)
         self.argvs: list[list[str]] = []
 
-    def __call__(self, argv, capture_output=True, text=True, encoding=None, check=False):
-        assert encoding == "utf-8", "gh output must be decoded as UTF-8 (#558)"
+    def __call__(self, argv, cwd=None, errors="strict"):
+        assert errors == "strict", "gh output must be decoded as strict UTF-8 (#558)"
         self.argvs.append(list(argv))
         return self.outputs.pop(0)
 
@@ -88,7 +90,7 @@ class TestPrAuthor:
         script = _RunScript([
             gh_view_json({"author": {"login": AUTHOR}}),
         ])
-        monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         assert pr_author(REPO, 15) == AUTHOR
         argv = script.argvs[0]
         assert argv[:2] == ["gh", "pr"] and "view" in argv
@@ -100,7 +102,7 @@ class TestPrAuthor:
                 [], 1, stdout="", stderr="gh: HTTP 404: no such PR"
             ),
         ])
-        monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         with pytest.raises(ReviewGhError) as ei:
             pr_author(REPO, 404)
         assert "gh pr view" in str(ei.value)
@@ -110,7 +112,7 @@ class TestIssueComments:
     def test_ok_list_is_returned(self, monkeypatch):
         rows = [comment_row(AUTHOR, "note")]
         script = _RunScript([gh_api_json(rows)])
-        monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         assert issue_comments(REPO, 15) == rows
         assert script.argvs[0][2] == f"repos/{REPO}/issues/15/comments?per_page=100"
 
@@ -121,7 +123,7 @@ class TestIssueComments:
             [], 1, stdout="", stderr="gh: API rate limit exceeded ... (HTTP 403)"
         )
         script = _RunScript([fail, fail, ok])
-        monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         got = issue_comments(
             REPO, 15, sleep=lambda s: sleeps.append(s)
         )
@@ -134,7 +136,7 @@ class TestIssueComments:
         )
         # attempts=3: the failure is queued 3 times, all consumed
         script = _RunScript([fail] * 3)
-        monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         with pytest.raises(ReviewGhError) as ei:
             issue_comments(
                 REPO, 15, attempts=3, sleep=lambda s: None
@@ -146,7 +148,7 @@ class TestIssueComments:
             [], 1, stdout="", stderr="gh: Not Found (HTTP 404)"
         )
         script = _RunScript([fail])
-        monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         with pytest.raises(ReviewGhError) as ei:
             issue_comments(REPO, 999999, sleep=lambda s: None)
         assert "404" in str(ei.value)
@@ -171,7 +173,7 @@ class TestReviewComments:
                 self._rows  # set per-test BEFORE review_comments() runs
             )
 
-        monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(gh_run, "run", _run)
 
     def test_author_comments_are_excluded(self, pr_view_ok, monkeypatch):
         self._rows = [
@@ -196,7 +198,7 @@ class TestReviewComments:
                 return gh_api_json(pages)
             return gh_api_json(pages[0])
 
-        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr(gh_run, "run", run)
         got = review_comments(REPO, 15)
         assert {row["author"] for row in got} == {OTHER_A, OTHER_B}
         assert any("--paginate" in argv for argv in calls)
@@ -204,7 +206,7 @@ class TestReviewComments:
     def test_duplicate_comment_ids_across_pages_refuse(self, monkeypatch):
         pages = [[dict(comment_row(OTHER_A, "hello"), id=i) for i in range(1, 101)],
                  [dict(comment_row(OTHER_B, "later negative"), id=5)]]
-        monkeypatch.setattr(subprocess, "run", lambda argv, **kw:
+        monkeypatch.setattr(gh_run, "run", lambda argv, **kw:
                             gh_view_json({"author": {"login": AUTHOR}})
                             if "view" in argv else gh_api_json(pages))
         with pytest.raises(ReviewGhError, match="duplicate id"):
@@ -459,7 +461,7 @@ class TestReviewCommentsSign:
                 return gh_view_json({"author": {"login": AUTHOR}})
             return gh_api_json(self._rows)
 
-        monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(gh_run, "run", _run)
 
     def test_negative_verdict_row_carries_the_sign(self, pr_view_ok):
         self._rows = [comment_row(

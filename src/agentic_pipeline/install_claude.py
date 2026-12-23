@@ -1397,6 +1397,8 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     if note := _design_skill_note(target, root):
         gate_notes.append(note)
     findings += _decision_enforcer_findings(target)
+    from .citemplate import decision_step_findings
+    findings += decision_step_findings(target)
     findings += _design_findings(target, root, settings, mcp)
     from . import station_update as su
     sfind, snotes = su.doctor_lines(target, root)

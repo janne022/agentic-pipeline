@@ -1280,12 +1280,6 @@ text = "deftest_planner_handoff_rejects_unknown_lifecycle_event(board):"
 count = 1
 
 [[finding]]
-rule = "F401"
-file = "tests/test_release_boundary.py"
-text = "importjson"
-count = 1
-
-[[finding]]
 rule = "B905"
 file = "tests/test_review_findings.py"
 text = "forf,cls,escinzip(findings,[\"fail-open\",\"missing-negative-test\",\"other\",\"logic-bug\","

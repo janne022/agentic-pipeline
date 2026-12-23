@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agentic_pipeline.belt import Belt
 from agentic_pipeline.local_board import STALL_AFTER_SECONDS, widget_payload
 from test_belt_real_e2e import _rig as _single_rig
 from test_belt_reverify import FID, _rig, _Stop
@@ -52,9 +53,13 @@ def test_a_released_and_an_active_lease_show_the_worker_step(tmp_path):
     assert expired["verdict"] == "stalled" and "lifetime has passed" in expired["reason"], expired
 
 
-def test_defects_then_only_empty_schedules_is_stalled_at_the_review(tmp_path):
+def test_defects_then_only_empty_schedules_is_stalled_at_the_review(tmp_path, monkeypatch):
     """Live run 4's shape: a released lease, QA defects, then only schedule requests that select nothing, until
-    the belt gives up."""
+    the belt gives up. The belt before #746 did that; today's repairs instead, so its step is replaced here."""
+    def schedule_only(self, f):
+        self.ctl.schedule_next_milestone(FID, expected_revision=f["revision"], idempotency_key=f"old-{f['revision']}")
+
+    monkeypatch.setattr(Belt, "_repair", schedule_only)
     _, ctrl, run = _single_rig(tmp_path)
     run.qa.review = lambda *a, **kw: {"verdict": "DEFECTS_FOUND", "reviewer": "qa-judge",
                                       "defects": ["the failure path is not tested"], "review_content": "no"}

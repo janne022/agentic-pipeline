@@ -1182,7 +1182,14 @@ decision (`failure_decision_open`), and the PR still on that head
 (`release_merge_refused`). The merge is journalled as `RELEASE_MERGE_REQUESTED`
 then `RELEASE_MERGED` (or `RELEASE_MERGE_REFUSED`); a call whose outcome is
 unknown stays `release_merge_unresolved` and is never retried under the same
-key; read the PR back and use `verify-landing`.
+key; read the PR back and use `verify-landing`. A refusal is recorded only when a
+read of the PR shows it did not merge. If an unresolved merge turns out not to
+have happened, the feature stays `MERGING`: no operation releases it yet.
+
+Each `gh` call of a run is limited to 60 s. A merge decision is not limited as a
+whole: with a `gh` that stops answering, its mergeability poll alone takes up to
+10 x 63 s and one decision about 15 minutes, and the belt takes a timed-out
+decision at most 3 times.
 
 ### Conventions
 
@@ -1323,9 +1330,13 @@ stack's toolchain, per the Stacks section above.
 
 `pr-checklist` requires the `## Requirements` and `## Acceptance` headings in
 the PR body, and fails a ready (non-draft) PR with an unticked `- [ ]` item
-(any list marker, numbered or indented) under `## Acceptance`, listing the open
-items. A draft gets a note instead. Boxes in other sections, fenced code or HTML
-comments do not count; a fence or comment that is never closed hides nothing.
+(any list marker, numbered, indented, stacked, or with the box on the next line)
+under `## Acceptance`, listing the open items with their line numbers. A draft
+gets a note instead. Boxes in other sections, fenced code or HTML comments do not
+count; a fence or comment that is never closed hides nothing. The gate is not a
+Markdown parser: an item counts when either pairing of the fence and comment
+markers shows it, so an unclear body counts as open. `mergedecide` applies the
+same check as for a ready PR.
 There is no bypass marker: move an item that cannot be ticked in this PR out of
 Acceptance. The draft state comes from the `pull_request` event, and anything
 but `draft: true` counts as ready. Where it is unknown (`apipe check

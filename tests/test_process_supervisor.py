@@ -546,7 +546,8 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _grows(path: Path, window_s: float = 0.3) -> bool:
+def _grows(path: Path, window_s: float = 10.0) -> bool:
+    """True as soon as ``path`` grows. Pass a short window only to assert that it no longer does."""
     before = _size(path)
     deadline = time.monotonic() + window_s
     while time.monotonic() < deadline:
@@ -602,7 +603,7 @@ def test_attributed_zombie_leader_with_live_thread_is_signalled_until_every_thre
         assert result["outcome"] == "terminated_verified", result
         assert grandchild[0] in result["descendants_signalled"]
         assert ps.read_proc(grandchild[0]) is None  # every thread gone and the group reaped
-        assert not _grows(out)
+        assert not _grows(out, window_s=0.3)
         assert supervisor.attests_writers_terminated("lease-a") is True
     finally:
         _kill(grandchild)

@@ -1,6 +1,7 @@
 """#684: the belt stops on a repeated no-change failure that costs no budget, and at once on a usage limit."""
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -36,13 +37,20 @@ class HeadsRig(Rig):
         return super().run_cmd(argv, cwd)
 
 
+def _ended_pid() -> int:
+    """The id of a process that has really ended (a child, started and reaped): a fixed number may be in use."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait(timeout=30)
+    return child.pid
+
+
 class LimitClaude(ScriptedClaude):
     def __call__(self) -> FakeClaudeTransport:
         class T(FakeClaudeTransport):
-            pid = 4194000  # a process that is gone by the time the next `apipe run` starts
+            pid = _ended_pid()  # its worker is gone by the time the next `apipe run` starts
 
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 self.init()
                 self.queue.append({**RUN3_RESULT, "session_id": self.session_id})
                 self.code = 1
@@ -84,8 +92,8 @@ class NoResultThenDoneClaude(ScriptedClaude):
         outer = self
 
         class T(FakeClaudeTransport):
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 if "qa-judge" not in " ".join(argv) and outer.bad > 0:
                     outer.bad -= 1
                     self.code = 0  # exited cleanly, nothing read

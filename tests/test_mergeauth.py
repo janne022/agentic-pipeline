@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import mergeauth
+from agentic_pipeline import gh_run, mergeauth
 from agentic_pipeline.mergeauth import (
     SourceError,
     actions_runs_for_sha,
@@ -90,14 +90,14 @@ class FakeGh:
 class TestGhApi:
     def test_success_returns_parsed_json(self, monkeypatch):
         fake = FakeGh([_Completed(stdout=json.dumps({"total_count": 0}))])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         assert gh_api("repos/x/y") == {"total_count": 0}
 
     def test_endpoint_survives_in_the_error(self, monkeypatch):
         fake = FakeGh([
             _Completed(returncode=8, stderr="gh: Not Found (HTTP 404)\n")
         ])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         with pytest.raises(SourceError) as ei:
             gh_api("repos/janne022/agentic-pipeline/compare/a...b")
         message = str(ei.value)
@@ -113,7 +113,7 @@ class TestGhApi:
         )
         clock = RecordingClock()
         fake = FakeGh([rate] * 7)  # more failures than the retry budget
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         with pytest.raises(SourceError) as ei:
             gh_api("repos/x/y", attempts=6, sleep=clock)
         assert "blocked" in str(ei.value)
@@ -130,7 +130,7 @@ class TestGhApi:
         )
         clock = RecordingClock()
         fake = FakeGh([rate, rate, _Completed(stdout=json.dumps({"ok": 1}))])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         assert gh_api("repos/x/y", sleep=clock) == {"ok": 1}
         assert clock.calls == [2.0, 4.0]
 
@@ -139,7 +139,7 @@ class TestGhApi:
             _Completed(returncode=4, stderr="gh: Not Found (HTTP 404)")
         ])
         clock = RecordingClock()
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         with pytest.raises(SourceError) as ei:
             gh_api("repos/x/y", sleep=clock)
         assert clock.calls == [], "a permanent failure must not sleep"
@@ -183,7 +183,7 @@ class TestActionsRunsForSha:
             {"total_count": 2, "workflow_runs": [{"id": 2}]},
         ]
         fake = FakeGh([_Completed(stdout=json.dumps(pages))])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         assert actions_runs_for_sha(REPO, PR15_HEAD) == [{"id": 1}, {"id": 2}]
         assert "--paginate" in fake.calls[0]
 
@@ -194,12 +194,14 @@ class TestActionsRunsForSha:
         ]
         monkeypatch.setattr(subprocess, "run", FakeGh([
             _Completed(stdout=json.dumps(payload))]))
+        monkeypatch.setattr(gh_run, "run", FakeGh([
+            _Completed(stdout=json.dumps(payload))]))
         with pytest.raises(SourceError, match="duplicate id"):
             actions_runs_for_sha(REPO, PR15_HEAD)
 
     def test_query_carries_head_sha(self, monkeypatch):
         fake = FakeGh([_Completed(stdout=json.dumps([{"total_count": 0, "workflow_runs": []}]))])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         actions_runs_for_sha(REPO, PR15_HEAD)
         endpoint = fake.calls[0][2]
         assert f"head_sha={PR15_HEAD}" in endpoint
@@ -234,7 +236,7 @@ class TestPrMergeability:
             _Completed(stdout=json.dumps({"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"})),
         ]
         fake = FakeGh(rows)
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         out = pr_mergeability(REPO, 27, sleep=clock, initial_wait=0.0)
         assert out == {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "polls": 2}
         assert len(clock.calls) == 2  # one re-poll sleep per UNKNOWN round
@@ -248,7 +250,7 @@ class TestPrMergeability:
             for _ in range(3)
         ]
         fake = FakeGh(rows)
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         with pytest.raises(SourceError) as ei:
             pr_mergeability(
                 REPO, 99, sleep=clock, initial_wait=0.0, rounds=3
@@ -260,7 +262,7 @@ class TestPrMergeability:
         fake = FakeGh([
             _Completed(stdout=json.dumps({"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}))
         ])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         pr_mergeability(REPO, 15, initial_wait=0.0)
         argv = fake.calls[0]
         assert "pr" in argv and "view" in argv
@@ -279,7 +281,7 @@ class TestRunJobOutcomes:
 
     def test_jobs_endpoint_names_owner_and_run_id(self, monkeypatch):
         fake = FakeGh([_Completed(stdout=json.dumps([{"total_count": 0, "jobs": []}]))])
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         assert run_job_outcomes("octocat", 42) == []
         endpoint = fake.calls[0][2]
         assert endpoint == "repos/octocat/actions/runs/42/jobs?per_page=100&filter=all"
@@ -289,10 +291,10 @@ class TestMergeShaAfterRebase:
     def test_returns_none_before_merge_lands(self, monkeypatch):
         clock = RecordingClock()
         rows = [
-            _Completed(stdout=json.dumps({"mergeCommit": None, "state": "MERGED", "mergedAt": None})),
-        ]
+            _Completed(stdout=json.dumps({"mergeCommit": None, "state": "OPEN", "mergedAt": None})),
+        ] * 2
         fake = FakeGh(rows)
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         assert merge_sha_after_rebase(
             REPO, 15, PR15_HEAD, sleep=clock, rounds=2
         ) is None
@@ -305,11 +307,24 @@ class TestMergeShaAfterRebase:
             _Completed(stdout=json.dumps({"mergeCommit": {"oid": new_oid}, "state": "MERGED", "mergedAt": "t"})),
         ]
         fake = FakeGh(rows)
-        monkeypatch.setattr(subprocess, "run", fake)
+        monkeypatch.setattr(gh_run, "run", fake)
         out = merge_sha_after_rebase(
             REPO, 15, PR15_HEAD, sleep=clock, rounds=5
         )
         assert out == new_oid
+@pytest.mark.parametrize("last", [
+    _Completed(returncode=1, stderr="error connecting to api.github.com"),
+    _Completed(stdout="<html>"),
+    _Completed(stdout="{}"),
+    _Completed(stdout=json.dumps({"mergeCommit": None, "state": "MERGED", "mergedAt": None})),
+], ids=["network", "unreadable", "no-state", "merged-without-commit"])
+def test_a_last_read_that_does_not_say_is_not_reported_as_not_merged(monkeypatch, last):
+    open_row = _Completed(stdout=json.dumps({"mergeCommit": None, "state": "OPEN", "mergedAt": None}))
+    monkeypatch.setattr(gh_run, "run", FakeGh([open_row, last]))
+    with pytest.raises(mergeauth.MergeStateUnknown):
+        merge_sha_after_rebase(REPO, 15, PR15_HEAD, sleep=RecordingClock(), rounds=2)
+
+
 def test_required_checks_include_branch_protection_contexts(monkeypatch):
     calls = []
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import mergerepo
+from agentic_pipeline import gh_run, mergerepo
 from agentic_pipeline.mergerepo import PullNumberError
 
 REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
@@ -91,6 +91,7 @@ class TestPrOid:
                 stderr="gh: Not Found (HTTP 404)",
             )
         monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(gh_run, "run", _run)
         with pytest.raises(PullNumberError) as ei:
             mergerepo.pr_oid(REPO, 999999)
         assert "not found" in str(ei.value).lower()
@@ -101,6 +102,7 @@ class TestPrOid:
             _Completed(stdout=json.dumps({"headRefOid": SAMPLE_SHA}))
         )
         monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         assert mergerepo.pr_oid(REPO, 15) == SAMPLE_SHA
         argv = script.calls[0]
         assert "pr" in argv and "view" in argv
@@ -123,6 +125,7 @@ class TestPullFetchHead:
             _Completed(stdout="a" * 40 + "\n"),  # rev-parse
         )
         monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         mergerepo.pull_fetch_head(tmp_path, REPO, 27)
         fetched = [c for c in script.calls if c[:2] == ["git", "fetch"]]
         assert any("refs/pull/27/head" in " ".join(c) for c in fetched)
@@ -137,6 +140,7 @@ class TestPullFetchHead:
         merged = _Completed(stdout=json.dumps({"state": "MERGED"}))
         script = _Script(fails_fetch, merged)
         monkeypatch.setattr(subprocess, "run", script)
+        monkeypatch.setattr(gh_run, "run", script)
         with pytest.raises(PullNumberError) as ei:
             mergerepo.pull_fetch_head(
                 tmp_path, REPO, 99999, rounds=1
@@ -195,6 +199,7 @@ class TestCheckConflictsSeam:
             return _Completed(returncode=0)
 
         monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(gh_run, "run", _run)
         out = mergerepo.check_conflicts(tmp_path, REPO, 27)
         assert out["ok"] is False
         assert "boom" in out["reason"]
@@ -207,6 +212,7 @@ class TestCheckConflictsSeam:
             return _Completed(returncode=0)
 
         monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(gh_run, "run", _run)
         out = mergerepo.check_conflicts(tmp_path, REPO, 27, workdir_root=tmp_path)
         assert out["ok"] is True
         assert out["merge_tree"] == "c" * 40
@@ -226,6 +232,7 @@ class TestCheckConflictsSeam:
             return _Completed(returncode=0)
 
         monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(gh_run, "run", _run)
         out = mergerepo.check_conflicts(tmp_path, REPO, 27, workdir_root=tmp_path)
         assert out["ok"] is False
         assert out["reason"].startswith("test merge conflicts:")

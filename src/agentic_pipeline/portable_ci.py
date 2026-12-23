@@ -108,6 +108,6 @@ def observe_ci(repo: str, number: int, *, head: str, base_branch: str, base_sha:
                 "required_checks": [{"context": name, "app_id": app_id} for name, app_id in policy_before],
                 "ci": safe_ci}
     except Exception as exc:
-        category = ci_verdict._classify(str(exc))
+        category = ci_verdict._classify(str(exc), repo)
         return {"state": category if category in {"auth_error", "transient_error"} else "unavailable",
                 "diagnostic": "GitHub evidence retrieval failed"}

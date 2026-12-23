@@ -19,6 +19,8 @@ import subprocess
 import time
 from typing import Callable
 
+from . import gh_run
+
 UNSET = "unset"
 BARRIER = "barrier"
 BLOCKED = "blocked"
@@ -29,12 +31,23 @@ class SourceError(Exception):
     """An evidence source could not be read. The message names the source."""
 
 
+class SourceTimeout(SourceError):
+    """A read did not finish in time (#771); it may be read again."""
+
+
+class MergeStateUnknown(SourceError):
+    """The re-reads after a merge command ended without showing whether the PR merged (#771)."""
+
+
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
 def _run_gh(args: list[str]) -> str:
-    proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False)
+    try:
+        proc = gh_run.run(args)
+    except subprocess.TimeoutExpired as exc:
+        raise SourceTimeout(f"gh {' '.join(args)}: {gh_run.timeout_message(exc)}") from exc
     if proc.returncode != 0:
         stderr = (proc.stderr or "").strip()
         if not stderr:
@@ -119,7 +132,12 @@ def pr_mergeability(
     for attempt in range(1, rounds + 1):
         if attempt == 1 and initial_wait:
             sleep(initial_wait)
-        data = _load(_run_gh(argv))
+        try:
+            data = _load(_run_gh(argv))
+        except SourceTimeout as exc:
+            receipts.append(f"{gh_run.TIMED_OUT}: {exc}")
+            sleep(3.0)
+            continue
         raw_m = data.get("mergeable")
         raw_s = data.get("mergeStateStatus")
         if raw_m is not None:
@@ -366,18 +384,33 @@ def merge_sha_after_rebase(
     Rebase is server-side: the PR head ref goes first, the underlying merge
     commit appears after. A fast reader sees `mergeCommit: null` and must
     wait, not conclude. Returns the post-rebase commit oid, or None when the
-    polling budget expires (the executor treats that as the timed-out branch).
+    last read succeeded and shows the PR not merged (OPEN or CLOSED).
+
+    Raises `MergeStateUnknown` when the polling ends otherwise (#771): the last
+    read timed out, failed, was unreadable, or showed a merge without its
+    commit. Not knowing is never reported as "not merged".
     """
     fields = ",".join(["mergeCommit", "state", "mergedAt"])
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", fields]
+    unknown = "no read of the PR state was made"  # empty after a read that shows "not merged"
     for _ in range(rounds):
         sleep(4.0)
-        data = _load(_run_gh(argv))
-        merged_at = data.get("mergedAt")
-        oid = (data.get("mergeCommit") or {}).get("oid")
+        try:
+            data = _load(_run_gh(argv))
+            state, merged_at = data.get("state"), data.get("mergedAt")
+            oid = (data.get("mergeCommit") or {}).get("oid")
+        # any failed read leaves the state unknown: gh, its start, its bytes, its JSON, its shape
+        except (SourceError, OSError, ValueError, AttributeError) as exc:
+            unknown = f"{type(exc).__name__}: {exc}"
+            continue
         if merged_at and oid and oid != before_sha:
             return oid
-        if data.get("state") != "OPEN":
-            break
-        continue
+        if state in ("OPEN", "CLOSED") and not merged_at:
+            unknown = ""
+            if state == "CLOSED":
+                break
+        else:
+            unknown = f"PR #{number} reads as state {state!r} without a landed merge commit"
+    if unknown:
+        raise MergeStateUnknown(unknown)
     return None
