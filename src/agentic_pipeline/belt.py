@@ -1119,8 +1119,10 @@ class Belt:
                 "owner_decision", mid,
                 f"{exc.code}: the repair lease of {mid} is no longer active (expired or fenced); run {rep['run_id']} "
                 f"{saved}",
-                "run apipe run again: it releases the hold once it can prove the repair worker ended (#735). Only if "
-                "no worker process was recorded for the lease does apipe controller expire-leases free it",
+                "run apipe run again: it releases the hold once it can prove the repair worker ended (#735). apipe controller "
+                "expire-leases does not release it; if no worker process was recorded for the lease, no command "
+                "does: after checking that no worker runs on this worktree, continue in a new worktree outside it, "
+                "on a new branch, as a new feature",
                 {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
         return None
 
@@ -1742,8 +1744,10 @@ class Belt:
                 "owner_decision", mid,
                 f"{exc.code}: the CI fix lease of {mid} is no longer active (expired or fenced); run {rep['run_id']} "
                 f"{saved}",
-                "run apipe run again: it releases the hold once it can prove the worker ended (#735). Only if no "
-                "worker process was recorded for the lease does apipe controller expire-leases free it",
+                "run apipe run again: it releases the hold once it can prove the worker ended (#735). apipe controller "
+                "expire-leases does not release it; if no worker process was recorded for the lease, no command "
+                "does: after checking that no worker runs on this worktree, continue in a new worktree outside it, "
+                "on a new branch, as a new feature",
                 {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
         self._handed_over(rep)
         if rep.get("limit"):

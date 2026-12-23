@@ -63,7 +63,7 @@ update_feature_card
 verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
-SCHEMA_SQL_SHA256 = "0fb4e0b668ccefd8ef12fee06dea84b7e27c8f358e398275a3006f9148526660"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
+SCHEMA_SQL_SHA256 = "a4a020e501f4565faef1a26e8694057789997ee08a6ed13274aed2e5a17e80ac"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
 BEGIN_IMMEDIATE_COUNT = 43  # +1 (#824): spawn_supervised_process commits the start intent before the process exists; +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 

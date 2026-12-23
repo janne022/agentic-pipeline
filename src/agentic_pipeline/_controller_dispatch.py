@@ -7,6 +7,7 @@ body reads a name that tests patch on ``agentic_pipeline.controller`` (``_git_so
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -865,7 +866,7 @@ class _DispatchMixin:
             out_fd = os.open(str(stdout_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             streams = {"stdin": subprocess.DEVNULL, "stdout": out_fd, "stderr": subprocess.DEVNULL}
         intent_id = "spawn-" + str(uuid.uuid4())
-        attempted = False
+        may_run = False  # whether a program of this start may still run
         try:
             # #824: committed on its own, before the process exists: a caller that dies from here on leaves it.
             with self._connect() as conn:
@@ -882,9 +883,13 @@ class _DispatchMixin:
                 try:
                     self._require_active_lease(conn, feature_id, milestone_id, lease_id)
                     f_row = self._require_feature_row(conn, feature_id)
-                    attempted = True
-                    proc = sup.spawn(lease_id, list(argv), cwd=str(cwd or f_row["canonical_worktree"]), env=env,
-                                     **streams)
+                    command, directory = list(argv), str(cwd or f_row["canonical_worktree"])
+                    may_run = True
+                    try:
+                        proc = sup.spawn(lease_id, command, cwd=directory, env=env, **streams)
+                    except Exception as exc:
+                        may_run = getattr(exc, "no_process_remains", None) is not True  # #824: only its own word
+                        raise
                     metadata = proc.metadata()
                     r_key = f"{lease_id}:process:{proc.handle_id}"
                     try:
@@ -901,7 +906,8 @@ class _DispatchMixin:
                         conn.execute("DELETE FROM spawn_intents WHERE intent_id = ?", (intent_id,))
                         conn.execute("COMMIT")
                     except BaseException:
-                        # Never leave an unrecorded supervised writer running.
+                        # Never leave an unrecorded supervised writer running. The intent stays (#824): discard
+                        # kills the root's group and does not attest that the tree ended.
                         sup.discard(proc)
                         raise
                 except Exception:
@@ -911,8 +917,9 @@ class _DispatchMixin:
         finally:
             if out_fd is not None:
                 os.close(out_fd)
-            if not attempted:  # no start was tried; once one was, only the record of its process removes the intent
-                with self._connect() as conn:
+            if not may_run:  # nothing was tried, or the supervisor stated that nothing of the start runs
+                # A removal that fails keeps the hold; the start's own error is what the caller gets.
+                with contextlib.suppress(sqlite3.Error), self._connect() as conn:
                     conn.execute("DELETE FROM spawn_intents WHERE intent_id = ?", (intent_id,))
         return {"resource_key": r_key, "lease_id": lease_id, "resource_type": "process",
                 "resource_id": proc.handle_id, "status": "ACTIVE", "metadata": metadata}
@@ -1308,9 +1315,11 @@ class _DispatchMixin:
         if any(meta.get("supervisor_instance") == own for meta in supervised):
             return None  # this instance's own root: its ordinary release applies
         started = conn.execute("SELECT 1 FROM spawn_intents WHERE lease_id = ?", (lease_id,)).fetchone() is not None
-        if started:
-            return keep("a worker start is recorded for it without the worker (a run may have ended between starting "
-                        f"the worker and recording it); {_NO_RELEASE}")
+        if started:  # no recorded process stands for it: the intent of a recorded one is gone
+            beside = "besides its recorded worker, " if supervised else ""
+            return keep(f"{beside}a worker start is recorded for it whose own process is not (the run ended during "
+                        f"that start, or the start failed without showing that nothing of it still runs); "
+                        f"{_NO_RELEASE}")
         holder_proof = None
         if lease["status"] == "ACTIVE" and self._nothing_started(conn, lease_id):  # #824: proofs stays empty
             holder = conn.execute("SELECT holder_json FROM takeover_leases WHERE lease_id = ?", (lease_id,)).fetchone()

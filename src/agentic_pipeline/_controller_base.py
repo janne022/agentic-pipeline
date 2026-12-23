@@ -586,7 +586,7 @@ CREATE TABLE IF NOT EXISTS takeover_leases (
 );
 
 -- #824: a process start that was announced and whose process is not recorded. Committed before the process
--- exists; removed in the transaction that records it, or when no start was attempted.
+-- exists; removed in the transaction that records it, or when it is certain that nothing of the start runs.
 CREATE TABLE IF NOT EXISTS spawn_intents (
     intent_id TEXT PRIMARY KEY,
     lease_id TEXT NOT NULL

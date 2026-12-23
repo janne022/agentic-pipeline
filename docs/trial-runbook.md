@@ -161,9 +161,11 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
   `apipe run` again. It releases the hold once it can prove the repair worker
   ended (#735); the pushed head is kept
-  and no second repair worker starts for it. `apipe controller expire-leases` in
-  its own process cannot prove that, and frees only a lapsed lease with no
-  recorded worker process. On the repaired head only an
+  and no second repair worker starts for it. `apipe controller expire-leases`
+  does not release a hold: it cannot prove that, and it only marks a lapsed lease
+  expired. A lease for which no worker process was recorded stays held by any
+  command; after checking that no worker runs on the worktree, continue in a new
+  worktree outside it, on a new branch, as a new feature. On the repaired head only an
   infrastructure failure (a controller wait included) is verified again by the next
   run, without a worker; the same one twice, or any other failure, stops for good.
 - **Reviewer run that did not complete (#746).** Every completed reviewer run is

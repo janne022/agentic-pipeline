@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - cb41817d1ac4 src/agentic_pipeline/_controller_base.py
+  - dc16ab7081ff src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 8d642177073d src/agentic_pipeline/_controller_dispatch.py
+  - 5bbfadc4e293 src/agentic_pipeline/_controller_dispatch.py
   - 9a92dd3cda32 src/agentic_pipeline/_controller_release.py
   - 0d81a441b474 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
-  - 6915cab8724e src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:af015e63962992fc8bf8a66a3fb31fd565d3865122777c3a906a8250ed6ab703
+  - a946597d5fcb src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:d251dfc9439a64e4ed432d88268e02df397bdcbcf7cbfc9aa95c50111c71bff1
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -195,7 +195,7 @@ A controller constructed with a `ProcessSupervisor`
 (`prctl(PR_SET_CHILD_SUBREAPER)`) and starts each worker in a new session. It
 records the worker's pid, process group, session, and kernel start time
 itself; the caller does not supply them. Before it starts the process, it commits a start
-intent to `spawn_intents`; the transaction that records the process removes it. Detached
+intent to `spawn_intents`; it is removed only as "Start intents" below states. Detached
 descendants, including
 double-forked or `setsid` daemons, are reparented to the controller. They are
 attributed to a lease through parent links, previously observed members, the
@@ -334,16 +334,30 @@ The controller records two things:
 
 - in `takeover_leases`, that the lease was taken over, and the controller process that took it
   (pid, start time, boot id);
-- in `spawn_intents`, a start announced by `spawn_supervised_process`, committed before the process
-  exists and removed in the same transaction that records the process (or when no start was tried).
+- in `spawn_intents`, a start announced by `spawn_supervised_process` ("Start intents" below).
 
 A lease with a row in `takeover_leases`, no start intent and no recorded resource has started
 nothing. Once it has ended (a hand-over to verification, a checkpoint, an expiry, a fence) it holds
 no worktree, and no proof about any run is needed: a start needs an ACTIVE lease. While it is ACTIVE
 it holds, and `apipe run` releases it only when the belt proof above shows that the process that
-took it has ended. A lease with a start intent and no recorded process stays held for good: a run
-may have ended between starting the worker and recording it. That holds for every lease, taken over
-or not.
+took it has ended.
+
+Start intents. An intent is committed before the process exists. It is removed only:
+
+- in the transaction that records the process;
+- when the controller did not call the supervisor at all;
+- when the supervisor's error states that no program of the start can still run
+  (`no_process_remains`): it refused before `Popen` (supervision unavailable, lease id, argv), or
+  `Popen` raised and left no child. `ProcessSupervisor` reads that from the `Popen` object, not from
+  the exception's type: no fork happened, or `exec` failed and CPython waited for the child.
+
+Every other end of a start keeps it: the run ended during the start or before the record; an
+interrupt; a child whose identity could not be observed (it ran, and may have started a process in
+another session); a record that could not be written (`discard` kills the root's group and attests
+nothing); an error without the statement, also from another supervisor implementation; a removal
+that fails. A kept intent holds the worktree for good, on every lease, taken over or not, also when
+a later worker of the same lease is recorded and proven ended. This is stricter than before: an
+ordinary lease with such a recorded worker was released.
 
 The take-over declaration assumes the holder starts processes for the lease through
 `spawn_supervised_process` only. A controller of a version before this rule writes no intent: if it
@@ -366,7 +380,7 @@ A hold is kept in these cases, and `apipe run` names the lease and the reason on
   CLEANED root with any other or a partial termination record, a process row that is not
   a supervised worker, no recorded worker at all (except a take-over lease with no start intent,
   above), or an unknown status;
-- a start intent without its recorded process;
+- a start intent that was not removed ("Start intents", below);
 - a take-over lease that is still ACTIVE and whose run is not proven to have ended;
 - an `ACTIVE` lease with a CLEANED root. With all its roots CLEANED it lapses at its TTL
   and a later run can release it. With one root CLEANED and one ACTIVE it cannot be

@@ -17,15 +17,17 @@ import time
 import pytest
 
 from agentic_pipeline import process_supervisor as ps
+from agentic_pipeline.cli import main as apipe_main
 from agentic_pipeline.controller import Controller, ControllerError
 from test_stranded_hold_release import _NewSupervisor
 from test_worktree_quarantine import ready
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the process supervisor is Linux only")
 
-# argv: db, "takeover" or "ordinary", the point to stop at, "kill" or "wait"
+# argv: db, "takeover" or "ordinary", the point to stop at, "kill" or "wait". The points "fail-exec" and "fail-fork"
+# stop after a start that failed; "interrupt", "late-error" and "unobserved" after one that may have left a process.
 HOLDER = """
-import os, signal, sys
+import os, signal, subprocess, sys
 from agentic_pipeline import process_supervisor as ps
 from agentic_pipeline.controller import Controller
 
@@ -55,12 +57,64 @@ def spawn(*a, **k):
 
 
 sup.spawn = spawn
+
+
+def failing_popen(error, *, after_child):
+    real_execute = subprocess.Popen._execute_child
+
+    def execute(popen, *a, **k):
+        if after_child:
+            real_execute(popen, *a, **k)
+            print(popen.pid, file=sys.stderr, flush=True)
+        raise error
+    subprocess.Popen._execute_child = execute
+
+
+def failed_start(argv):
+    try:
+        ctl.spawn_supervised_process("first", "M1", lease_id=lease, argv=argv)
+    except BaseException as exc:
+        print(type(exc).__name__, file=sys.stderr, flush=True)
+    else:
+        raise SystemExit("the start did not fail")
+    stop()
+
+
+sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
 if point == "lease":
     stop()
+elif point == "fail-exec":
+    failed_start(["/nonexistent/worker"])
+elif point == "fail-fork":
+    failing_popen(OSError(12, "Cannot allocate memory"), after_child=False)
+    failed_start(sleeper)
+elif point == "interrupt":
+    failing_popen(KeyboardInterrupt(), after_child=True)
+    failed_start(sleeper)
+elif point == "late-error":
+    failing_popen(OSError(5, "after the child exists"), after_child=True)
+    failed_start(sleeper)
+elif point == "unobserved":
+    ps.read_proc = lambda pid: None
+    failed_start(sleeper)
 else:
     res = ctl.spawn_supervised_process("first", "M1", lease_id=lease,
                                        argv=[sys.executable, "-c", "import time; time.sleep(60)"])
     stop(res["metadata"]["pid"])
+"""
+
+
+LATER = """
+import os, signal, sys
+from agentic_pipeline import process_supervisor as ps
+from agentic_pipeline.controller import Controller
+
+db, lease = sys.argv[1:]
+ctl = Controller(db, process_supervisor=ps.ProcessSupervisor())
+res = ctl.spawn_supervised_process("first", "M1", lease_id=lease, stdout_path=db + ".out",
+                                   argv=[sys.executable, "-c", "import time; time.sleep(60)"])
+print(res["metadata"]["pid"], flush=True)
+os.kill(os.getpid(), signal.SIGKILL)
 """
 
 
@@ -84,6 +138,14 @@ class Rig:
         if end == "kill":
             assert holder.wait(timeout=60) == -signal.SIGKILL
         return lease, int(pid), holder
+
+    def start_worker_on(self, lease):
+        """A later run starts a worker under the same lease and is killed; the worker is left running."""
+        later = subprocess.run([sys.executable, "-c", LATER, str(self.db), lease], capture_output=True, text=True,
+                               timeout=60)
+        assert later.returncode == -signal.SIGKILL, later.stderr
+        self.workers.append(int(later.stdout))
+        return int(later.stdout)
 
     def controller(self):
         return Controller(self.db, process_supervisor=_NewSupervisor())
@@ -246,3 +308,117 @@ def test_a_database_written_before_the_change_keeps_its_hold(rig, ended):
     ctl, released, notes = rig.release()
     assert released == [] and lease in notes and "new worktree" in notes, notes
     assert rig.held(ctl)
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "takeover"])
+@pytest.mark.parametrize("point", ["fail-exec", "fail-fork"])
+def test_a_failed_start_does_not_hold_the_lease_once_a_later_worker_ended(rig, kind, point):
+    """F1 of #825: the start fails, the run is killed before it saves that; the next run works under the same lease."""
+    lease, _, _ = rig.hold(kind, point)
+    assert rig.rows("SELECT * FROM spawn_intents") == []
+    pid = rig.start_worker_on(lease)
+    ctl, released, notes = rig.release()
+    assert released == [] and "still running" in notes, notes
+    assert rig.held(ctl)
+    rig.end(pid)
+    ctl, released, notes = rig.release()
+    assert released == [lease], notes
+    assert not rig.held(ctl)
+
+
+def test_one_failed_start_under_a_taken_over_lease_leaves_nothing_to_hold(rig):
+    lease, _, _ = rig.hold("takeover", "fail-exec")
+    ctl, released, notes = rig.release()
+    assert released == [lease], notes
+    assert not rig.held(ctl)
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "takeover"])
+@pytest.mark.parametrize("point", ["interrupt", "late-error", "unobserved"])
+def test_a_failed_start_that_may_have_left_a_process_keeps_the_hold(rig, kind, point):
+    lease, _, _ = rig.hold(kind, point)
+    assert rig.rows("SELECT lease_id FROM spawn_intents") == [(lease,)]
+    ctl, released, notes = rig.release()
+    assert released == [] and lease in notes and "new worktree" in notes, notes
+    assert rig.held(ctl)
+
+
+@pytest.mark.parametrize("point", ["intent", "unobserved"])
+def test_a_later_recorded_worker_never_clears_an_open_start(rig, point):
+    lease, _, _ = rig.hold("takeover", point)
+    rig.end(rig.start_worker_on(lease))
+    ctl, released, notes = rig.release()
+    assert released == [] and lease in notes and "besides its recorded worker" in notes, notes
+    assert "without the worker" not in notes
+    assert rig.held(ctl)
+
+
+@pytest.fixture
+def leased(rig):
+    """An in-process supervisor and an ACTIVE lease of it, for starts that fail."""
+    supervisor = ps.ProcessSupervisor()
+    ctl = Controller(rig.db, process_supervisor=supervisor)
+    yield ctl, supervisor, _lease_again(ctl, "live")
+    supervisor.close()
+
+
+def _start(ctl, lease, argv=(sys.executable, "-c", "pass")):
+    return ctl.spawn_supervised_process("first", "M1", lease_id=lease, argv=list(argv))
+
+
+def test_an_error_without_the_statement_keeps_the_start(rig, leased, monkeypatch):
+    """Also from another supervisor implementation: the exception's type says nothing."""
+    ctl, supervisor, lease = leased
+
+    def spawn(*a, **k):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(supervisor, "spawn", spawn)
+    with pytest.raises(OSError):
+        _start(ctl, lease)
+    assert rig.rows("SELECT lease_id FROM spawn_intents") == [(lease,)]
+
+
+def test_a_discard_that_cannot_attest_keeps_the_start(rig, leased):
+    ctl, supervisor, lease = leased
+    with sqlite3.connect(rig.db) as conn:
+        conn.execute("CREATE TRIGGER no_record BEFORE INSERT ON owned_resources BEGIN SELECT RAISE(ABORT, 'full'); END")
+    with pytest.raises(sqlite3.DatabaseError):
+        _start(ctl, lease, [sys.executable, "-c", "import time; time.sleep(60)"])
+    assert supervisor.attests_writers_terminated(lease) is False
+    assert rig.rows("SELECT lease_id FROM spawn_intents") == [(lease,)]
+
+
+def test_a_removal_that_fails_keeps_the_start_and_reports_the_starts_own_error(rig, leased):
+    ctl, _, lease = leased
+    with sqlite3.connect(rig.db) as conn:
+        conn.execute("CREATE TRIGGER stays BEFORE DELETE ON spawn_intents BEGIN SELECT RAISE(ABORT, 'full'); END")
+    with pytest.raises(FileNotFoundError):
+        _start(ctl, lease, ["/nonexistent/worker"])
+    assert rig.rows("SELECT lease_id FROM spawn_intents") == [(lease,)]
+
+
+@pytest.mark.parametrize("lease_id,argv", [("", ["true"]), ("lease-a", []), ("lease-a", [1]),
+                                           ("lease-a", ["a\0b"]), ("lease-a", ["/nonexistent/worker"])])
+def test_the_supervisor_states_that_a_refused_start_left_nothing(tmp_path, lease_id, argv):
+    with ps.ProcessSupervisor() as supervisor:
+        with pytest.raises((ValueError, OSError)) as refused:
+            supervisor.spawn(lease_id, argv, cwd=str(tmp_path))
+        assert refused.value.no_process_remains is True
+
+
+def test_an_unavailable_supervisor_states_that_it_started_nothing(tmp_path):
+    supervisor = ps.ProcessSupervisor()
+    supervisor.close()
+    with pytest.raises(RuntimeError) as refused:
+        supervisor.spawn("lease-a", ["true"], cwd=str(tmp_path))
+    assert refused.value.no_process_remains is True
+
+
+def test_expire_leases_does_not_release_a_lease_with_no_recorded_worker(rig):
+    """What the belt and the runbook tell the owner."""
+    rig.hold("ordinary", "lease")
+    assert apipe_main(["controller", "--db", str(rig.db), "--repo", str(rig.repo), "expire-leases",
+                       "--now-epoch", str(time.time() + 10**6)]) == 0
+    assert rig.rows("SELECT status FROM leases") == [("EXPIRED",)]
+    assert rig.release()[1] == [] and rig.held()
