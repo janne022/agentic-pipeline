@@ -13,6 +13,9 @@ What counts as a rule (the coverage rule, also stated in the document):
 Headings and code fences are skipped. A unit is covered when a quote of the table,
 of the "Not a rule" table or of the "Guidance" table sits inside it (white space
 normalised). A paragraph sentence without a marker is not seen.
+
+Under a "Rules" heading (the managed block) every sentence, marker or not, must hold a
+quote of a row whose enforcer is not ``none:``.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from agentic_pipeline.enforcers import Known, check_enforcer, load_known
+from agentic_pipeline.install_claude import rules_block
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "rule-enforcers.md"
@@ -121,6 +125,28 @@ def uncovered(units: list[str], quotes: list[str]) -> list[str]:
     return [u for u in units if not any(q in u for q in quotes)]
 
 
+def section(text: str, title: str) -> str:
+    """The lines under each heading with exactly this title, up to the next heading."""
+    lines: list[str] = []
+    inside = fenced = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and line.startswith("#"):
+            inside = line.lstrip("#").strip() == title
+            lines.append("")
+            continue
+        if inside:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def sentences(text: str) -> list[str]:
+    """Every sentence of a section, without the list markers."""
+    blocks = re.split(r"\n\s*\n|^\s*(?:-|\d+\.)\s+", text, flags=re.MULTILINE)
+    return [s for b in blocks for s in re.split(r"(?<=[.])\s+", norm(b)) if s]
+
+
 # --- the table checks (the enforcer checks live in agentic_pipeline.enforcers) -----
 
 
@@ -175,9 +201,10 @@ def check_exclusions(rows: list[list[str]], rules_text: str) -> list[str]:
 
 
 def check_guidance(rows: list[list[str]], rules_text: str) -> list[str]:
-    """Guidance has a reason, and its list item or sentence says that it is guidance."""
+    """Guidance has a reason, and stands under a "Guidance" heading or says it is guidance."""
     flat = norm(rules_text)
     units = rule_units(rules_text)
+    headed = norm(section(rules_text, "Guidance"))
     problems = []
     for n, row in enumerate(rows, 1):
         if len(row) != 2 or not norm(row[1]):
@@ -186,8 +213,24 @@ def check_guidance(rows: list[list[str]], rules_text: str) -> list[str]:
         for q in quotes_of(row[0]):
             if flat.count(q) != 1:
                 problems.append(f"guidance {n}: quote found {flat.count(q)} times, want 1: {q[:50]!r}")
-            elif not any(q in u and "guidance" in u.lower() for u in units):
+            elif q not in headed and not any(q in u and "guidance" in u.lower() for u in units):
                 problems.append(f"guidance {n}: the rules file does not say it is guidance: {q[:50]!r}")
+    return problems
+
+
+def check_sides(rows: list[list[str]], guidance: list[list[str]], rules_text: str) -> list[str]:
+    """A text is a rule or guidance, never both; the "Rules" section holds enforced rules only."""
+    rule_quotes = [q for r in rows if r for q in quotes_of(r[0])]
+    enforced = [q for r in rows if len(r) == 4 and not r[1].startswith("none:")
+                for q in quotes_of(r[0])]
+    headed = norm(section(rules_text, "Guidance"))
+    problems = [f"both a rule and guidance: {g[:50]!r}"
+                for row in guidance if row for g in quotes_of(row[0])
+                if any(g in q or q in g for q in rule_quotes)]
+    problems += [f"rule under the Guidance heading: {q[:50]!r}" for q in rule_quotes if q in headed]
+    problems += [f"no enforcer row for a sentence under Rules: {s[:90]!r}"
+                 for s in sentences(section(rules_text, "Rules"))
+                 if not any(q in s for q in enforced)]
     return problems
 
 
@@ -196,7 +239,7 @@ def check_all(doc: str, rules_text: str, known: Known) -> list[str]:
     exclusions = parse_table(doc, "Not a rule")
     guidance = parse_table(doc, "Guidance")
     problems = (check_table(rows, rules_text, known) + check_exclusions(exclusions, rules_text)
-                + check_guidance(guidance, rules_text))
+                + check_guidance(guidance, rules_text) + check_sides(rows, guidance, rules_text))
     quotes = [q for r in rows + exclusions + guidance if r for q in quotes_of(r[0])]
     problems += [f"no row for: {u[:90]!r}" for u in uncovered(rule_units(rules_text), quotes)]
     return problems
@@ -312,6 +355,42 @@ def test_guidance_entry_needs_a_reason_and_a_quote_of_the_rules(known, entry, pr
     assert any(problem in p for p in check_all(doc_of(FULL, guidance=[entry]), rules, known))
 
 
+SPLIT = (RULES + "\n### Rules\n\n1. **P.** Never push `master`.\n\n"
+         "### Guidance\n\n- Sign the tags.\n")
+SPLIT_ROWS = FULL + [["Never push `master`.", "hook:G-A", "all", "none found"]]
+TAGS = [["Sign the tags.", "no enforcer"]]
+
+
+def test_guidance_heading_marks_its_text_as_guidance(known):
+    assert check_all(doc_of(SPLIT_ROWS, guidance=TAGS), SPLIT, known) == []
+
+
+@pytest.mark.parametrize("sentence", ["The tags are signed.", "Never sign the tags twice."])
+def test_each_sentence_under_rules_needs_an_enforcer_row(known, sentence):
+    rules = SPLIT.replace("push `master`.\n", f"push `master`. {sentence}\n")
+    problems = check_all(doc_of(SPLIT_ROWS, guidance=TAGS), rules, known)
+    assert any("no enforcer row" in p and sentence in p for p in problems), problems
+
+
+def test_a_sentence_under_rules_with_a_none_row_fails(known):
+    rows = FULL + [["Never push `master`.", "none:#475", "nothing", "none found"]]
+    problems = check_all(doc_of(rows, guidance=TAGS), SPLIT, known)
+    assert any("no enforcer row" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("quote", ["Sign the tags.", "Sign the", "- Sign the tags."])
+def test_a_quote_listed_as_rule_and_as_guidance_fails(known, quote):
+    rows = SPLIT_ROWS + [[quote, "hook:G-A", "all", "none found"]]
+    problems = check_all(doc_of(rows, guidance=TAGS), SPLIT, known)
+    assert any("both a rule and guidance" in p for p in problems), problems
+
+
+def test_a_rule_row_for_text_under_guidance_fails(known):
+    rows = SPLIT_ROWS + [["Sign the tags.", "hook:G-A", "all", "none found"]]
+    problems = check_all(doc_of(rows), SPLIT, known)
+    assert any("under the Guidance heading" in p for p in problems), problems
+
+
 def test_empty_enforcer_fails(known):
     rows = [GOOD_ROW[:1] + ["", "all", "none found"]] + FULL[1:]
     assert any("empty enforcer" in p for p in check_all(doc_of(rows), RULES, known))
@@ -352,6 +431,11 @@ def test_real_table_is_true():
     rules = RULES_FILE.read_text(encoding="utf-8")
     problems = check_all(doc, rules, load_known(ROOT))
     assert problems == [], "\n".join(problems)
+
+
+def test_the_managed_block_has_both_parts():
+    block = rules_block()
+    assert sentences(section(block, "Rules")) and sentences(section(block, "Guidance"))
 
 
 def test_real_table_is_not_trivially_empty():

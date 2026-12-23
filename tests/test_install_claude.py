@@ -182,6 +182,66 @@ def test_agents_md_block_replaced_only_between_markers(target):
     assert new.count(install_claude.BLOCK_BEGIN) == 1
 
 
+#: The managed block as installed before #475 split it into rules and guidance.
+OLD_RULES_BODY = """\
+## Pipeline rules (Claude Code mode)
+
+The guard hook and the gates enforce parts of this; the rest is expected.
+
+1. **One change, one branch.** Work in a worktree (for example under
+   `.worktrees/`). Push with `git push origin HEAD:refs/heads/<branch>` and
+   open a PR. Never commit to or push `main`/`master`, and never push without
+   an explicit refspec.
+2. **PR body.** It needs `## Requirements` and `## Acceptance`, and
+   `## Decisions` citing each accepted decision (backticked key) whose scope
+   the diff touches, or `none`.
+3. **Gates.** Run a gate locally with
+   `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py <gate>`.
+   An intentional finding gets a reviewed inline marker such as
+   `# g0:allow:secrets <ref>`; do not weaken a gate.
+4. **Generated CI.** Edit `.apipe/pipeline.yaml`, then regenerate
+   `.github/workflows/pipeline.yml` with `apipe ci-template --repo .`. Never
+   hand-edit the generated file.
+5. **Independent review.** The agent that wrote a change does not approve it.
+   Before merge, run the `qa-judge` subagent on the PR's exact head SHA; it
+   never writes to GitHub, the requesting session posts the verdict.
+   - **Merge bar.** A finding blocks only if it is a regression against the
+     base branch or breaks a guarantee the PR itself states. Anything else
+     becomes a follow-up issue and the reviewer approves.
+   - **Round limit.** At most 3 review rounds per PR. If round 3 still
+     requests changes, stop and put the remaining findings to the owner.
+6. **Scope.** One concern per PR. Keep refactors of security-sensitive code
+   separate from features.
+7. **Acceptance items must be checkable:** a command, a test or an observable
+   result. Open-ended investigation goes in a follow-up issue.
+8. **Shallow stacks.** Base a PR on the default branch unless it truly needs
+   another unmerged PR.
+9. **Use the code graph and decision tools.** The `apipe` MCP server is
+   read-only. Before changing or reviewing a symbol, use `graph_definition` to
+   locate it and `graph_references` / `graph_neighbors` to find its callers
+   and dependents; use `graph_imports` for module dependencies. Before writing
+   a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted
+   decisions whose scope the diff touches. If a tool reports no snapshot, say
+   so and fall back to Grep (`apipe graph build --repo .` builds one).
+"""
+
+
+def test_install_over_the_old_rules_block_replaces_it_and_keeps_user_text(target, capsys):
+    path = target / "AGENTS.md"
+    begin, end = install_claude.BLOCK_BEGIN, install_claude.BLOCK_END
+    before = f"# Mine\n\nkeep this\n\n{begin}\n{OLD_RULES_BODY}{end}\n\n## Later\n\nand this\n"
+    path.write_text(before)
+    assert install(target) == 1  # a differing block is not overwritten silently
+    assert path.read_text() == before
+    assert "AGENTS.md: managed rules block differs" in capsys.readouterr().err
+    doctor(target)
+    assert "AGENTS.md rules block differs from this version" in capsys.readouterr().out
+    assert install(target, "--force") == 0
+    assert path.read_text() == (f"# Mine\n\nkeep this\n\n{install_claude.rules_block()}"
+                                "\n## Later\n\nand this\n")
+    assert "### Guidance" in path.read_text()
+
+
 def test_clean_install_doctor_has_no_agents_or_claude_findings(target, capsys):
     assert install(target) == 0
     commit_manifest(target)
