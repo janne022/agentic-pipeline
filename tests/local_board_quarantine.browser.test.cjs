@@ -46,7 +46,7 @@ c.record_checkpoint('held','M1',lease_id=l['lease']['lease_id'],head_sha='a'*40,
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.goto(url);
     await page.getByRole('button', { name: /held/ }).click();
-    await page.getByText('A previous worker may still write here; trusted worker supervision is not yet supported.', { exact: true }).waitFor();
+    await page.getByText('A previous worker may still write here; its end is not proven to this controller.', { exact: true }).waitFor();
     await page.getByText('Independent verification requires trusted worktree supervision, which is not yet supported.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   } finally {

@@ -22,6 +22,9 @@ if cfg.get("supervisor_unavailable"):
 
     process_supervisor._set_subreaper = lambda value: "prctl refused by the test"
 
+if cfg.get("stop_at_defects"):  # #817: the first run of live run 4 ended after its review found defects
+    belt.Belt._repair = lambda self, f: self._stop("owner_decision", None, "stopped at the defects", "run again")
+
 belt.POLL_SECONDS = 0.05
 belt.check_claude = lambda: None  # no real claude; tested in test_belt_claude_version.py
 belt.check_gh = lambda: None  # GitHub is answered here; the check itself is tested in test_belt_gh_check.py

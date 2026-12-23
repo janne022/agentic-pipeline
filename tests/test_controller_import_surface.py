@@ -41,9 +41,9 @@ _require_feature_dependencies _require_feature_row _require_known_verifier_histo
 _require_no_verification_reservation _require_outbox_supervision
 _require_product_direction _require_revision _require_spec_verification
 _require_verified_dependencies _require_verifier_supervision _require_worktree_available
-_reserve_verification _resolve_resources_for_lease _run_reserved_verification
+_reserve_verification _resolve_resources_for_lease _run_recorded_verifier _run_reserved_verification
 _serialize_feature _stop_supervised_writers_for_release _stranded_hold_released _supervised_row_owned
-_terminate_supervised_before_txn _uncleared_failure _valid_corrections _verification_timeout
+_terminate_supervised_before_txn _uncleared_failure _unfinished_verification _valid_corrections _verification_timeout
 _worktree_conflict _writers_terminated acquire_lease approve_contract
 approve_product_direction approve_test_correction build_session_package
 check_quota_ceilings create_feature dependency_add_blocked
@@ -63,7 +63,7 @@ update_feature_card
 verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
-SCHEMA_SQL_SHA256 = "f27e79517691a7b838464c4392f7e3347b8c9f0ee8331f7241b188cca773cf3f"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
+SCHEMA_SQL_SHA256 = "f3f187cb60a0ac8ecf9dc35d9adbabc2d3b32418c00b662498aa1faeff5d324a"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
 BEGIN_IMMEDIATE_COUNT = 42  # +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
@@ -193,7 +193,7 @@ _require_worktree_available _require_no_verification_reservation _reserve_verifi
 _release_verification _writers_terminated _require_verifier_supervision
 _require_verified_dependencies _owned_receipt_paths _stranded_hold_released request_milestone_verification
 verify_milestone_from_worker_claim run_independent_milestone_verification
-_run_reserved_verification detect_source_or_contract_mutation _refuse_weakened_protected_set
+_run_reserved_verification _run_recorded_verifier _unfinished_verification detect_source_or_contract_mutation _refuse_weakened_protected_set
 _verification_timeout
 """.split()
 

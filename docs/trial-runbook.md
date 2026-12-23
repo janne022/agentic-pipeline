@@ -62,13 +62,18 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   `process_supervision_unavailable` before any worker starts.
 - **One process from the first worker to the merge decision.** Workers that hold a
   milestone lease are started through `Controller.spawn_supervised_process`, and
-  only the process that started them can verify that they ended. A belt that
-  exits while a worker may still run (exit 3, `WAITING`), or is started again
-  after a worker ran, cannot release that worker's worktree hold: it says so
-  (owner decision on #168, "Operating worktree holds" in
-  `docs/portable-lifecycle-contract.md`), starts no second worker and does not go
-  on. There is no supported way to continue after a restart: the hold stays, and
-  you do not clear it by hand. Stay in the foreground, or under `tmux`/`screen`.
+  only the process that started them can verify that they ended. Stay in the
+  foreground, or under `tmux`/`screen`.
+- **What a restart can continue from (#735, #817).** Run the same `apipe run`
+  command again. It releases a worktree hold only when it can prove now, on Linux,
+  that every recorded worker of the lease and the earlier `apipe run` have ended.
+  That covers a worker that finished normally (also a feature waiting in
+  `QA_DEFECTS` for its repair worker) and one whose run crashed or was stopped.
+  Otherwise it prints the lease and the reason (worker still running, earlier
+  `apipe run` still running, a verify command an earlier run left running,
+  incomplete record), starts no second worker and does
+  not go on. You do not clear a hold by hand. The full rule is in "Releasing a
+  stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
   least one hour). Set the worker wait for the longest milestone you expect. Both

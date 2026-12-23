@@ -6,7 +6,8 @@ The test copies this file to ``<bin>/claude`` behind a shebang. It reads ``STUB_
 
 Worker calls take the ``calls`` entry of their index (the last entry repeats). A call is
 ``{"mode": "commit"|"nocommit"|"hang"|"descendant", "files": {name: text}}``. A reviewer call
-(``qa-judge`` in the arguments) approves the head named in its prompt.
+(``--restricted`` in the arguments) takes the ``reviews`` entry of its index (the last entry repeats; without
+``reviews`` it approves) as the verdict on the head named in its prompt.
 """
 import json
 import os
@@ -37,11 +38,15 @@ def git(*args: str) -> str:
 
 
 emit({"type": "system", "subtype": "init", "session_id": sid})
-if any("qa-judge" in a for a in argv):
+if "--restricted" in argv:  # only the read-only reviewer; a repair prompt quotes "qa-judge" too
     head = re.search(r"exact head ([0-9a-f]{40})", argv[-1]).group(1)
     (scratch / "qa-session.json").write_text(json.dumps(
         {"sid": os.getsid(0), "parent_sid": os.getsid(os.getppid()), "pid": os.getpid(), "pgid": os.getpgid(0)}))
-    finish(f"Reviewed.\nVERDICT: APPROVE\nHEAD: {head}")
+    qa = scratch / "qa-calls"
+    n = int(qa.read_text()) if qa.exists() else 0
+    qa.write_text(str(n + 1))
+    reviews = cfg.get("reviews") or ["APPROVE"]
+    finish(f"Reviewed.\nVERDICT: {reviews[min(n, len(reviews) - 1)]}\nHEAD: {head}")
     sys.exit(0)
 
 counter = scratch / "worker-calls"
