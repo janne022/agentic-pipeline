@@ -71,12 +71,20 @@ class Rig:
         self.time = FakeTime()
         self.sleeps = self.time.sleeps
         self.head = lambda: HEAD_2  # the worktree and PR head
+        self.pushed = True  # the remote-tracking ref of the branch is at the head
+        self.gh_down = 0  # this many `gh pr list` calls fail; -1: all of them
 
     def run_cmd(self, argv, cwd):
         self.git_calls.append(list(argv))
+        if argv[:2] == ["git", "rev-parse"] and argv[-1].startswith("refs/remotes/"):
+            assert argv[-1] == f"refs/remotes/origin/{BRANCH}"
+            return (0, self.head() + "\n") if self.pushed else (1, "")
         if argv[:2] == ["git", "rev-parse"]:
             return 0, (BRANCH if "--abbrev-ref" in argv else self.head()) + "\n"
         if argv[:3] == ["gh", "pr", "list"]:
+            if self.gh_down:
+                self.gh_down -= self.gh_down > 0
+                return 1, ""
             rows = self.prs.pop(0) if len(self.prs) > 1 else self.prs[0]
             return 0, json.dumps([{**row, "headRefOid": self.head()} if row["headRefOid"] == HEAD_2 else row
                                   for row in rows])
@@ -150,7 +158,7 @@ def test_end_to_end_ready_feature_to_merge_decision(tmp_path):
 
 
 def test_completed_worker_without_pr_is_a_failed_attempt_not_verification(tmp_path):
-    rig = Rig(tmp_path, prs=[[], [{"number": 7, "headRefOid": HEAD_2}]])
+    rig = Rig(tmp_path, prs=[[], [], [], [{"number": 7, "headRefOid": HEAD_2}]])  # every read of one lookup
     res = rig.belt().run("feat")
     assert res.outcome == "merge_decision"
     assert rig.events(EV_FAILED_ATTEMPT) == 1
@@ -254,9 +262,96 @@ def test_implementer_that_never_exits_fails_closed_without_reading_git(tmp_path)
 
 def test_implementer_pr_head_differing_from_worktree_head_fails(tmp_path):
     rig = Rig(tmp_path, prs=[[{"number": 7, "headRefOid": "4" * 40}]])
+    rig.pushed = False
     ports = rig.ports()
     obs = ports.implementer.observe(_start(rig, ports))
     assert obs["state"] == "failed" and "not pushed" in obs["output"]
+
+
+# -- the PR lookup after the worker ended (#792) --------------------------------
+
+PR = [{"number": 7, "headRefOid": HEAD_2}]
+
+
+def _lookups(rig: Rig) -> int:
+    return sum(1 for c in rig.git_calls if c[:3] == ["gh", "pr", "list"])
+
+
+@pytest.mark.parametrize("first", ["gh_fails", "nothing_found", "head_behind"])
+def test_the_pr_lookup_is_repeated_before_it_is_believed(tmp_path, first):
+    stale = {"nothing_found": [], "head_behind": [{"number": 7, "headRefOid": "4" * 40}]}
+    rig = Rig(tmp_path, prs=[stale[first], PR] if first in stale else [PR])
+    rig.gh_down = 2 if first == "gh_fails" else 0
+    ports = rig.ports()
+    obs = ports.implementer.observe(_start(rig, ports))
+    assert obs["state"] == "completed" and obs["pr_number"] == 7 and obs["head_sha"] == HEAD_2
+    assert _lookups(rig) == (3 if first == "gh_fails" else 2)
+
+
+@pytest.mark.parametrize("why, said, missing", [
+    ("gh_fails", "failed 3 times", False), ("nothing_found", "no open PR", True),
+    ("head_behind", "does not show the pushed commit", False)])
+def test_a_lookup_that_keeps_failing_reports_the_pushed_commit(tmp_path, why, said, missing):
+    rig = Rig(tmp_path, prs=[[] if why == "nothing_found" else
+                             [{"number": 7, "headRefOid": "4" * 40}] if why == "head_behind" else PR])
+    rig.gh_down = -1 if why == "gh_fails" else 0
+    ports = rig.ports()
+    obs = ports.implementer.observe(_start(rig, ports))
+    assert obs["state"] == "failed" and said in obs["output"], obs
+    assert (obs["pushed_head"], obs["pr_branch"], obs["pr_missing"]) == (HEAD_2, BRANCH, missing)
+    assert _lookups(rig) == belt_claude.GH_READS
+
+
+@pytest.mark.parametrize("rows", [[], [{"number": 7, "headRefOid": "4" * 40}], [{"number": 7, "headRefOid": ""}]],
+                         ids=["none", "other_head", "no_head"])
+def test_a_commit_that_was_not_pushed_is_never_offered(tmp_path, rows):
+    rig = Rig(tmp_path, prs=[rows])
+    rig.pushed = False
+    ports = rig.ports()
+    obs = ports.implementer.observe(_start(rig, ports))
+    assert obs["state"] == "failed" and "pushed_head" not in obs
+    assert ports.implementer.find_pr(BRANCH, HEAD_2)[0] is None
+
+
+def _no_verdict_on_github(rig: Rig) -> list[str]:
+    return [n for n, _ in rig.ctrl.calls if n in ("request_final_qa", "record_review_verdict")]
+
+
+@pytest.mark.parametrize("why", ["gh_fails", "head_behind"])
+def test_the_belt_goes_on_from_the_pushed_commit_and_confirms_the_pr_before_ci(tmp_path, why):
+    new = "3" * 40
+    rig = Rig(tmp_path, prs=[PR if why == "gh_fails" else [{"number": 7, "headRefOid": "4" * 40}]],
+              qa=[APPROVE.replace(HEAD_2, new)])
+    rig.head = lambda: str(1 + max(1, rig.claude.roles.count("worker"))) * 40  # each worker pushes a commit
+    rig.gh_down = -1 if why == "gh_fails" else 0
+    ci_reads: list[int] = []
+    observe = rig.ci_observe
+    rig.ci_observe = lambda repo, number: (ci_reads.append(number), observe(repo, number))[1]
+    res = rig.belt().run("feat")
+    assert new[:12] in str(res.to_dict()) and "not confirmed" in str(res.to_dict()), res.render()
+    assert res.exit_code == (3 if why == "gh_fails" else 1)
+    assert rig.claude.roles == ["worker", "worker"] and not rig.events(EV_FAILED_ATTEMPT)
+    assert not ci_reads and not _no_verdict_on_github(rig) and not rig.merge_calls
+
+    rig.gh_down, rig.prs = 0, [PR]
+    assert rig.belt().run("feat").outcome == "merge_decision"
+    assert rig.claude.roles.count("worker") == 2 and ci_reads == [7]
+
+
+def test_the_pr_confirmed_later_must_be_the_features_pr(tmp_path):
+    rig = Rig(tmp_path, ci=["failed", "passed"])
+    rig.head = lambda: "3" * 40 if rig.claude.roles.count("worker") >= 3 else HEAD_2
+
+    def lose(repo, number):  # after the first CI read, gh stops answering
+        rig.gh_down = -1
+        return Rig.ci_observe(rig, repo, number)
+
+    rig.ci_observe = lose
+    res = rig.belt().run("feat")
+    assert res.outcome == "waiting" and ("3" * 12) in res.waiting_on, res.render()
+    rig.gh_down, rig.prs = 0, [[{"number": 9, "headRefOid": "3" * 40}]]
+    res = rig.belt().run("feat")
+    assert res.outcome == "decision" and "the feature's PR is #7" in res.decision.evidence["summary"], res.render()
 
 
 def test_implementer_failed_run_maps_to_failed(tmp_path):

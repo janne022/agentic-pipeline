@@ -144,7 +144,8 @@ Rules the validator enforces:
   `api_version` is 1 and `name` equals the directory name). A `ci` port that
   answers `failed` also gives `required_failures`, a list of
   `{name, conclusion, url}` (this is the belt's own `ci` port; a declared one is not
-  loaded yet); without a `conclusion` of `failure` in it the run
+  loaded yet); without a `conclusion` of `failure` in it, or of `cancelled`
+  with a `failed_step` name (#792), the run
   stops and starts no worker (#756).
 
 ## Known limitations
