@@ -41,7 +41,6 @@ from ._controller_base import (
 _RESOLVE = ("`apipe controller resolve-unmerged --feature <feature> --expected-revision <n> "
             "--approver <owner-name> --idempotency-key <new-key>`")
 _STAYS_MERGING = f"if it did not merge, run {_RESOLVE}; do not merge again before it succeeds"
-_UNMERGED_RESOLVED = "RELEASE_UNMERGED_RESOLVED"  # g0:allow:secrets #789 public event enum, not a credential
 
 
 def _release_enabled(root: Path) -> bool:
@@ -97,8 +96,8 @@ def _release_lock(db_path: Path, feature_id: str) -> Iterator[None]:
 
 def _resolved_unmerged(conn: sqlite3.Connection, feature_id: str, request_key: str) -> bool:
     return any(json.loads(row["details_json"]).get("request_key") == request_key for row in conn.execute(
-        "SELECT details_json FROM journal_events WHERE feature_id = ? AND event_type = ?",
-        (feature_id, _UNMERGED_RESOLVED)))
+        "SELECT details_json FROM journal_events WHERE feature_id = ? "
+        "AND event_type = 'RELEASE_UNMERGED_RESOLVED'", (feature_id,)))  # g0:allow:secrets #789 public event enum, not a credential
 
 
 def _unresolved_request(ctrl: Any, conn: sqlite3.Connection, f_row: sqlite3.Row) -> dict[str, Any]:
@@ -1176,7 +1175,8 @@ class _ReleaseMixin:
                     res = {**details, "feature_id": feature_id, "status": "resolved_unmerged",
                            "state": self._serialize_feature(conn, feature_id)}
                     self._append_journal(
-                        conn, feature_id=feature_id, milestone_id=None, event_type=_UNMERGED_RESOLVED,
+                        conn, feature_id=feature_id, milestone_id=None,
+                        event_type="RELEASE_UNMERGED_RESOLVED",  # g0:allow:secrets #789 public event enum, not a credential
                         actor_role=approver, run_id=None, lease_id=None, expected_revision=f_row["revision"],
                         new_revision=new_rev, source_head_sha=request["head_sha"],
                         contract_hash=f_row["contract_sha256"], evidence_ids=[], idempotency_key=idempotency_key,
