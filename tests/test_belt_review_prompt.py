@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import belt, belt_claude, belt_git
+from agentic_pipeline import belt, belt_claude, belt_git, belt_prompt
 from agentic_pipeline.belt_prompt import ReviewPromptTooLarge, fit_defects, review_prompt
 
 HEAD, BASE, OLD = "a" * 40, "b" * 40, "c" * 40
@@ -414,20 +414,36 @@ def test_a_cut_file_list_says_how_many_are_missing_and_what_to_do():
     said = _outside(prompt)
     (line,) = [row for row in said.splitlines() if "not listed" in row]
     for text in (f"{left} of 2000 changed files are not listed", "Read the remaining changes in the worktree",
-                 "When you cannot see all changed files, your verdict is CANNOT_JUDGE."):
+                 "List under FOLLOW-UPS what you could not see."):
         assert text in line
-    assert "`VERDICT: CANNOT_JUDGE`" in said
-    assert "CANNOT_JUDGE" not in _prompt()  # nothing is left out
+    assert "FOLLOW-UPS" not in _prompt()  # nothing is left out
 
 
-@pytest.mark.parametrize("over, count", [
-    ({"diff": [_file("a.py", 10), _file("b.py", 500_000)]}, "1 of 2 changed files did not fit"),
-    ({"diff": None}, "the changed files are not known"),
+@pytest.mark.parametrize("over, texts", [
+    ({"diff": [_file("a.py", 10), _file("b.py", 500_000)]},
+     ("1 of 2 changed files did not fit", "read them in the worktree")),
+    ({"diff": None}, ("the changed files are not known", "Read the changed files in the worktree")),
 ])
-def test_diffs_that_cannot_be_seen_offer_cannot_judge(over, count):
+def test_diffs_that_cannot_be_seen_are_to_be_read_and_reported(over, texts):
     said = _outside(_prompt(**over))
-    assert count in said and "When you cannot see all changed files, your verdict is CANNOT_JUDGE." in said
-    assert "`VERDICT: CANNOT_JUDGE`" in said
+    for text in (*texts, "List under FOLLOW-UPS what you could not see."):
+        assert text in said
+
+
+# The belt takes CANNOT_JUDGE for a defect and starts a repair worker, so no prompt asks for it.
+# #763 lifts this once the belt handles that verdict.
+@pytest.mark.parametrize("over", [
+    {},
+    {"contract": None, "milestones": None, "ci": None, "diff": None},
+    {"diff": [_file("b.py", 500_000)]},
+    {"diff": [_file(f"f{i:05}.py", 10) for i in range(5000)]},
+    {"targeted": True, "repair": {"old_head_sha": OLD, "cited_defects": [], "defects": ["d" * 200_000]}},
+])
+def test_no_reviewer_prompt_asks_for_cannot_judge(over):
+    prompt = _prompt(**over)
+    assert "CANNOT_JUDGE" not in prompt
+    assert "`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`" in prompt
+    assert "CANNOT_JUDGE" not in Path(belt_prompt.__file__).read_text(encoding="utf-8")
 
 
 def test_cannot_judge_is_never_an_approval():
@@ -451,6 +467,22 @@ def test_a_contract_file_that_sorts_last_of_500_is_still_listed(contract, extra,
     assert 0 < len(rows) < 500 and rows[0].startswith(f'"{last}"')
     assert len(prompt.encode()) <= LIMIT and "n" * 110_000 in _blocks(prompt)["CONTRACT"]
     assert "listed first" in _outside(prompt)
+
+
+def test_only_case_ids_of_the_contract_count_as_case_tags():
+    contract = {"requirements": [{"id": "R1", "statement": "title"}], "architecture_notes": ["n" * 110_000],
+                "milestones": [{"id": "M1", "case_ids": ["real-case"], "failure_case_ids": ["bad-case"]}]}
+    fillers = [_file(f"b/filler_{tag}.py", 10) for tag in ("M1", "R1", "title", "id")]
+    for f, tag in zip(fillers, ("M1", "R1", "title", "id"), strict=True):
+        f["diff"] += f'+@pytest.mark.case("{tag}")\n'
+    named = [_file("zz/test_bad.py", 10), _file("zz/test_real.py", 10)]
+    for f, tag in zip(named, ("bad-case", "real-case"), strict=True):
+        f["diff"] += f'+@pytest.mark.case("{tag}")\n'
+    files = [*_many(499, "a/" + "d" * 60 + "{:05}.py"), *fillers, *named]
+    rows = _rows(_prompt(contract=contract, milestones=[], diff=files))
+    assert [r.split(":")[0] for r in rows[:3]] == [
+        '"zz/test_bad.py"', '"zz/test_real.py"', '"a/' + "d" * 60 + '00000.py"']
+    assert not any("filler" in r for r in rows)
 
 
 def test_a_path_that_only_ends_like_a_contract_path_is_not_listed_first():
@@ -550,7 +582,26 @@ def test_a_long_defect_is_cut_with_a_mark_and_the_contract_is_not(char):
     assert "START " in blocks["DEFECT"] and " END" in blocks["DEFECT"] and OLD in blocks["DEFECT"]
     assert "characters cut" in blocks["DEFECT"]
     said = _outside(prompt)
-    assert "DEFECT is cut" in said and "CANNOT_JUDGE" in said
+    assert "DEFECT is cut" in said and "List under FOLLOW-UPS what you could not see." in said
+
+
+def test_a_long_defect_is_cut_before_any_file_row_is_dropped():
+    text = "START " + "\u00e9" * 16_000 + " END"
+    repair = {"old_head_sha": OLD, "cited_defects": ["D1"], "defects": [text]}
+    prompt = _prompt(targeted=True, repair=repair, contract={"requirements": "r" * 100_000}, diff=_many(100))
+    assert len(prompt.encode()) <= LIMIT and len(_rows(prompt)) == 100
+    assert "incomplete" not in _outside(prompt)
+    defect = _blocks(prompt)["DEFECT"]
+    assert "START " in defect and " END" in defect and "characters cut" in defect
+
+
+def test_a_list_that_is_cut_anyway_still_keeps_start_and_end_of_a_defect():
+    text = "START " + "\u00e9" * 16_000 + " END"
+    repair = {"old_head_sha": OLD, "cited_defects": [], "defects": [text]}
+    prompt = _prompt(targeted=True, repair=repair, diff=_many(5000))
+    assert len(prompt.encode()) <= LIMIT and 0 < len(_rows(prompt)) < 5000
+    defect = _blocks(prompt)["DEFECT"]
+    assert "START " + "\u00e9" * 900 in defect and "\u00e9" * 900 + " END" in defect
 
 
 def test_a_defect_that_fits_is_not_cut():
@@ -591,5 +642,7 @@ def test_the_repair_prompt_says_defect_text_is_data():
 def test_the_prompt_states_the_merge_bar():
     said = _outside(_prompt())
     for text in ("A finding blocks only if", "regression against the base", "name the stated guarantee",
-                 "is a follow-up", "does not turn missing evidence into a pass"):
+                 "is a follow-up", "does not turn missing evidence into a pass",
+                 "A fail-open, a leaked secret or lost data in the changed code blocks even if the contract does "
+                 "not name it."):
         assert text in said

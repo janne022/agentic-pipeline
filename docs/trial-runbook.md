@@ -142,11 +142,16 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   argument of at most 131071 UTF-8 bytes. What does not fit is cut in this order,
   and the prompt says so: the names of untracked files (their count stays); file
   diffs, whole, the smallest being kept first, each named with its size for the
-  reviewer to read in the worktree (it then sees the file, not the change); rows
-  of the list of files (files the contract or its cases name are kept first), with
-  the number not listed; and last the middle of long defect texts, which the
-  reviewer cannot read elsewhere. When changes may be unseen the reviewer is told
-  it may answer `CANNOT_JUDGE`, which is not an approval. Contract, evidence and
+  reviewer to read in the worktree (it then sees the file, not the change); the
+  middle of long defect texts, which the reviewer cannot read elsewhere; and last
+  rows of the list of files (files the contract or its cases name are kept first),
+  with the number not listed. When something is cut or unreadable the prompt
+  says what is missing, and the reviewer is told to list under FOLLOW-UPS what it
+  could not see; for files it cannot see it is told to read them in the worktree.
+  Its verdicts stay `APPROVE` or `REQUEST_CHANGES`. A finding blocks if it is a
+  regression or breaks a guarantee of the contract; a fail-open, a leaked secret
+  or lost data in the changed code blocks even if the contract does not name it.
+  Contract, evidence and
   rules are never cut: when they do not fit, the run stops with `owner_decision`
   (`prompt_too_large`) before a reviewer starts and without counting a try.
 - **Repair after QA defects (#746).** When final QA records defects, the run starts

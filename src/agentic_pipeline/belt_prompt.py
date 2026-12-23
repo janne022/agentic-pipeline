@@ -55,7 +55,8 @@ class ReviewPromptTooLarge(Exception):
 UNTRACKED_NAMED = 20  # untracked files named in the prompt; the others are only counted
 UNTRACKED_NAME_CHARS = 200  # of one untracked name
 CUT_FLOOR_CHARS = 40  # a defect text is never cut below this, so a commit id stays whole
-CANNOT_JUDGE_LINE = "When you cannot see all changed files, your verdict is CANNOT_JUDGE."
+DEFECT_KEPT_CHARS = 2000  # of a defect text, start and end, when the list of files has to be cut as well
+UNSEEN_LINE = "List under FOLLOW-UPS what you could not see."
 
 
 def review_prompt(feature_id: str, *, head_sha: str, pr_number: int, evidence: Mapping[str, Any],
@@ -70,8 +71,9 @@ def review_prompt(feature_id: str, *, head_sha: str, pr_number: int, evidence: M
 
     1. the names of untracked files (their count stays);
     2. file diffs, whole files, the smallest kept first;
-    3. file rows: the files the contract names are kept first, then the others in path order;
-    4. the long texts of the recorded defects, their middle.
+    3. the long texts of the recorded defects, their middle, so that they cannot push out the list of files;
+    4. file rows: the files the contract names are kept first, then the others in path order. A defect then
+       keeps `DEFECT_KEPT_CHARS`, and is cut further only when even that leaves no room without any row.
 
     Contract, verification, CI and the belt's own words are never cut: when they do not fit,
     `ReviewPromptTooLarge` is raised.
@@ -104,26 +106,28 @@ def review_prompt(feature_id: str, *, head_sha: str, pr_number: int, evidence: M
     if fits(prompt):
         return _most(lambda k: render(count, k), 0, count - 1, prompt, fits)
 
+    longest = max(map(len, _texts(evidence.get("repair"))), default=0) if evidence.get("targeted") else 0
+    caps: tuple[int | None, ...] = (None,)
+    if longest > CUT_FLOOR_CHARS:
+        def all_rows(cap: int) -> str:
+            return render(count, 0, cap=cap)
+
+        prompt = all_rows(CUT_FLOOR_CHARS)
+        if fits(prompt):  # the whole list fits: only the defects are cut, as little as needed
+            return _most(all_rows, CUT_FLOOR_CHARS, longest, prompt, fits)
+        caps = (DEFECT_KEPT_CHARS, CUT_FLOOR_CHARS)
+
     named = _contract_files(evidence, files)
     first = sorted(range(count), key=lambda i: not named[i])  # stable: path order within both groups
     rows, row_sizes = [files[i] for i in first], [sizes[i] for i in first]
 
-    def some_rows(listed: int) -> str:
-        return render(listed, 0, rows=rows, row_sizes=row_sizes, named_first=any(named))
+    for cap in caps:
+        def some_rows(listed: int, cap: int | None = cap) -> str:
+            return render(listed, 0, rows=rows, row_sizes=row_sizes, cap=cap, named_first=any(named))
 
-    prompt = some_rows(0)
-    if fits(prompt):
-        return _most(some_rows, 0, count - 1, prompt, fits)
-
-    longest = max(map(len, _texts(evidence.get("repair"))), default=0) if evidence.get("targeted") else 0
-
-    def cut_defects(cap: int) -> str:
-        return render(0, 0, rows=rows, row_sizes=row_sizes, cap=cap)
-
-    if longest > CUT_FLOOR_CHARS:
-        prompt = cut_defects(CUT_FLOOR_CHARS)
+        prompt = some_rows(0)
         if fits(prompt):
-            return _most(cut_defects, CUT_FLOOR_CHARS, longest, prompt, fits)
+            return _most(some_rows, 0, count - 1, prompt, fits)
     raise ReviewPromptTooLarge(_bytes(prompt))
 
 
@@ -189,10 +193,21 @@ def _capped(value: Any, cap: int) -> Any:
     return value
 
 
+def _case_ids(value: Any) -> set[str]:
+    """The strings listed under a ``case_ids`` or ``failure_case_ids`` key anywhere in `value`."""
+    if isinstance(value, Mapping):
+        here = {t for key in ("case_ids", "failure_case_ids") for t in _texts(value.get(key))}
+        return here.union(*map(_case_ids, value.values()))
+    if isinstance(value, (list, tuple)):
+        return set().union(*map(_case_ids, value))
+    return set()
+
+
 def _contract_files(evidence: Mapping[str, Any], files: list[Mapping[str, Any]]) -> list[bool]:
     """For each file, whether the contract or a milestone names it: by its path, by the module of a
-    ``module::test`` case, or by a ``mark.case`` tag of the contract that its diff shows."""
-    texts = _texts(evidence.get("contract")) + _texts(evidence.get("milestones"))
+    ``module::test`` case, or by a ``mark.case`` tag with a case id of the contract that its diff shows."""
+    sources = [evidence.get("contract"), evidence.get("milestones")]
+    texts = _texts(sources)
     paths, modules = set(), set()
     for text in texts:
         for word in re.findall(r"""[^\s"'`,;()\[\]<>{}|]+""", text):
@@ -204,7 +219,7 @@ def _contract_files(evidence: Mapping[str, Any], files: list[Mapping[str, Any]])
                 while len(parts) > 1 and parts[-1][:1].isupper():  # a test class, not a module
                     parts.pop()
                 modules.add(".".join(parts))
-    tags = set(texts)
+    tags = _case_ids(sources)
 
     def named(f: Mapping[str, Any]) -> bool:
         path = f["path"]
@@ -331,30 +346,25 @@ def _render_review(feature_id: str, head_sha: str, pr_number: int, evidence: Map
         out.append("\n".join(missing))
     if evidence.get("diff") is not None:
         out.append(_base_line(evidence, head_sha))
-    unseen = evidence.get("diff") is None  # changed files the reviewer may not be able to see
     if len(files) < total:
-        unseen = True
         out.append(f"The list of changed files is incomplete: {total - len(files)} of {total} changed files are "
                    f"not listed in CHANGED FILES and their diffs are not below. Do not take the list for the whole "
-                   f"change. Read the remaining changes in the worktree and report what you did not review as not "
-                   f"checked. {CANNOT_JUDGE_LINE}")
+                   f"change. Read the remaining changes in the worktree. {UNSEEN_LINE}")
         if named_first and files:
             out.append("Changed files that the contract or its cases name are listed first, the others in path "
                        "order.")
     elif len(included) < total:
-        unseen = True
         out.append(f"The diffs of {total - len(included)} of {total} changed files did not fit and are "
                    f"not below; CHANGED FILES names each with its size: read them in the worktree. "
-                   f"{CANNOT_JUDGE_LINE}")
-    elif unseen:
-        out.append(CANNOT_JUDGE_LINE)
+                   f"{UNSEEN_LINE}")
+    elif evidence.get("diff") is None:
+        out.append(f"Read the changed files in the worktree, as far as the contract and the evidence lead you to "
+                   f"them. {UNSEEN_LINE}")
     elif not total:
         out.append("The head has no changed file against the base.")
     if cut:
-        unseen = True
         out.append(f"DEFECT is cut: {cut} characters of its long texts did not fit, each cut in the middle at a "
-                   f"mark. The controller records the whole text; you cannot read it from here. If you cannot "
-                   f"judge the repair without it, your verdict is CANNOT_JUDGE.")
+                   f"mark. The controller records the whole text; you cannot read it from here. {UNSEEN_LINE}")
     if untracked is None:
         out.append("Untracked files of the worktree could not be listed; a file you read there may not be part "
                    "of the head under review.")
@@ -372,14 +382,13 @@ def _render_review(feature_id: str, head_sha: str, pr_number: int, evidence: Map
                    f"CI lists check runs only, not commit statuses.")
         out.extend(f"BEGIN {name} DATA {tag}\n{body}\nEND {name} DATA {tag}" for name, body in blocks)
     out.append("A finding blocks only if it is a regression against the base branch or breaks a guarantee stated "
-               "in the contract; in a blocking finding, name the stated guarantee or the regression it breaks. "
-               "Anything else is a follow-up: report it, and do not request changes for it. This does not turn "
-               "missing evidence into a pass, or a failing result into one.")
-    verdicts = ("`VERDICT: APPROVE`, `VERDICT: REQUEST_CHANGES` or `VERDICT: CANNOT_JUDGE`" if unseen else
-                "`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`")
+               "in the contract. A fail-open, a leaked secret or lost data in the changed code blocks even if the "
+               "contract does not name it. In a blocking finding, name the stated guarantee, the regression or the "
+               "defect of that kind. Anything else is a follow-up: report it, and do not request changes for it. "
+               "This does not turn missing evidence into a pass, or a failing result into one.")
     out.append(
         f"The final two lines of your final message must be exactly "
-        f"{verdicts}, followed by `HEAD: {head_sha}` "
+        f"`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`, followed by `HEAD: {head_sha}` "
         f"(the head you reviewed). They must be plain text, outside any code fence, with no bold, "
         f"quote or list markup; this overrides the fenced report template in your role definition. "
         f"You may still include your fenced report block and the fenced `json findings` block "
