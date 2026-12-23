@@ -322,13 +322,15 @@ def _repair_rig(tmp_path, *verdicts):
     return rig
 
 
-def test_defects_again_after_the_targeted_review_stop_with_the_defects(tmp_path):
+def test_defects_again_after_the_second_targeted_review_stop_with_the_defects(tmp_path):
     rig = _repair_rig(tmp_path, "DEFECTS_FOUND")
+    rig.implementer.outcomes.append({"head_sha": "4" * 40})  # #823: the second repair; the old bound was one
     res = rig.run()
     _assert_stop(res, "owner_decision")
     assert "missing case" in res.decision.evidence["summary"]
-    assert rig.qa.reviews == 2
-    assert len(rig.implementer.starts) == 3
+    assert "the 2 bounded repair rounds are spent" in res.decision.evidence["summary"]
+    assert rig.qa.reviews == 3
+    assert len(rig.implementer.starts) == 4
     assert rig.merge.calls == []
     writes, starts = len(rig.ctrl.journal), len(rig.implementer.starts)
     _assert_stop(rig.run(), "owner_decision")
