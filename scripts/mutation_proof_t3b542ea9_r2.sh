@@ -58,7 +58,7 @@ run_tests() {
     2>&1)
   rc=$?
   echo "$out" | grep -E '[0-9]+ (passed|failed)|no tests ran' | tail -1
-  if ! echo "$out" | grep -qE '[1-9][0-9]* (passed|failed)'; then
+  if ! grep -qE '[1-9][0-9]* (passed|failed)' <<<"$out"; then
     echo "ANTI-VACUITY: collected 0 items — this run settles nothing"
     return 9
   fi
