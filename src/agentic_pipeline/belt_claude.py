@@ -18,7 +18,8 @@ implementer  ``ClaudeAdapter`` write role. A run that completed is reported ``co
 qa           ``qa-judge`` (read-only) on the exact head. Only ``VERDICT: APPROVE`` with a
              ``HEAD:`` line equal to the requested head is an approval; everything else is
              ``DEFECTS_FOUND`` with a defect that says why. A filled ``VERDICT:``/``HEAD:`` line inside
-             a code fence that disagrees with that approval also makes it ``DEFECTS_FOUND``.
+             a code fence that disagrees with that approval also makes it ``DEFECTS_FOUND``. The approving
+             lines must also be outside fences as Markdown pairs them.
 ci           ``ci_verdict.verdict``.
 merge        ``mergedecide.decide``, read-only; the belt never merges.
 verifier     ``plan`` returns the arguments of ``run_independent_milestone_verification`` from
@@ -59,6 +60,8 @@ _HEAD_RE = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M | re.I)
 _LOOSE_VERDICT_RE = re.compile(r"^[ \t>*_#+-]*VERDICT[ \t]*:.*$", re.M | re.I)
 _LOOSE_HEAD_RE = re.compile(r"^[ \t>*_#+-]*HEAD[ \t]*:.*$", re.M | re.I)
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+# an opening fence as Markdown reads it: a backtick fence has no backtick after it (that is inline code)
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
 
 
 def _fence_split(text: str) -> Iterator[tuple[bool, str]]:
@@ -74,6 +77,21 @@ def _fence_split(text: str) -> Iterator[tuple[bool, str]]:
 def _outside_fences(text: str) -> str:
     """The report without fenced code blocks; an unclosed fence hides the rest."""
     return "\n".join(line.rstrip("\r") for fenced, line in _fence_split(text) if not fenced)
+
+
+def _outside_matched_fences(text: str) -> str:
+    """The lines outside fences as Markdown pairs them: a fence is closed only by a bare run of the same
+    character at least as long as the opener; an unclosed fence hides the rest."""
+    opener, kept = "", []
+    for line in text.splitlines():
+        if opener:
+            if re.fullmatch(rf"[ \t]{{0,3}}{opener[0]}{{{len(opener)},}}[ \t]*", line):
+                opener = ""
+        elif match := _FENCE_OPEN_RE.match(line):
+            opener = match.group(1)
+        else:
+            kept.append(line)
+    return "\n".join(kept)
 
 
 # the unfilled lines of a report template: these say nothing, so they cannot disagree
@@ -541,6 +559,11 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     if other is not None:
         return result("DEFECTS_FOUND", f"qa-judge report fenced VERDICT/HEAD disagrees with the plain lines "
                       f"({other[:80]!r}); not an approval. Report: {excerpt}")
+    matched = _outside_matched_fences(text)  # a ``~~~`` block holding ``` lines is still one block (#651)
+    if ("APPROVE" not in {m.group(1) for m in _VERDICT_RE.finditer(matched)}
+            or head_sha.lower() not in {m.group(1).lower() for m in _HEAD_RE.finditer(matched)}):
+        return result("DEFECTS_FOUND", "qa-judge report has no usable VERDICT line (found: none outside code "
+                      f"fences); not an approval. Report: {excerpt}")
     return result("APPROVED", None)
 
 

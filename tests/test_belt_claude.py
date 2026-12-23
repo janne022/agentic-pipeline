@@ -280,6 +280,24 @@ def test_indented_fenced_approve_with_plain_approve_is_approved():
                      f"VERDICT: APPROVE\nHEAD: {head}", head)
 
 
+@pytest.mark.parametrize("opener,inner,closer", [
+    ("~~~", "```", "~~~"),
+    ("```", "~~~", "```"),
+    ("````", "```", "````"),
+    ("```", "```python", "```"),
+    ("``` inline ```\n```", "", "```"),
+])
+def test_report_that_is_only_a_markdown_fenced_block_is_not_approved(opener, inner, closer):
+    report = f"{opener}\n{inner}\n{_PLAIN_APPROVE}\n{inner.removesuffix('python')}\n{closer}"
+    r = belt_claude.parse_review(report, HEAD_2)
+    assert r["verdict"] == "DEFECTS_FOUND"
+    assert "no usable VERDICT" in r["defects"][0]
+
+
+def test_plain_approve_after_a_nested_fence_block_is_approved():
+    _assert_approved(f"~~~\n```\nls\n```\n~~~\n````\n```\n````\n``` inline ```\n```\n```\n\n{_PLAIN_APPROVE}")
+
+
 def test_ci_failure_returns_the_work_to_the_implementer(tmp_path):
     rig = Rig(tmp_path, ci=["failed", "passed"])
     res = rig.belt().run("feat")
