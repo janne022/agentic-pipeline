@@ -509,7 +509,8 @@ merged. A run that ended with a merge decision before this
 update gives a new one when `apipe run` is started again.
 
 Use `--base origin/master` for andaluz (the default is `origin/main`). A change
-to `.github/workflows/**` or the manifest gates needs
+to the pipeline itself (`.github/workflows/**`, `.apipe/pipeline.yaml`, the
+vendored gates, extensions or the guard's configuration) needs
 `--workflows-change-approved`, which records the owner's out-of-band approval;
 do not pass it on your own. Never merge with plain `gh pr merge`.
 

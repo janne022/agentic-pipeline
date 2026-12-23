@@ -52,7 +52,7 @@ def _release_manifest(root: Path) -> Any:
     from .manifest import ManifestError, load_validate
     try:
         return load_validate(root / ".apipe" / "pipeline.yaml")
-    except ManifestError as exc:
+    except (ManifestError, OSError, UnicodeDecodeError) as exc:
         raise ControllerError("release_config_invalid", "$.release.enabled", "boolean in a valid pipeline manifest",
                               str(exc),
                               category="ACCEPTANCE_GAP", retryable=False,
@@ -193,6 +193,17 @@ def _release_lock(db_path: Path, feature_id: str) -> Iterator[None]:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+def release_running(db_path: Path, feature_id: str) -> bool:
+    """Whether another process is in ``submit_release`` or ``resolve_unmerged`` of this feature."""
+    try:
+        with _release_lock(db_path, feature_id):
+            return False
+    except ControllerError as exc:
+        if exc.code != "release_in_progress":
+            raise
+        return True
 
 
 def _resolved_unmerged(conn: sqlite3.Connection, feature_id: str, request_key: str) -> bool:

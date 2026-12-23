@@ -8,8 +8,8 @@ covers:
   - src/agentic_pipeline/agent_roles.py
 file_hashes:
   - d675ce0bafd6 src/agentic_pipeline/agent_roles.py
-  - 11bb90177daf src/agentic_pipeline/extensions.py
-fingerprint: sha256:593f8ca792d3f8569118d98bb1248c1ae1e629d13943bcc45422d045f99bf86f
+  - c238faa804f2 src/agentic_pipeline/extensions.py
+fingerprint: sha256:75738dabdbd47418215b68f5a497962a88eeea598632c718d61953f664383f84
 ---
 
 # Extending the pipeline for your repo

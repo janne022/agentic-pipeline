@@ -246,6 +246,14 @@ def test_an_invalid_setting_stops_the_run_as_a_config_error(station):
     assert s.github.merges == [] and s.state == "QA_APPROVED"
 
 
+def test_an_unreadable_setting_stops_the_run_and_merges_nothing(station):
+    s = station()
+    (s.ctrl.root / ".apipe" / "pipeline.yaml").write_bytes(b"release: \xff\n")
+    code, out, err = s.run()
+    assert code == 2 and "release_config_invalid" in err and not out
+    assert s.github.merges == [] and s.state == "QA_APPROVED"
+
+
 # -- merged once, or not at all --------------------------------------------------
 
 def test_setting_on_merges_once_and_verifies_the_landing(station):
@@ -414,6 +422,25 @@ def _refused(s: Station, code: int, out: dict, needle: str) -> None:
     assert code == 1 and out["outcome"] == "decision", out
     assert needle in out["decision"]["evidence"]["summary"], out["decision"]
     assert out["decision"]["needed"] and s.github.merges == [] and s.state == "QA_APPROVED"
+
+
+@pytest.mark.parametrize("case", ["moved-head", "red-ci", "pending-ci", "negative-comment", "conflict", "draft",
+                                  "closed"])
+def test_evidence_that_changed_after_the_decision_is_read_again_and_refused(station, monkeypatch, case):
+    """The decision was ``mergeable``; merge-exec reads GitHub again and no merge command is run."""
+    s = station()
+    real = belt_claude.ClaudeMerge.decide
+
+    def decide(self, *a, **k):
+        verdict = real(self, *a, **k)
+        assert verdict["decision"] == mergedecide.MERGEABLE
+        NOT_MERGEABLE[case](s)
+        return verdict
+
+    monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
+    code, out, _ = s.run()
+    _refused(s, code, out, "nothing was merged")
+    assert "RELEASE_MERGE_REFUSED" in s.events()
 
 
 def test_a_changed_base_is_refused(station):

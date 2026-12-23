@@ -37,7 +37,7 @@ from ._controller_ci import _CIMixin
 from ._controller_core import _CoreMixin
 from ._controller_dispatch import _DispatchMixin
 from ._controller_features import _FeaturesMixin
-from ._controller_release import _ReleaseMixin
+from ._controller_release import AutoMerge, _ReleaseMixin, auto_merge_policy, release_running  # noqa: F401  (for belt)
 from ._controller_verification import _VerificationMixin
 from ._controller_base import (  # noqa: F401  (re-exported: tests and callers import these from .controller)
     FEATURE_STATES,

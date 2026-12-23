@@ -12,10 +12,10 @@ covers:
 file_hashes:
   - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
   - d6cd933f221d src/agentic_pipeline/_controller_features.py
-  - ed62642aba8e src/agentic_pipeline/_controller_release.py
+  - 748d371bdb90 src/agentic_pipeline/_controller_release.py
   - fcd116e58bf9 src/agentic_pipeline/approval_signature.py
   - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:5d1a30753d997140b4fdb99511631be410335942e9128fcfe5abd900dd2e1df7
+fingerprint: sha256:f368a44dce86b98e0c390d1badb0c1934a72e346af555d86db842d2e4cec6874
 ---
 
 # Authority inventory: where a name string grants authority (#279)

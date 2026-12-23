@@ -36,7 +36,7 @@ GitHub stays the merge authority.
 
 Auto merge (#829)
 -----------------
-The belt has no merge command of its own. With ``release.auto_merge`` (``_controller_release.auto_merge_policy``,
+The belt has no merge command of its own. With ``release.auto_merge`` (``controller.auto_merge_policy``,
 read at the start of the run and again before the merge) and a ``mergeable`` decision it calls
 ``Controller.submit_release`` with the reviewed head and base pinned, then ``verify_landing``. A refusal stops the
 run and merges nothing. The key names the head and the number of its attempts the journal shows as not merged
@@ -145,8 +145,8 @@ from . import agent_render, ci_events, mergeauth, testing_contracts, verify_sequ
 from .belt_git import git_review_base, git_review_diff, git_untracked
 from .belt_prompt import ReviewPromptTooLarge, review_prompt, worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
-from ._controller_release import AutoMerge, _release_lock, auto_merge_policy
-from .controller import MAX_REPAIRS, Controller, ControllerError, demanding_roots
+from .controller import (MAX_REPAIRS, AutoMerge, Controller, ControllerError, auto_merge_policy,
+                         demanding_roots, release_running)
 from .mergedecide import MERGEABLE
 from .mergeprovenance import ControllerReview
 
@@ -2013,12 +2013,7 @@ class Belt:
 
     def _landing(self, f: dict) -> RunResult:
         """A ``MERGING`` feature: find the merge commit and verify the landing. Nothing here merges."""
-        try:
-            with _release_lock(self.ctl.db_path, self.fid):
-                pass  # free: no submit_release or resolve_unmerged is in between
-        except ControllerError as exc:
-            if exc.code != "release_in_progress":
-                raise
+        if release_running(self.ctl.db_path, self.fid):
             return self._release_running()
         pr, head, repo = f.get("pr_number"), f["head_sha"], str(f.get("repository") or "")
         requests = self._events("RELEASE_MERGE_REQUESTED")  # g0:allow:secrets #277 public event enum
@@ -2117,15 +2112,18 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
             if getattr(args, "no_merge", False):
                 return AutoMerge(False, "--no-merge")
             if root is None:
-                return AutoMerge(False, "the controller has no root that could hold release.auto_merge")
+                return AutoMerge(False, "")  # no root, so no setting to read or to report
             return auto_merge_policy(Path(root), str(feature.get("repository") or ""), recorded)
 
         try:
             said = merging()
         except ControllerError as exc:  # before any worker: the owner meant to set something
             raise BeltConfigError(exc.code, exc.required_action) from exc
-        print("apipe run: this run " + (f"merges an approved, mergeable pull request into {said.base}: {said.why}"
-                                        if said.on else f"does not merge: {said.why}"), file=sys.stderr)
+        if said.on:
+            print(f"apipe run: this run merges an approved, mergeable pull request into {said.base}: {said.why}",
+                  file=sys.stderr)
+        elif said.why:
+            print(f"apipe run: this run does not merge: {said.why}", file=sys.stderr)
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir, review_base=getattr(ports, "review_base", None),
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,

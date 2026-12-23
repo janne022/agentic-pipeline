@@ -830,7 +830,8 @@ def _changed_on_both(repo: str, number: int, head: str, base: str) -> list[str]:
         return []
     files = data.get("files")
     if not isinstance(files, list) or len(files) >= _COMPARE_FILES_LIMIT:
-        raise SourceError("the base's changes are not listed completely")
+        raise SourceError("the base's changes are not listed completely; if it changed "
+                          f"{_COMPARE_FILES_LIMIT} files or more since the branch left it, update the branch with it")
     theirs: set[str] = set()
     for row in files:
         name = row.get("filename") if isinstance(row, dict) else None
