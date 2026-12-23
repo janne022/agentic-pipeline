@@ -12,7 +12,15 @@ fingerprint: sha256:7bb85878a61213f51e7c182ab6fce3e2453b79480987e0b1040c11bbfff9
 
 # Catalog spec — the decision-keyed package and idiom catalog
 
-Status: specification. No code in this PR.
+Status: specification. As built, only part of it exists: the three entries under
+`src/agentic_pipeline/catalog/entries/` (not migrated, see §3.12) and the loader in
+`src/agentic_pipeline/catalog/__init__.py`, which checks the pinned-URL form of
+`repo_example.ref` and of `/blob/` evidence URLs and runs the `secrets` detectors.
+There is no `apipe catalog` command, seed manifest, validator or query, `apipe deps
+scan` has no `--lockfile` option (§8.8), and its `route` has no `stdlib` value (§6.4).
+Everything else here is a requirement; the check results in §3.14, §5.8, §8.16 and §12
+are from the revision that introduced them and were run with scripts that are not in
+this repository.
 Card: `t_9e20fcd3` (spec half) · sibling: `t_57cd00ba` (`apipe deps scan`, evidence half) · behaviour half: `t_be0c5375`
 Repository: **`janne022/agentic-pipeline`**, file `docs/catalog-spec.md` (§1 says why this repo and not a separate one).
 Registry values in §2 and §8.5 were measured 2026-09-25 and are reproducible per §8.5.
