@@ -226,13 +226,7 @@ def report_to_review(data: bytes) -> tuple[str, str, list[dict]]:
     scalar = {k: m.group(1).strip() for k in ("VERDICT", "HEAD")
               if (m := re.search(rf"^{k}[ \t]*:[ \t]*(.*)$", text, re.M))}
     verdict = REPORT_VERDICTS[scalar["VERDICT"]]
-    blocking = [f for f in defects if f["severity"] == "blocking"]
-    if scalar["VERDICT"] == "APPROVE" and any(f["disposition"] != "repaired-in-qa" for f in blocking):
-        raise FindingsError("VERDICT is APPROVE but the findings block has a blocking finding whose disposition is not "
-                            "repaired-in-qa; change the verdict to REQUEST_CHANGES or the finding")
-    if scalar["VERDICT"] == "REQUEST_CHANGES" and not blocking:
-        raise FindingsError("VERDICT is REQUEST_CHANGES but the findings block has no blocking finding; add one or "
-                            "change the verdict")
+    blocking = _check_verdict_matches(scalar["VERDICT"], defects)
     # The text and the block must agree: every non-repaired blocking finding has its `[blocking]` line, and the text
     # has no more such lines than the block has blocking findings (a repaired-in-qa one may be left out of the text).
     lines = tickets.review_blocking_lines(text)
@@ -242,6 +236,73 @@ def report_to_review(data: bytes) -> tuple[str, str, list[dict]]:
             f"FINDINGS has {lines} `[blocking]` line(s) but the findings block has {len(blocking)} blocking finding(s)"
             f" ({open_blocking} not repaired-in-qa); make them agree (only a repaired-in-qa finding may be left out of FINDINGS)")
     return scalar["HEAD"], verdict, defects
+
+
+def _check_verdict_matches(verdict: str, defects: list[dict]) -> list[dict]:
+    """The blocking findings; raises when the verdict and the block contradict each other."""
+    blocking = [f for f in defects if f["severity"] == "blocking"]
+    if verdict == "APPROVE" and any(f["disposition"] != "repaired-in-qa" for f in blocking):
+        raise FindingsError("VERDICT is APPROVE but the findings block has a blocking finding whose disposition is not "
+                            "repaired-in-qa; change the verdict to REQUEST_CHANGES or the finding")
+    if verdict == "REQUEST_CHANGES" and not blocking:
+        raise FindingsError("VERDICT is REQUEST_CHANGES but the findings block has no blocking finding; add one or "
+                            "change the verdict")
+    return blocking
+
+
+# ---------------------------------------------------------------- the PR comment
+
+COMMENT_MAX_CHARS = 65536  # GitHub's limit for one comment
+_VERDICT_LINE = re.compile(r"^[ \t#>*`]*VERDICT[ \t*`]*:(.*)$", re.M)
+_HEAD_LINE = re.compile(r"^[ \t#>*`]*HEAD[ \t*`]*:(.*)$", re.M)
+
+
+def _normalise_verdict(value: str) -> str:
+    return re.sub(r"[ \-]", "_", value.strip(" \t*`.").upper())
+
+
+def verdict_comment(data: bytes, head: str) -> str:
+    """The PR comment for a reviewer's report: verdict, full head, then the rest of the report as it is,
+    the `json findings` block included. Raises FindingsError, whose message says what to change."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise FindingsError("--head must be the full 40-hex head SHA of the pull request")
+    if len(data) > REPORT_MAX_BYTES:
+        raise FindingsError(f"report is {len(data)} bytes, over the {REPORT_MAX_BYTES} byte limit")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise FindingsError("report is not UTF-8; save it as UTF-8") from None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    blocks = _findings_blocks(text)
+    if len(blocks) != 1:
+        raise FindingsError(
+            f"report has {len(blocks)} `json findings` blocks; it needs exactly one (use [] when there are no findings)")
+    defects, _ = parse_verdict_block(text)
+    verdicts = {_normalise_verdict(m.group(1)) for m in _VERDICT_LINE.finditer(text)}
+    if not verdicts:
+        raise FindingsError("report has no VERDICT line")
+    if len(verdicts) > 1:
+        raise FindingsError(f"report has contradicting VERDICT lines: {', '.join(sorted(verdicts))}")
+    verdict = verdicts.pop()
+    if verdict not in REPORT_VERDICTS:
+        raise FindingsError(f"unknown VERDICT {verdict!r} (expected {', '.join(REPORT_VERDICTS)})")
+    heads = {m.group(1).strip(" \t*`.") for m in _HEAD_LINE.finditer(text)}
+    if not heads:
+        raise FindingsError("report has no HEAD line")
+    if len(heads) > 1:
+        raise FindingsError("report names more than one HEAD")
+    named = heads.pop()
+    if not re.fullmatch(r"[0-9a-f]{40}", named):
+        raise FindingsError(f"report HEAD {named!r} is not a full 40-hex SHA")
+    if named != head:
+        raise FindingsError(f"report HEAD {named} is not the head given with --head ({head}); review the current head")
+    _check_verdict_matches(verdict, defects)
+    rest = _HEAD_LINE.sub("\x00", _VERDICT_LINE.sub("\x00", text))
+    rest = rest.replace("\x00\n", "").replace("\x00", "").strip("\n")
+    out = f"## qa-judge verdict\n\nVERDICT: {verdict}\nHEAD: {head}\n\n{rest}\n"
+    if len(out) > COMMENT_MAX_CHARS:
+        raise FindingsError(f"comment is {len(out)} characters, over GitHub's {COMMENT_MAX_CHARS}; shorten the evidence")
+    return out
 
 
 def validate_defects(defects: Any) -> list[str]:
@@ -271,7 +332,7 @@ def finding_label(finding: dict) -> dict:
 _VERDICT_HEAD = re.compile(
     r"qa[- ]?judge|qa review|qa verdict|independent (?:targeted )?(?:qa )?review|"
     r"^\s*(?:approve|request[ _]changes)\b|^\*\*qa-judge", re.I)
-_REQUEST = re.compile(r"request[ _]changes|not approved|changes requested", re.I)
+_REQUEST = re.compile(r"request[ _\-]changes|not approved|changes requested", re.I)
 _APPROVE = re.compile(r"\bapprove[ds]?\b", re.I)
 _HEX = re.compile(r"\b([0-9a-f]{7,40})\b")
 _ROUND = re.compile(r"round[ -]?(\d+)", re.I)
@@ -293,6 +354,12 @@ def _late_rank(label: dict) -> int | None:
 
 
 def _verdict_of(body: str) -> str | None:
+    explicit = _VERDICT_LINE.search(body[:700])
+    if explicit:
+        value = _normalise_verdict(explicit.group(1))
+        for name in ("REQUEST_CHANGES", "APPROVE"):
+            if value.startswith(name):
+                return name
     head = body[:400]
     if not _VERDICT_HEAD.search(head):
         return None
@@ -362,7 +429,11 @@ def parse_comment(body: str) -> dict | None:
     first = body.strip().splitlines()[0] if body.strip() else ""
     rm = _ROUND.search(first)
     head = None
-    for m in _HEX.finditer(body[:700]):
+    explicit = _HEAD_LINE.search(body[:700])
+    named = _HEX.search(explicit.group(1)) if explicit else None
+    if named:
+        head = named.group(1)
+    for m in _HEX.finditer("" if head else body[:700]):
         tok = m.group(1)
         if re.search(r"[a-f]", tok) and re.search(r"\d", tok):
             head = tok
@@ -425,7 +496,8 @@ def parse_comment(body: str) -> dict | None:
 _FOLLOWUP_HEAD = re.compile(r"^follow-ups from (?:the )?(?:qa-judge )?(?:reviews? of )?(?:the )?#(\d+)", re.I)
 
 
-def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
+def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268,
+            recovered: frozenset[tuple[int, str]] = frozenset()
             ) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     """Return (verdicts, findings, followups, unparsed) in stable order."""
     by_pr: dict[int, list[dict]] = defaultdict(list)
@@ -455,6 +527,9 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
     for pr in sorted(by_pr):
         for ordinal, p in enumerate(sorted(by_pr[pr], key=lambda x: (x["created_at"], x["cid"])), 1):
             vid = f"{pr}.{ordinal}"
+            # The reviewer's own block, recovered from the session log, replaces a summary without it.
+            if p["findings_block"] != "present" and p["head"] and (pr, p["head"][:12]) in recovered:
+                p.update(findings=[], findings_block="recovered")
             verdicts.append({"id": vid, "pr": pr, "ordinal": ordinal,
                              "round": p["round"] if p["round"] is not None else ordinal,
                              "head": p["head"][:12] if p["head"] else None, "verdict": p["verdict"], "url": p["url"],
@@ -463,7 +538,7 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
             if p["findings_block"] == "invalid":
                 unparsed.append({"verdict": vid, "url": p["url"],
                                  "reason": "findings block is invalid; fell back to the heuristic parser"})
-            if p["verdict"] == "REQUEST_CHANGES" and not any(
+            if p["verdict"] == "REQUEST_CHANGES" and p["findings_block"] != "recovered" and not any(
                     f["severity"] == "blocking" for f in p["findings"]):
                 unparsed.append({"verdict": vid, "url": p["url"],
                                  "reason": "REQUEST_CHANGES without a blocking finding"})
@@ -475,6 +550,116 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268
                                  **({"structured": f["structured"]} if "structured" in f else {})})
     followups.sort(key=lambda x: (x["pr"], x["created_at"], x["issue"]))
     return verdicts, findings, followups, unparsed
+
+
+def blockless_verdicts(comments: Iterable[dict], since: str) -> list[dict]:
+    """Verdict comments on pull requests from `since` (YYYY-MM-DD) without a valid findings block."""
+    out = []
+    for c in comments:
+        url, body, at = c.get("html_url") or "", c.get("body") or "", c.get("created_at") or ""
+        if "/pull/" not in url or at[:10] < since:
+            continue
+        verdict_line = _VERDICT_LINE.search(body[:700])
+        if not verdict_line and _verdict_of(body) is None:
+            continue
+        try:
+            if parse_verdict_block(body)[1]:
+                continue
+            state = "missing"
+        except FindingsError:
+            state = "invalid"
+        out.append({"url": url, "created_at": at, "findings_block": state})
+    return sorted(out, key=lambda r: (r["created_at"], r["url"]))
+
+
+# ---------------------------------------------------------------- recovery
+
+# Text that must not enter the public dataset: (pattern, replacement).
+_PRIVATE = (
+    (re.compile(r"(?:\b[A-Za-z]:|/mnt/[a-z])(?:\\|/)+Users(?:\\|/)+(?!<)[^\\/\s\"'`]+"), "<user-dir>"),
+    (re.compile(r"(?<![\w.])/(?:home|Users)/(?!<|(?:runner|hermes)\b)[A-Za-z0-9_][\w.\-]*"), "<user-dir>"),
+    (re.compile(r"\b[\w.+-]+@(?!(?:example|users\.noreply\.github|anthropic)\.)(?:[\w-]+\.)+[A-Za-z]{2,}\b"),
+     "<email>"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})"),
+     "<token>"),
+    (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<id>"),
+)
+
+
+def redact_private(text: str) -> str:
+    for pattern, replacement in _PRIVATE:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def private_text(text: str) -> bool:
+    return redact_private(text) != text
+
+
+def _titled(comments: list[dict], pr: int, head: str) -> tuple[int | None, None, str]:
+    """(round, no verdict, url) of the last comment on `pr` whose heading states a round and names `head`."""
+    for c in reversed(comments):
+        url = c.get("html_url") or ""
+        first = (c.get("body") or "").strip().split("\n", 1)[0]
+        m = _ROUND.search(first)
+        if m and url.split("#")[0].endswith(f"/pull/{pr}") and head[:7] in first:
+            return int(m.group(1)), None, url
+    return None, None, ""
+
+
+def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
+            comments: Iterable[dict] = ()) -> tuple[list[dict], list[dict], int]:
+    """(findings, unmapped reviews, duplicates skipped) for findings recovered from a session log.
+
+    `rows` are findings with `head` and `at`; `verdicts` the harvested verdict comments; `prs` dicts
+    with `pr`, `head` and `commits`. A head is mapped by the commits of one pull request, a verdict
+    comment naming it deciding between several; otherwise it is listed, never guessed. The round is the
+    place of the head's verdict comment among the PR's verdicts, else the "round N" of the heading of a
+    comment naming the head there, else null."""
+    comments = list(comments)
+    by_head: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by_head[r["head"]].append(r)
+    found: list[dict] = []
+    unmapped: list[dict] = []
+    duplicates = 0
+    for head, items in by_head.items():
+        named = [v for v in verdicts if v.get("head") and head.startswith(v["head"])]
+        commented = {v["pr"] for v in named}
+        committed = {p["pr"] for p in prs if head == p["head"] or head in p["commits"]}
+        if len(committed) > 1:
+            committed = committed & commented or committed
+        candidates = committed or commented
+        date = items[0].get("at") or ""
+        if len(candidates) != 1:
+            unmapped.append({"head": head, "reviewed_on": date, "findings": len(items)})
+            continue
+        pr = candidates.pop()
+        own = sorted((v for v in named if v["pr"] == pr), key=lambda v: v["ordinal"])
+        if any(v.get("findings_block") == "present" for v in own):
+            duplicates += len(items)
+            continue
+        number, verdict_id, url = (own[-1]["ordinal"], own[-1]["id"], own[-1]["url"]) if own else _titled(comments, pr, head)
+        for index, item in enumerate(items, 1):
+            structured = {k: item[k] for k in (*FINDING_KEYS, "level") if k in item}
+            structured["summary"] = redact_private(structured["summary"])
+            evidence = [redact_private(str(e)) for e in structured.get("evidence") or []]
+            structured["evidence"] = [e for e in evidence if _EVIDENCE.fullmatch(e.strip())]
+            errs = validate_finding(structured)
+            if errs:
+                raise FindingsError(f"recovered finding {index} of {head}: {'; '.join(errs)}")
+            row = {"id": f"{pr}.s{head[:12]}.{index}", "pr": pr, "head": head, "index": index,
+                   "round": number, "verdict": verdict_id, "url": url, "source": "session-log", "reviewed_on": date,
+                   "severity": structured["severity"], "text": structured["summary"],
+                   "refs": structured["evidence"], "structured": structured}
+            # Evidence without a line number is kept beside the block, not dropped.
+            other = [e for e in evidence if e not in structured["evidence"]]
+            if other:
+                row["other_evidence"] = other
+            found.append(row)
+    found.sort(key=lambda f: (f["pr"], f["head"], f["index"]))
+    unmapped.sort(key=lambda u: u["head"])
+    return found, unmapped, duplicates
 
 
 # ---------------------------------------------------------------- io
@@ -630,7 +815,7 @@ def report_from_controller(db: Path, as_json: bool) -> int:
 
 def report_main(data_dir: Path, as_json: bool) -> int:
     verdicts = read_jsonl(data_dir / "verdicts.jsonl")
-    findings = read_jsonl(data_dir / "raw.jsonl") + read_jsonl(data_dir / "manual.jsonl")
+    findings = [f for name in ("raw", "manual", "recovered") for f in read_jsonl(data_dir / f"{name}.jsonl")]
     labels = read_jsonl(data_dir / "labels.jsonl")
     have = {x["id"] for x in labels}
     labels += [finding_label(dict(f["structured"], id=f["id"])) for f in findings

@@ -79,6 +79,10 @@ Core rules are in the "Pipeline rules" block below. Additions:
 5. **Independent review.** Guidance, not a rule: a PR whose acceptance asks
    for it is not finished without one. `qa-judge` is told to stay read-only, but it has Bash; no
    sandbox enforces it.
+   - **Posting a verdict.** Guidance, not a rule: write the comment with
+     `apipe findings comment --report-file <final message> --head <PR head> --out <file>`
+     and post that file with `gh pr comment --body-file`; do not summarise the
+     report, so its `json findings` block is kept (`docs/review-findings.md`).
    - **Parallel reviews** (guidance, not rules). Review independent PRs concurrently. Workers and
      `qa-judge` run on Sonnet. The orchestrating session writes executable
      plans: files, functions, required behaviour, tests, verification commands.
