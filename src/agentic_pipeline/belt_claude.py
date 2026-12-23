@@ -41,7 +41,8 @@ from urllib.parse import quote
 
 from . import ci_verdict, gh_run, mergedecide, testing_contracts, verify_sequence
 from .mergeprovenance import ControllerReview
-from .belt import ADAPTERS, HOLD_LIMIT, Ports
+from .belt import ADAPTERS, HOLD_LIMIT, PROMPT_LIMIT_BYTES, Ports
+from .belt_prompt import review_prompt
 from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, MAX_REPORT_CHARS, REVIEWER_ROLE, ClaudeAdapter,
                              ClaudeAdapterError, RoleTransport)
 
@@ -591,18 +592,16 @@ class ClaudeQA:
         self.adapter, self.sleep, self.max_polls, self.poll_seconds = adapter, sleep, max_polls, poll_seconds
         self._n = 0
 
-    def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
+    def review(self, feature_id: str, *, head_sha: str, pr_number: int,
+               prompt: str | None = None) -> dict[str, Any]:
+        """`prompt` is the belt's, with the pipeline's evidence (#747); without it every part is named missing."""
         self._n += 1
         # unique across processes: a later run's reviewer is a new run, with its own usage record
         run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}-{uuid.uuid4().hex[:6]}"
         task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
-        prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
-                  f"Do not change anything. The final two lines of your final message must be exactly "
-                  f"`VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`, followed by `HEAD: {head_sha}` "
-                  f"(the head you reviewed). They must be plain text, outside any code fence, with no bold, "
-                  f"quote or list markup; this overrides the fenced report template in your role definition. "
-                  f"You may still include your fenced report block and the fenced `json findings` block "
-                  f"above those two lines.")
+        if prompt is None:
+            prompt = review_prompt(feature_id, head_sha=head_sha, pr_number=pr_number, evidence={},
+                                   limit=PROMPT_LIMIT_BYTES)
         try:
             run = self.adapter.start(task, REVIEWER_ROLE, prompt, {"run_id": run_id, "lease_id": run_id})
             for i in range(self.max_polls):
@@ -646,6 +645,23 @@ class ClaudeCI:
 
     def observe(self, repo: str, pr_number: int) -> dict:
         return self._observe(repo, pr_number)
+
+
+def github_review_base(project: Path, run: Runner, sleep: Callable[[float], None]) -> Callable[[str, str], str | None]:
+    """``belt.Ports.review_base`` (#747): the merge base of a head with the repository's default branch, both
+    reads answered by GitHub; no local ref, remote or branch takes part."""
+    def read(endpoint: str, jq: str) -> str | None:
+        code, out = _read_gh(run, ["gh", "api", endpoint, "--jq", jq], project, sleep)
+        sha = out.strip()
+        return sha if code == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+    def review_base(repository: str, head: str) -> str | None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+", repository):
+            return None
+        tip = read(f"repos/{repository}/commits/HEAD", ".sha")
+        return tip and read(f"repos/{repository}/compare/{tip}...{head}?per_page=1", ".merge_base_commit.sha")
+
+    return review_base
 
 
 class ClaudeMerge:
@@ -754,7 +770,8 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
                                                store=store, supervised=default_transport and spawn is not None),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
-                 merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep, review_source=review_source))
+                 merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep, review_source=review_source),
+                 review_base=github_review_base(project, run, sleep))
 
 
 ADAPTERS["claude"] = claude_ports

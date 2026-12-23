@@ -13,13 +13,13 @@ covers:
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
   - c158e03e6127 src/agentic_pipeline/_controller_base.py
-  - 015aea0e6870 src/agentic_pipeline/_controller_ci.py
+  - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - c26fcb4a67bb src/agentic_pipeline/_controller_dispatch.py
-  - 9b7c35dc08a9 src/agentic_pipeline/_controller_release.py
+  - 9a92dd3cda32 src/agentic_pipeline/_controller_release.py
   - 5bda572747d0 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 6a14cd5c94f9 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:2d650f63114a03590bca79ba5a37d407829cfe2c5dbf810a4c5c1565b59058f8
+fingerprint: sha256:655fcf7c79b33dbe28c196c17c10e35c3a6e2de2a00c8ed6dcead4f3747594fc
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -766,6 +766,16 @@ and the feature row, never from an argument, and refuses with
 - fewer than two further reviews were recorded under this contract
   (`MAX_REVIEWS_AFTER_APPROVAL` in `_controller_release.py`).
 
+**A stored signature approves once.** Where signatures are demanded, a further
+review is also refused (`review_head_already_reviewed`) when the journal already
+holds a verdict of the feature for that head, whatever the contract or the
+verdict was: the `review_verdict` payload has no nonce, so the stored signature
+would verify again after the head moved back. The way out is a new commit on top,
+taken in, verified and reviewed with its own signature. Unsigned verdicts have
+no such rule: there is no signature to replay. A targeted verification cannot be
+replayed, because its state needs a new `record_repair`, and no feature reaches
+that again after a targeted verification passed.
+
 The new review is a full review with the usual conditions (eligible final QA,
 CI `SUCCESS`, a signature where one is demanded), and every milestone needs
 current verification evidence on the new head (`review_evidence_not_current`).
@@ -786,7 +796,12 @@ repair round unused), `schedule_next_milestone` and an `acquire_lease` without
 `repair=True` are refused with `repair_lease_required`: either would move the
 feature out of `QA_DEFECTS`, after which no repair can be recorded. This rule
 covers those two operations only. `invalidate-mutation`, a refused
-`request_final_qa` for a new head and `approve-contract` still leave the state.
+`request_final_qa` for a new head, `approve-contract` and `request-verification`
+under a repair lease still end the chance to record the repair. The last one
+takes the head given to it: with the repaired commit, `record_repair` is refused,
+and the following `verify-milestone` moves the feature out of `QA_DEFECTS`. A
+repairing worker therefore runs `record-repair` and does not request
+verification under its repair lease.
 
 ### Error classes
 

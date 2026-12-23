@@ -29,6 +29,8 @@ SITES = {
     ("belt.py", "check_gh"): {"run"},
     ("belt_claude.py", "_pr_for"): {"_read_gh"},
     ("belt_claude.py", "_repo_name"): {"_read_gh"},
+    ("belt_claude.py", "github_review_base"): {"_read_gh"},
+    ("ci_events.py", "start_gh"): {"gh_run.follow"},  # the limit: gh's own --timeout, set by follow
     ("dev_mcp.py", "_gh_json"): {"_run"},
     ("dev_mcp.py", "_ci_failure"): {"_run"},
     ("guard_plugin.py", "_pr_base_branch"): {"subprocess.run"},
@@ -338,7 +340,7 @@ def _running(pid: int) -> bool:
     if os.name == "posix":
         try:
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # reaped while it was read
             return False
         return stat.rsplit(")", 1)[1].split()[0] not in {"Z", "X"}  # a zombie has ended
     return belt_claude.pid_alive(pid)
@@ -452,6 +454,17 @@ def test_the_merge_port_gives_up_on_a_repository_name_that_always_times_out(fake
     with pytest.raises(RuntimeError, match="gh timed out"):
         merge._repo_name()
     assert len(fake_gh.calls()) == belt_claude.GH_READS
+
+
+@pytest.mark.parametrize("answers, answered", [({}, 0), ({"commits/HEAD": SHA}, 1)], ids=["tip", "merge_base"])
+def test_the_review_base_is_none_after_a_read_that_always_times_out(fake_gh, tmp_path, answers, answered):
+    fake_gh.answer(answers)
+    waits: list[float] = []
+    review_base = belt_claude.github_review_base(tmp_path, belt_claude.default_run, waits.append)
+    assert review_base("o/r", SHA) is None
+    assert len(fake_gh.calls()) == answered + belt_claude.GH_READS
+    assert waits == [belt_claude.GH_RETRY_SECONDS] * (belt_claude.GH_READS - 1)
+    assert_all_gone(fake_gh)
 
 
 @pytest.mark.parametrize("timeouts, decision", [(1, "mergeable"), (9, "blocked")])

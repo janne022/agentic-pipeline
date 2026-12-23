@@ -12,6 +12,9 @@ The limit is per ``gh`` call, not per merge decision. A decision makes several r
 and its mergeability poll alone can take 10 x 63 s, so a ``gh`` that stops answering
 can hold one decision for about 15 minutes of waiting (the belt takes a timed-out
 decision at most 3 times).
+
+``follow`` is the one ``gh`` that stays open (``gh event listen``, #795): its limit is ``gh``'s own
+``--timeout``, and its tree is killed when the block that uses it ends.
 """
 
 from __future__ import annotations
@@ -51,22 +54,64 @@ def run(argv: list[str], *, cwd: str | Path | None = None,
 
 
 @contextlib.contextmanager
+def follow(argv: list[str], out: IO[bytes], *, timeout: int) -> Iterator[subprocess.Popen]:
+    """Start a ``gh`` that stays open, output to ``out``; it and its children are killed when the block ends.
+
+    ``--timeout`` is added, so it also ends by itself if this process is killed without a chance to end it.
+    """
+    with _ends_with_caller() as watch:
+        process = subprocess.Popen([*argv, "--timeout", f"{timeout}s"], stdin=subprocess.DEVNULL, stdout=out,
+                                   stderr=out, start_new_session=os.name == "posix")
+        try:
+            watch(process)
+            yield process
+        finally:
+            if process.returncode is None:
+                _kill_tree(process)
+
+
+@contextlib.contextmanager
 def _ends_with_caller() -> Iterator[Callable[[subprocess.Popen], None]]:
-    """End the watched child's process group when SIGTERM or SIGHUP ends this process.
+    """End the watched children's process groups when SIGTERM or SIGHUP ends this process.
 
     ``gh`` has its own session, so such a signal would otherwise leave it running. Only a
     signal still at its default action is taken (an ignored or handled one is left alone),
     and only on the main thread, where Python allows it. The process then ends by the same
-    signal. Ctrl-C needs none of this: it raises, and ``run`` kills the child on the way out.
+    signal. A block inside another one (a ``gh`` read while ``follow`` is open) adds its child
+    to the outer block's. Ctrl-C needs none of this: it raises, and the child is killed on the way out.
     """
     if os.name != "posix" or threading.current_thread() is not threading.main_thread():
         yield lambda _process: None
         return
-    children: list[subprocess.Popen] = []
-    pending: list[int] = []  # a signal that arrived while the child was being started
+    outer = next((h for h in map(signal.getsignal, (signal.SIGTERM, signal.SIGHUP)) if hasattr(h, "watched")), None)
+    handle = outer or _handler()
+    mine: list[subprocess.Popen] = []
+    handle.starting += 1  # a signal that arrives while a child is being started waits for it
+
+    def watch(child: subprocess.Popen) -> None:
+        mine.append(child)
+        handle.watched.append(child)
+        handle.started()
+
+    taken = [] if outer else [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL]
+    try:
+        for signum in taken:
+            signal.signal(signum, handle)
+        yield watch
+    finally:
+        if not mine:  # the child never started: the signal still counts
+            handle.started()
+        for child in mine:
+            handle.watched.remove(child)
+        for signum in taken:
+            signal.signal(signum, signal.SIG_DFL)
+
+
+def _handler() -> Callable[..., None]:
+    pending: list[int] = []
 
     def end(signum: int) -> None:
-        for child in children:
+        for child in handle.watched:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 if child.returncode is None:  # not reaped, so the pgid is still ours
                     os.killpg(child.pid, signal.SIGKILL)
@@ -74,26 +119,18 @@ def _ends_with_caller() -> Iterator[Callable[[subprocess.Popen], None]]:
         os.kill(os.getpid(), signum)
 
     def handle(signum: int, _frame: object) -> None:
-        if children:
-            end(signum)
-        else:
+        if handle.starting:
             pending.append(signum)
+        else:
+            end(signum)
 
-    def watch(child: subprocess.Popen) -> None:
-        children.append(child)
-        if pending:
+    def started() -> None:
+        handle.starting -= 1
+        if pending and not handle.starting:
             end(pending[0])
 
-    taken = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL]
-    try:
-        for signum in taken:
-            signal.signal(signum, handle)
-        yield watch
-    finally:
-        for signum in taken:
-            signal.signal(signum, signal.SIG_DFL)
-        if pending and not children:  # the child never started: the signal still counts
-            os.kill(os.getpid(), pending[0])
+    handle.watched, handle.starting, handle.started = [], 0, started
+    return handle
 
 
 def _text(stream: IO[bytes], errors: str) -> str:

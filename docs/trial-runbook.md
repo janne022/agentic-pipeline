@@ -71,7 +71,30 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   you do not clear it by hand. Stay in the foreground, or under `tmux`/`screen`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
-  least one hour). Set the worker wait for the longest milestone you expect.
+  least one hour). Set the worker wait for the longest milestone you expect. Both
+  limits are elapsed time on a monotonic clock, however long each read takes; a
+  wait can end one read after its limit. On Linux that clock stands still while
+  the machine is suspended. `apipe run` needs Linux, so on a Windows PC it runs
+  under WSL; whether a sleeping Windows PC stops that clock in the same way has
+  not been observed.
+- **How the CI wait works (#795).** The belt starts
+  `gh event listen --follow` for the pull request (check suite completed, PR state
+  changed, head changed) and reads CI once the listener has said it is attached.
+  It then reads again when the listener writes anything, at most once in 10 s,
+  and without an event after 5 minutes. Events only wake the belt: it takes
+  results from the same read as before. Events are not replayed, so after a lost
+  connection or a sleeping PC the 5 minute read catches up. A required commit
+  status that is not a check suite sends no event, so its result can take 5
+  minutes. A read that failed is repeated after 30 s, whether or not an event
+  arrives in that time. Events need `gh` 2.105.0 or later, an account that has
+  them, and a `github.com` repository. If the listener cannot be started, does
+  not attach, ends or writes more than 1 MiB, the belt says so once
+  (`CI events are not used`) and reads every 30 s for the rest of the run; an
+  older `gh` works that way. The listener is ended with the wait, and carries
+  `--timeout` so that it also ends by itself if the belt is killed outright
+  (`SIGKILL`, or a killed process on Windows). Each wait creates or reuses a
+  subscription, which GitHub expires after 24 hours; an account can hold a
+  limited number.
 - **Quota ceilings (#670).** The belt records the usage each worker and reviewer
   reports and checks, before each milestone dispatch, the totals of that milestone
   summed over its retries. Defaults: `APIPE_BELT_MAX_CALLS` 400 (turns),
@@ -91,6 +114,30 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   otherwise. Run the belt from a station outside the feature's worktree, or the reviewer is refused. Workers
   still load the worktree's settings, hooks, agents, skills and `CLAUDE.md`, so what one worker writes there
   reaches the next. Details: `docs/portable-lifecycle-contract.md`.
+- **What the reviewer gets and cannot do (#747).** For the exact head the belt puts
+  into its prompt: the approved contract; each milestone's current verification
+  evidence (layer, environment, case ids, exit code); the last CI result the
+  controller recorded for the head (state, and up to 100 check runs; commit
+  statuses are not listed); the changed files and `git diff <base>...<head>`;
+  and for a targeted review the defects the repair answers. `<base>` is the
+  merge base of the head with the repository's default branch, both read from
+  GitHub (never a local ref or branch), so a base branch merged into the feature
+  is not shown as the feature's change; when GitHub does not answer, or the
+  answer is not between the feature's base commit and the head, it is the
+  feature's base commit, and the prompt says that merged changes are included.
+  Files the worktree holds but git does not track are counted and warned about. All of it comes from the controller and git, not from the
+  worker's report or the pull request text, and is marked as data. A part that is
+  missing, unreadable or of another head or contract is named as missing. The
+  reviewer can only read files in the worktree (`Read`, `Grep`, `Glob`): no shell,
+  no tests, no gates, no `gh`, so it verifies nothing by running it, and green CI
+  in the prompt says only what those checks ran. The prompt is one command-line
+  argument of at most 131071 UTF-8 bytes. File diffs that do not fit are left out
+  whole, the smallest being kept first, and each is named with its size for the
+  reviewer to read in the worktree (it then sees the file, not the change). When
+  even the list of files does not fit, it is cut too (first names in path order)
+  and the prompt says how many are not listed. Contract, evidence, defects and
+  rules are never cut: when they do not fit, the run stops with `owner_decision`
+  (`prompt_too_large`) before a reviewer starts and without counting a try.
 - **Repair after QA defects (#746).** When final QA records defects, the run starts
   one repair worker under a repair lease, records the pushed new head with
   `record_repair`, verifies every milestone again, waits for CI on the new head and
@@ -393,7 +440,8 @@ apipe controller verify-targeted --help
 ```
 
 (use their `--help` for the exact arguments, and see the operator runbook for the
-budget: one substantive review and one source repair round). `record-repair` needs
+budget: one substantive review, up to two more after a new commit replaced an
+approved head, and one source repair round). `record-repair` needs
 the real commits: the controller reads old head..new head in the feature worktree and
 refuses unless `--affected-path` is exactly the set of changed paths (repo-relative
 POSIX, no `./`, no duplicates); `--repair-diff` is a description. A push after the

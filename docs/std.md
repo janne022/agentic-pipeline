@@ -8,8 +8,8 @@ covers:
   - tests/conftest.py
 file_hashes:
   - eb240ba68606 .apipe/pipeline.yaml
-  - ab86979ca034 tests/conftest.py
-fingerprint: sha256:4eda12f5eff70a44d221cb815ec56873bab9527ba40be4be82212dfbccde3427
+  - df403b28aa7a tests/conftest.py
+fingerprint: sha256:00021bc61bad212f81ce1bc34712a36e272017a8edf0af6767a414a597c4a970
 ---
 
 # agentic-pipeline software test description

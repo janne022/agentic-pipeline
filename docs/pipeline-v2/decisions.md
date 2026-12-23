@@ -37,6 +37,7 @@ Reuse existing exact-head CI and merge modules (`ci_verdict.py`, `ci_wait.py`, `
 Independent QA is required and cannot be bypassed by local deterministic checks. Budget is strictly bounded to one comprehensive review (`substantive_qa_reviews <= 1`), one repair round (`source_repair_rounds <= 1`), and original-reviewer targeted verification (`targeted_qa_verifications`), with administrative holds and CI waits tracked separately.
 - **Evidence**: `src/agentic_pipeline/controller.py`, `tests/v2/test_p3_controller.py`, `scripts/verify-p3.py`, `scripts/verify-p6.py`.
 - **Reversal**: requires explicit owner-approved eligibility and measured escaped-defect history.
+- **Amendment, 23 December 2026 (approved by the owner; #763)**: after a new commit replaced an approved head, up to two further full reviews can be recorded per feature and contract. The repair budget is not reset, and a signed verdict is not accepted a second time for the same head. There is no measured escaped-defect history; the owner was told so when approving.
 
 ## ADR-07 — Codex-only authorized routing
 

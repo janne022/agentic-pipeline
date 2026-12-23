@@ -252,13 +252,14 @@ def test_run_cli_hands_the_controllers_supervised_spawn_to_the_adapter_and_sets_
     assert belt.run_cli(_args(tmp_path, worker_wait_hours=6, ci_wait_hours=0.5)) == 3
     assert seen["supervisor"] is sup and callable(seen["factory"]["spawn"])
     assert seen["factory"]["worker_wait_seconds"] == 6 * 3600
-    assert seen["belt"]["max_observe_polls"] == 6 * 3600 // belt.POLL_SECONDS
-    assert seen["belt"]["max_ci_polls"] == 0.5 * 3600 // belt.POLL_SECONDS
+    assert seen["belt"]["worker_wait_seconds"] == 6 * 3600
+    assert seen["belt"]["ci_wait_seconds"] == 0.5 * 3600
+    assert seen["belt"]["listen"] is belt.ci_events.start_gh
     assert seen["belt"]["hold_note"] == belt.HOLD_LIMIT and sup.closed
 
 
 def test_the_default_waits_are_four_hours_each_and_settable(capsys):
-    assert belt.DEFAULT_WAIT_HOURS >= 4 and belt._polls(belt.DEFAULT_WAIT_HOURS) * belt.POLL_SECONDS >= 4 * 3600
+    assert belt.DEFAULT_WAIT_HOURS >= 4
     from agentic_pipeline import cli
     with pytest.raises(SystemExit):
         cli.main(["run", "--help"])
@@ -332,13 +333,13 @@ def test_other_controller_errors_are_one_operator_message_not_a_traceback(tmp_pa
 
 
 def test_the_lease_ttl_is_the_worker_wait_plus_the_margin(tmp_path):
-    def ttl(polls):
+    def ttl(seconds):
         return belt.Belt(None, None, None, None, None, None, harness="claude", project=tmp_path,
-                         state_dir=tmp_path, max_observe_polls=polls).lease_ttl_seconds
+                         state_dir=tmp_path, worker_wait_seconds=seconds).lease_ttl_seconds
 
-    assert ttl(belt._polls(4)) == 4 * 3600 + belt.LEASE_MARGIN_SECONDS
-    assert ttl(belt._polls(6)) == 6 * 3600 + belt.LEASE_MARGIN_SECONDS
-    assert ttl(belt._polls(0.5)) == 1800 + belt.LEASE_MARGIN_SECONDS
+    assert ttl(4 * 3600) == 4 * 3600 + belt.LEASE_MARGIN_SECONDS
+    assert ttl(6 * 3600.0) == 6 * 3600 + belt.LEASE_MARGIN_SECONDS
+    assert ttl(1800.5) == 1801 + belt.LEASE_MARGIN_SECONDS
 
 
 def test_run_cli_reports_a_released_hold_and_goes_on(tmp_path, monkeypatch, capsys):
