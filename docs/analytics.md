@@ -11,13 +11,13 @@ covers:
   - src/agentic_pipeline/analytics/query.py
   - src/agentic_pipeline/analytics/readers.py
 file_hashes:
-  - f3b9c6d1c777 src/agentic_pipeline/analytics/command.py
-  - d353fe2e0e7c src/agentic_pipeline/analytics/events.py
-  - 05a39217e100 src/agentic_pipeline/analytics/index.py
-  - 7ddfed5d5b27 src/agentic_pipeline/analytics/metrics.py
-  - cd0bcfce66de src/agentic_pipeline/analytics/query.py
-  - fc5fd47bccf1 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:770793eabc8a52014416fd96db2e38092268bd699da98db66ff36fab180e9d11
+  - 464d6949e5da src/agentic_pipeline/analytics/command.py
+  - db82ec6d17ff src/agentic_pipeline/analytics/events.py
+  - 6a50dbe28655 src/agentic_pipeline/analytics/index.py
+  - dc44435fa85a src/agentic_pipeline/analytics/metrics.py
+  - ab5e8c599e5d src/agentic_pipeline/analytics/query.py
+  - 90e1eb323f20 src/agentic_pipeline/analytics/readers.py
+fingerprint: sha256:603d3ee22c38460d2489ac7134e24f40fa0c17ba7b92caaf83de5ec501d15127
 ---
 
 # apipe analytics
@@ -62,6 +62,12 @@ absent.
 A finding is labelled by its line in `labels.jsonl`, else by the `structured`
 block in its own row, else not at all: station `unknown`, key `unlabelled`.
 
+A row with `maybe_posted_as` ([review findings](review-findings.md)) may repeat
+another finding. It is a **possible duplicate**: in no total, rate or pattern,
+counted apart as `possible duplicates: N` (`possible_duplicates` in `--json`),
+and `list --duplicates` shows these rows. `show` and `trace` name the finding it
+may repeat.
+
 ## The event model
 
 One record per recorded thing. `show` prints it, `export` writes all of them.
@@ -80,6 +86,7 @@ One record per recorded thing. `show` prints it, `export` writes all of them.
 | `summary`, `evidence` | bounded text; a URL or the source row |
 | `attribution` | who placed it: `reviewer`, `person` or `derived` |
 | `unit` | the sample: the PR, else the feature |
+| `duplicate_of` | the finding a possible duplicate may repeat, else empty |
 | `seconds`, `timed` | for an entry into a station whose exit is also recorded |
 
 Links are typed and directed (`belongs-to`, `found-in`, `repaired-by`,
@@ -104,8 +111,9 @@ station, `escaped` those of them found later in the pipeline, `found_here` the
 findings this station detected. `time` is median and 90th percentile and exists
 only where the journal has both ends. A finding found after the merge is in no
 station's `found_here`; it is in `escaped_found_at` as `post-merge`.
-`not_recorded` names the columns where 0 means that nothing records it; the text
-output shows `-` there.
+`not_recorded` names the columns where 0 means that nothing records it (with
+neither the findings dataset nor a controller database read, that includes
+`found_here`, `blamed` and `escaped`); the text output shows `-` there.
 
 `patterns` groups by station, kind and key and counts distinct units, so ten
 findings on one PR are one sample. A pattern needs `--threshold` units (3) in
@@ -115,6 +123,28 @@ evidence". `trend` compares with the period of the same length before.
 calls mark the others `new`. Findings without a label are in no pattern and are
 counted apart (`without_label`). Refusal codes of this installation that no
 record in the window carries are listed only when a refusals table was read.
+
+## Time windows
+
+`patterns` always has a window; `stations`, `list`, `export` and `trace` have one
+with `--since` or `--until`. Each says when the newest case is and how many cases
+lie outside the window (`window` in `--json`, with `newest`, `outside` and
+`empty`; `export` says it on stderr, `trace` gives `outside_events`). When the
+window holds nothing and the data does, the answer says so and names the
+`--since`/`--until` that shows it, instead of zeros. `list --outside` returns the
+dated cases outside the given window, `--pattern-cases` only what `patterns`
+looks at.
+
+## Names and paths
+
+A controller database outside its default place appears by file name only, in
+output, evidence and exports. A printed `list` command repeats `--repo` and
+`--db` as given, except that a path that says where a home directory is becomes
+`<repo>` or `<db>`: put your own value back. The reviewer of a controller review
+is named only when it is a pipeline role (`qa-judge`, `spec-verifier`, ...,
+`reviewer`), else "a person"; a role that a repository adds counts as a person.
+The GitHub repository name in evidence URLs and sample units is public and stays.
+Text a source holds, such as a note, is shown as it was written.
 
 ## Who placed the blame
 
@@ -132,27 +162,42 @@ the line.
 
 ## Worked example
 
-On the committed dataset of 318 labelled findings. What repeated:
+Run on 23 December 2026 on the dataset committed with this command (318 labelled
+findings; the numbers grow with it). What repeated:
 
 ```
 $ apipe analytics patterns --since 2026-09-01 --until 2026-11-30
-window 2026-09-01 to 2026-12-01; a pattern is at least 3 distinct PRs or features
+window 2026-09-01 to 2026-11-30; a pattern is at least 3 distinct PRs or features
+newest case 2026-11-16; 0 cases are outside the window
 patterns: 12
-  worker finding logic-bug: 31 units (36%, n=87), 59 events, new (before 0), seen 2026-11-14 to 2026-11-16
+  worker finding logic-bug: 31 units (36%, n=87), 59 events, new (before 0), first seen 2026-11-14, last 2026-11-16
     blame placed by: reviewer 59
     units: apipe analytics list --station worker --kind finding --key logic-bug --since ... --distinct unit
+  worker finding missing-negative-test: 30 units (34%, n=87), 36 events, ...
 ```
 
-Open a small one, scope creep:
+`patterns` without options looks at the last 30 days. Where they hold nothing it
+says so rather than "0 patterns":
+
+```
+$ apipe analytics patterns --until 2026-10-01
+window 2026-09-02 to 2026-10-01; a pattern is at least 3 distinct PRs or features
+no case between 2026-09-02 and 2026-10-01: the window is empty, the data is not
+316 cases are outside it, the newest of 2026-11-16; `--since 2026-10-19 --until 2026-11-16` shows them: apipe analytics list ...
+```
+
+Open a small group, scope creep:
 
 ```
 $ apipe analytics list --station worker --kind finding --key scope-creep
 3 cases
+2026-10-19T11:33:08 [worker] finding scope-creep blocking sent-back  finding:120.9.1  ...
+2026-10-19T11:37:02 [worker] finding scope-creep blocking sent-back  finding:120.10.1  ...
 2026-11-16T08:31:26 [worker] finding scope-creep blocking sent-back  finding:235.1.1  The PR does not deliver what it states ...
     evidence: https://github.com/janne022/agentic-pipeline/pull/235#issuecomment-6911394047
 ```
 
-(the two other cases are on PR #120). One case, and its trail:
+One case, and its trail:
 
 ```
 $ apipe analytics trace finding:235.1.1

@@ -522,7 +522,7 @@ class FindingsReader:
         for pr, rounds in by_pr.items():
             if pr:
                 ordered = [eid for _, _, eid in sorted(rounds)]
-                result.links.extend(Link(a, "followed-by", b) for a, b in zip(ordered, ordered[1:]))
+                result.links.extend(Link(a, "followed-by", b) for a, b in zip(ordered, ordered[1:], strict=False))
 
         for row in findings:
             fid = str(row.get("id"))

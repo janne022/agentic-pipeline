@@ -59,6 +59,13 @@ def _shown(value: str, placeholder: str) -> str:
     return placeholder if home else path
 
 
+def _last_day(until: str) -> str:
+    """The last day a window holds: its end is excluded, so one at midnight ends the day before."""
+    if not until.endswith("T00:00:00.000000Z"):
+        return until[:10]
+    return (dt.date.fromisoformat(until[:10]) - dt.timedelta(days=1)).isoformat()
+
+
 def _readers(repo: Path, dbs: list[Path]) -> list:
     default = repo / run_trace.DEFAULT_DB
     out: list = [readers.FindingsReader(repo / "data" / "review-findings", "data/review-findings")]
@@ -162,8 +169,9 @@ class Session:
             lines.append(f"  {source['name']}: {source['status']} [{source['path']}]"
                          + (f" read {read}" if read else "") + (f" skipped: {why}" if why else ""))
         if hidden := self.placeholders():
-            lines.append(f"in the commands below, {' and '.join(hidden)} stand for what you gave; a home directory "
-                         "is not printed")
+            lines.append(f"in the commands below, {' and '.join(hidden)} "
+                         f"{'stands' if len(hidden) == 1 else 'stand'} for what you gave; a home directory is not "
+                         "printed")
         if self.empty:
             lines.append("no data yet")
         return lines
@@ -222,8 +230,8 @@ def _window(s: Session, f: query.Filter) -> tuple[dict, list[str]]:
     outside, undated = info["outside"], len(every) - len(dated)
     lines = []
     if info["empty"]:
-        lines.append(f"no case between {f.since[:10] or 'the first record'} and {f.until[:10] or 'now'}: the window "
-                     "is empty, the data is not")
+        lines.append(f"no case between {f.since[:10] or 'the first record'} and {_last_day(f.until) or 'now'}: the "
+                     "window is empty, the data is not")
         if dated:
             lines.append(f"{outside['count']} cases are outside it, the newest of {dated[-1][:10]}; "
                          f"`--since {dated[0][:10]} --until {dated[-1][:10]}` shows them: {outside['list']}")
@@ -233,6 +241,12 @@ def _window(s: Session, f: query.Filter) -> tuple[dict, list[str]]:
         lines.append(f"newest case {dated[-1][:10]}; {outside['count']} cases are outside the window"
                      + (f": {outside['list']}" if outside["count"] else ""))
     return info, lines
+
+
+def _number(row: dict, name: str) -> str:
+    """A column of a station; a 0 that nothing records is "-", which is not a zero."""
+    value = row[name]["count"]
+    return "-" if name in row["not_recorded"] and not value else str(value)
 
 
 def cmd_stations(s: Session) -> int:
@@ -251,17 +265,11 @@ def cmd_stations(s: Session) -> int:
         return 0
     for row in rows:
         rate = row["sent_back_rate"]
-        absent = row["not_recorded"]
-
-        def number(name: str) -> str:
-            value = row[name]["count"]
-            return "-" if name in absent and not value else str(value)
-
         share = "-" if rate["share"] is None else f"{rate['share']:.0%}"
-        line = (f"{row['station']}: entered {number('entered')}, passed {number('passed')}, sent back "
-                f"{number('sent_back')} ({share}, n={rate['n']['count']}), found here {number('found_here')}, "
-                f"blamed {number('blamed')}, escaped {number('escaped')}, repairs {number('repairs')}, "
-                f"stops {number('stops')}, interventions {number('interventions')}")
+        line = (f"{row['station']}: entered {_number(row, 'entered')}, passed {_number(row, 'passed')}, sent back "
+                f"{_number(row, 'sent_back')} ({share}, n={rate['n']['count']}), found here {_number(row, 'found_here')}, "
+                f"blamed {_number(row, 'blamed')}, escaped {_number(row, 'escaped')}, repairs {_number(row, 'repairs')}, "
+                f"stops {_number(row, 'stops')}, interventions {_number(row, 'interventions')}")
         if row["time"]:
             line += (f", time median {row['time']['median_s']}s p90 {row['time']['p90_s']}s "
                      f"n={row['time']['n']['count']}")
@@ -312,7 +320,7 @@ def cmd_patterns(s: Session) -> int:
     if s.empty:
         _print(out)
         return 0
-    out.append(f"window {window['since'][:10]} to {window['until'][:10]}; a pattern is at least "
+    out.append(f"window {window['since'][:10]} to {_last_day(window['until'])}; a pattern is at least "
                f"{result['threshold']} distinct PRs or features")
     out += said + _apart_line(result["possible_duplicates"])
     if window["empty"]:
@@ -325,7 +333,7 @@ def cmd_patterns(s: Session) -> int:
         share = p["share"]
         out.append(f"  {p['station']} {p['kind']} {p['key']}: {p['units']['count']} units "
                    f"({share['share']:.0%}, n={share['n']['count']}), {p['events']['count']} events, {p['trend']} "
-                   f"(before {p['previous']['count']}), seen {p['first_seen'][:10]} to {p['last_seen'][:10]}"
+                   f"(before {p['previous']['count']}), first seen {p['first_seen'][:10]}, last {p['last_seen'][:10]}"
                    + (" NEW" if p["new"] else ""))
         out.append(f"    {_blamed(p['attribution'])}")
         out.append(f"    units: {p['units']['list']}")

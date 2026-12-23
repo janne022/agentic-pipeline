@@ -196,3 +196,17 @@ def test_without_the_refusals_table_no_rule_is_called_never_fired(tmp_path, caps
     assert analytics_main(["patterns", "--repo", str(tmp_path), "--json"]) == 0
     codes = json.loads(capsys.readouterr().out)["never_fired"]["refusal_codes"]
     assert codes["codes"] is None and "refusals" in codes["note"]
+
+
+def test_station_time_is_the_median_and_the_90th_percentile_of_recorded_pairs(tmp_path, capsys):
+    rows = []
+    for n in range(1, 11):  # n seconds from lease to request
+        for kind, second in (("MILESTONE_LEASE_ACQUIRED", 0), ("REQUEST_MILESTONE_VERIFICATION", n)):
+            rows.append({"event_type": kind, "milestone_id": f"M{n}", "lease_id": f"l{n}",
+                         "occurred_at": f"2026-12-01T{n:02d}:00:{second:02d}+00:00"})
+    db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
+    db.parent.mkdir(parents=True)
+    old_database(db, rows)
+    assert analytics_main(["stations", "--repo", str(tmp_path), "--json"]) == 0
+    worker = next(s for s in json.loads(capsys.readouterr().out)["stations"] if s["station"] == "worker")
+    assert (worker["time"]["median_s"], worker["time"]["p90_s"], worker["time"]["n"]["count"]) == (5.5, 9.0, 10)

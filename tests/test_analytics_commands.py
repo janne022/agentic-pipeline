@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from agentic_pipeline import cli
+from agentic_pipeline import cli, run_trace
 from agentic_pipeline.analytics.command import analytics_main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -473,3 +473,24 @@ def test_an_unreadable_source_is_named_and_its_columns_are_not_zero(tmp_path, ca
     assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
     text = capsys.readouterr().out
     assert "controller: unreadable" in text and "found here -, blamed -, escaped -, repairs -" in text
+
+
+def test_new_names_what_the_last_mark_did_not_hold_and_unfired_codes_are_listed(tmp_path, capsys):
+    dataset(tmp_path, [1, 2, 3])
+    args = ("patterns", "--until", "2026-12-20")
+    run(capsys, tmp_path, *args, "--mark-seen")
+    db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE refusals (refusal_id INTEGER PRIMARY KEY, occurred_at TEXT, code TEXT, method TEXT,"
+                 " field_path TEXT, category TEXT, feature_id TEXT)")
+    code = run_trace.defined_refusal_codes()[0]
+    conn.executemany("INSERT INTO refusals VALUES (?, '2026-12-01T00:00:00Z', ?, 'm', '$', 'c', ?)",
+                     [(n, code, f"f{n}") for n in range(1, 4)])
+    conn.commit()
+    conn.close()
+    report = run(capsys, tmp_path, *args)
+    assert {p["key"]: p["new"] for p in report["patterns"]} == {"fail-open": False, code: True}
+    never = report["never_fired"]["refusal_codes"]
+    assert code not in never["codes"] and len(never["codes"]) == never["defined"] - 1
+    assert (tmp_path / ".apipe" / "artifacts" / ".gitignore").read_text(encoding="utf-8") == "*\n", "git-ignored"

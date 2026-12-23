@@ -128,7 +128,7 @@ def load(path: Path) -> Loaded:
         meta = dict(conn.execute("SELECT key, value FROM meta"))
         rows = []
         for values in conn.execute(f"SELECT {_NAMES} FROM events ORDER BY rowid"):
-            record = dict(zip(_COLUMNS, values))
+            record = dict(zip(_COLUMNS, values, strict=True))
             record["files"] = tuple(json.loads(record["files"]))
             rows.append(ev.Event(**record))
         links = [ev.Link(*r) for r in conn.execute("SELECT src, type, dst FROM links ORDER BY rowid")]
