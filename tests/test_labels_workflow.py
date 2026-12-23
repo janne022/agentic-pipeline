@@ -1,8 +1,8 @@
 """CI labels a pull request (#469): `.github/workflows/labels.yml`.
 
-The job holds a write token on a self-hosted runner of a public repository, so
-these tests pin what it may run: the default branch only, never PR code, and no
-PR text anywhere near a shell.
+The job holds a write token in a public repository, so these tests pin where it
+runs (a GitHub-hosted runner) and what: actions pinned by commit, the default
+branch only, never PR code, and no PR text anywhere near a shell.
 """
 from __future__ import annotations
 
@@ -97,24 +97,31 @@ def test_no_pr_text_reaches_the_workflow(text, job):
         assert "git " not in step["run"]
 
 
-def test_token_is_given_to_the_labelling_step_only(flow, job):
+def test_only_the_labelling_step_has_the_token_in_its_environment(flow, job):
+    # The two actions still receive it: it is their inputs' default.
     assert "env" not in flow
-    assert "GH_TOKEN" not in job.get("env", {})
-    with_token = [s for s in job["steps"] if "github.token" in str(s)]
-    assert with_token == _run_steps(job)
+    assert "github.token" not in str(job.get("env", {}))
+    named = [s for s in job["steps"] if "github.token" in str(s)]
+    assert named == _run_steps(job)
+    assert named[0]["env"]["GH_TOKEN"] == "${{ github.token }}"
 
 
-def test_actions_are_pinned_like_the_pipeline_and_cache_is_off(job):
+def test_actions_are_pinned_by_commit_at_the_pipeline_versions_and_cache_is_off(text, job):
     pipeline = yaml.safe_load((WORKFLOWS / "pipeline.yml").read_text(encoding="utf-8"))
-    pinned = {s["uses"] for j in pipeline["jobs"].values() for s in j["steps"] if "uses" in s}
+    versions = dict(s["uses"].split("@") for j in pipeline["jobs"].values()
+                    for s in j["steps"] if "uses" in s)
     used = [s["uses"] for s in job["steps"] if "uses" in s]
-    assert used and set(used) <= pinned
+    lines = re.findall(r"uses: (\S+)@([0-9a-f]{40}) # (v[0-9.]+)$", text, re.M)
+    assert used and [f"{name}@{sha}" for name, sha, _ in lines] == used
+    for name, _, version in lines:
+        assert f"{version}.".startswith(f"{versions[name]}."), (name, version)
     uv = next(s for s in job["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@"))
     assert uv["with"] == {"version": "0.12.19", "enable-cache": False}
 
 
-def test_light_runner_short_timeout_and_one_run_per_pr(flow, job):
-    assert job["runs-on"] == ["self-hosted", "Linux", "X64", "agentic-pipeline"]
+def test_hosted_runner_short_timeout_and_one_run_per_pr(flow, job):
+    # Not the self-hosted runner: it persists and runs code of pull requests.
+    assert job["runs-on"] == "ubuntu-latest"
     assert job["timeout-minutes"] <= 10
     assert flow["concurrency"] == {
         "group": "labels-${{ github.event.pull_request.number }}",
