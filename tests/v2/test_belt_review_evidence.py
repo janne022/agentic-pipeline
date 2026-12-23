@@ -182,3 +182,44 @@ def test_an_unknown_feature_has_no_evidence(tmp_path):
     ctrl, _, _ = _recording(tmp_path)
     with pytest.raises(ControllerError):
         ctrl.review_evidence("nope", head_sha="e" * 40)
+
+
+def _merged_base_branch(tmp_path, monkeypatch):
+    """A feature at review whose head has merged the base branch; returns the branch's tip as GitHub would."""
+    ctrl, run, repo = _recording(tmp_path)
+    _stop_at_review(run, monkeypatch)
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=repo,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    base = ctrl.get_feature(FID)["base_sha"]
+    git("checkout", "-q", "-B", "upstream", base)
+    (repo / "theirs.txt").write_text("from the base branch\n")
+    git("add", "theirs.txt")
+    git("commit", "-q", "-m", "theirs")
+    tip = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "merge the base branch", "upstream")
+    return ctrl, run, git, base, tip, git("rev-parse", "HEAD")
+
+
+def test_a_merged_base_branch_is_left_out_of_the_diff(tmp_path, monkeypatch):
+    ctrl, run, git, base, tip, head = _merged_base_branch(tmp_path, monkeypatch)
+    asked: list[tuple] = []
+    run.review_base = lambda repository, sha: (asked.append((repository, sha)), tip)[1]
+    prompt = run._review_prompt(ctrl.get_feature(FID), head, 7)
+    assert asked == [(ctrl.get_feature(FID)["repository"], head)]
+    changed = _blocks(prompt)["CHANGED FILES"]
+    assert "theirs.txt" not in changed and changed and f"git diff {tip}...{head}" in _outside(prompt)
+
+
+@pytest.mark.parametrize("answer", ["none", "head", "before_base", "unknown"])
+def test_without_a_usable_merge_base_the_diff_is_from_the_feature_base(tmp_path, monkeypatch, answer):
+    ctrl, run, git, base, tip, head = _merged_base_branch(tmp_path, monkeypatch)
+    git("update-ref", "refs/remotes/origin/main", head)  # a local ref a worker moved changes nothing
+    given = {"none": None, "head": head, "before_base": git("rev-parse", f"{base}^"), "unknown": "d" * 40}[answer]
+    run.review_base = lambda *_: given
+    prompt = run._review_prompt(ctrl.get_feature(FID), head, 7)
+    assert "theirs.txt" in _blocks(prompt)["CHANGED FILES"]
+    assert f"git diff {base}...{head}" in _outside(prompt) and "are included" in _outside(prompt)

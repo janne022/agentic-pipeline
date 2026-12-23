@@ -118,9 +118,14 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   into its prompt: the approved contract; each milestone's current verification
   evidence (layer, environment, case ids, exit code); the last CI result the
   controller recorded for the head (state, and up to 100 check runs; commit
-  statuses are not listed); the changed files and `git diff <base>...<head>`
-  against the feature's base commit; and for a targeted review the defects the
-  repair answers. All of it comes from the controller and git, not from the
+  statuses are not listed); the changed files and `git diff <base>...<head>`;
+  and for a targeted review the defects the repair answers. `<base>` is the
+  merge base of the head with the repository's default branch, both read from
+  GitHub (never a local ref or branch), so a base branch merged into the feature
+  is not shown as the feature's change; when GitHub does not answer, or the
+  answer is not between the feature's base commit and the head, it is the
+  feature's base commit, and the prompt says that merged changes are included.
+  Files the worktree holds but git does not track are counted and warned about. All of it comes from the controller and git, not from the
   worker's report or the pull request text, and is marked as data. A part that is
   missing, unreadable or of another head or contract is named as missing. The
   reviewer can only read files in the worktree (`Read`, `Grep`, `Glob`): no shell,
@@ -128,8 +133,10 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   in the prompt says only what those checks ran. The prompt is one command-line
   argument of at most 131071 UTF-8 bytes. File diffs that do not fit are left out
   whole, the smallest being kept first, and each is named with its size for the
-  reviewer to read in the worktree (it then sees the file, not the change). The
-  rest is never cut: when it does not fit, the run stops with `owner_decision`
+  reviewer to read in the worktree (it then sees the file, not the change). When
+  even the list of files does not fit, it is cut too (first names in path order)
+  and the prompt says how many are not listed. Contract, evidence, defects and
+  rules are never cut: when they do not fit, the run stops with `owner_decision`
   (`prompt_too_large`) before a reviewer starts and without counting a try.
 - **Repair after QA defects (#746).** When final QA records defects, the run starts
   one repair worker under a repair lease, records the pushed new head with
