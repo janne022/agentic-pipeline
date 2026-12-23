@@ -10,9 +10,11 @@ authority is possession of a private key that never enters the agent's environme
 is not a credential here: agents run with the owner's token.
 
 The payload has no nonce or timestamp. The controller rebuilds it from its own state to verify, so
-every field must be derivable there. Replaying a signature repeats the same statement about the same
-hashes, and the state machine allows each approval once (a correction leaves REQUESTED, a head gets
-one substantive review).
+every field must be derivable there. A stored signature therefore verifies again whenever the same
+statement is made, and the controller must refuse the second use itself: a test correction leaves
+REQUESTED; a further review (#763) is refused for a head that already has a verdict of the feature, also
+when the head moved back to it; a targeted verification needs a recorded repair, and a feature reaches
+that state once after it passed. A ``review_verdict`` payload does not name the contract.
 
 Signing (owner, outside the agent's reach)::
 

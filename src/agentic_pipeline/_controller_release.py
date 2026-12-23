@@ -95,6 +95,22 @@ def _require_replaced_approval(conn: sqlite3.Connection, feature: sqlite3.Row) -
                         "by hand, outside the controller receipt, or start a new feature for further work")
 
 
+def _require_unreviewed_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> None:
+    """In signed mode, refuse a further review of a head that already has a verdict of this feature (#763).
+
+    The signed payload has no nonce and does not name the contract, so a stored signature for the head would verify
+    again when the head moves back to it. Neither the contract nor the verdict of the journaled entry matters."""
+    marks = ",".join("?" * len(_VERDICTS))
+    if conn.execute(f"SELECT 1 FROM journal_events WHERE feature_id = ? AND source_head_sha = ? "
+                    f"AND event_type IN ({marks}) LIMIT 1", (feature_id, head_sha, *_VERDICTS)).fetchone() is None:
+        return
+    raise ControllerError(
+        "review_head_already_reviewed", "$.head_sha", "a head without a verdict of this feature", head_sha,
+        category="SECURITY_INCIDENT", retryable=False,
+        required_action="a signed verdict is accepted once per head: push a new commit, run invalidate-mutation, "
+                        "verify every milestone and CI on it, then sign and record its review")
+
+
 def _independent_review_on_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> bool:
     """An approving review recorded for exactly ``head_sha`` by someone who never held a worker lease."""
     workers = {r["worker_id"].strip().lower() for r in
@@ -434,7 +450,8 @@ class _ReleaseMixin:
         by an allowed signer named ``reviewer`` over this head, verdict and findings (#279).
 
         A feature gets one such review, and up to ``MAX_REVIEWS_AFTER_APPROVAL`` more when a new head replaced
-        an approval (#763, ``_require_replaced_approval``)."""
+        an approval (#763, ``_require_replaced_approval``). In signed mode a further review is also refused for a
+        head that already has a verdict (``review_head_already_reviewed``)."""
         from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
         valid_verdicts = {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
         if verdict not in valid_verdicts:
@@ -522,6 +539,8 @@ class _ReleaseMixin:
                 again = f_row["substantive_qa_reviews"] >= 1
                 if again:
                     _require_replaced_approval(conn, f_row)
+                    if signed is not None:
+                        _require_unreviewed_head(conn, feature_id, head_sha)
 
                 if f_row["feature_state"] != "QA_READY" or f_row["qa_state"] != "ELIGIBLE":
                     raise ControllerError("review_not_eligible", "$.qa_state", "eligible final QA", f_row["qa_state"],

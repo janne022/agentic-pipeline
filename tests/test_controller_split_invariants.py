@@ -132,6 +132,7 @@ FROZEN_REFUSAL_CODES = [
     "repair_paths_mismatch",
     "review_ci_not_ready",
     "review_evidence_not_current",
+    "review_head_already_reviewed",
     "review_not_eligible",
     "self_approval_refused",
     "self_resolution_refused",

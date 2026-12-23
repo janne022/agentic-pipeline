@@ -287,6 +287,127 @@ def test_in_signed_mode_the_new_review_needs_its_own_signature(tmp_path, monkeyp
     assert verdict.decision == mergedecide.MERGEABLE, verdict.lines()
 
 
+# -- signed mode: a stored signature approves once (#763) -------------------------
+
+def _signed_mode(tmp_path, monkeypatch, kind, ctrl):
+    """Demand signed verdicts from here on; returns the station root and a signer of verdict payloads."""
+    if kind == "real":
+        import shutil
+        if shutil.which("ssh-keygen") is None:
+            pytest.skip("ssh-keygen is not installed in this environment")
+        keys = signing.RealKeys(tmp_path)
+    else:
+        keys = signing.FakeKeys(tmp_path, monkeypatch)
+    root = tmp_path / "station"
+    signing._configure(root, keys, "review_verdict", ("qa-judge", "judge-key"))
+    ctrl.root = root
+
+    def sign(sha, verdict="APPROVED", *, payload="review_verdict", feature=FID):
+        fields = {"feature_id": feature, "head_sha": sha, "verdict": verdict, "signer": "qa-judge"}
+        if payload == "review_verdict":
+            fields["findings"] = [] if verdict == "APPROVED" else [DEFECT]
+        else:
+            fields["contract_sha256"] = ctrl.get_feature(FID)["contract_sha256"]
+        return keys.sign(payload_for(root, payload, **fields), "judge-key")
+
+    return root, sign
+
+
+def _move_back(ctrl, run, repo, head, key):
+    """The head returns to an earlier commit, taken into the controller, verified and green."""
+    git(repo, "reset", "-q", "--hard", head)
+    ctrl.detect_source_or_contract_mutation(FID, current_head_sha=head,
+                                            expected_revision=ctrl.get_feature(FID)["revision"],
+                                            idempotency_key=f"{key}-mutation")
+    _verify_all(ctrl, run, key)
+    assert _green(ctrl, key) == head
+
+
+@pytest.mark.parametrize("kind", ["fake", "real"])
+def test_a_stored_signature_does_not_approve_again_when_the_head_moves_back(tmp_path, monkeypatch, kind):
+    ctrl, run, repo = _rig(tmp_path)
+    run.qa = receipt._NoVerdictQA()
+    run.run(FID)
+    ctrl.ci_admission_authority = AUTH
+    root, sign = _signed_mode(tmp_path, monkeypatch, kind, ctrl)
+    a = ctrl.get_feature(FID)["head_sha"]
+    stored = sign(a)
+    _review(ctrl, a, "a", signature=stored)
+    b = _new_head(ctrl, run, repo, "b")
+    _review(ctrl, b, "b", signature=sign(b))
+    _move_back(ctrl, run, repo, a, "back")
+
+    before = ctrl.get_feature(FID)
+    refused = _refused("review_head_already_reviewed", _review, ctrl, a, "replay", signature=stored)
+    assert "new commit" in refused.required_action
+    assert ctrl.get_feature(FID) == before
+    assert _decision(ctrl, monkeypatch, a, root=root).decision != mergedecide.MERGEABLE
+
+    c = _new_head(ctrl, run, repo, "c")  # the way out the refusal names
+    _review(ctrl, c, "c", signature=sign(c))
+    verdict = _decision(ctrl, monkeypatch, c, root=root)
+    assert verdict.decision == mergedecide.MERGEABLE, verdict.lines()
+
+
+def test_a_head_with_defects_gets_no_later_signed_approval(tmp_path, monkeypatch):
+    """Whatever the verdict on the head was; and a stored targeted signature does not approve a second time."""
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND")
+    _to_qa_defects(tmp_path, monkeypatch, run)
+    ctrl.ci_admission_authority = AUTH
+    root, sign = _signed_mode(tmp_path, monkeypatch, "fake", ctrl)
+    defective = ctrl.get_feature(FID)["head_sha"]
+    fixed = commit_change(repo, {"fix.txt": "fixed\n"})
+    ctrl.record_repair(FID, old_head_sha=defective, new_head_sha=fixed, repair_diff="fix", affected_paths=["fix.txt"],
+                       cited_defects=["D1"], idempotency_key="repair")
+    _verify_all(ctrl, run, "fix")
+    _green_targeted(ctrl, fixed)
+    stored = sign(fixed, payload="targeted_verification")
+    ctrl.record_targeted_verification(FID, head_sha=fixed, reviewer="qa-judge", passed=True, signature=stored,
+                                      idempotency_key="tar")
+
+    _move_back(ctrl, run, repo, defective, "to-defective")
+    _refused("review_head_already_reviewed", _review, ctrl, defective, "defective", signature=sign(defective))
+
+    later = _new_head(ctrl, run, repo, "later")
+    _review(ctrl, later, "later", signature=sign(later))
+    _move_back(ctrl, run, repo, fixed, "to-fixed")
+    before = ctrl.get_feature(FID)
+    _refused("review_not_eligible", ctrl.record_targeted_verification, FID, head_sha=fixed, reviewer="qa-judge",
+             passed=True, signature=stored, idempotency_key="tar-replay")
+    _refused("approval_signature_invalid", _review, ctrl, fixed, "other-kind", signature=stored)
+    _refused("review_head_already_reviewed", _review, ctrl, fixed, "fixed", signature=sign(fixed))
+    assert ctrl.get_feature(FID) == before
+    assert _decision(ctrl, monkeypatch, fixed, root=root).decision != mergedecide.MERGEABLE
+
+
+def test_a_signature_for_another_feature_does_not_approve(tmp_path, monkeypatch):
+    ctrl, run, repo = _approved(tmp_path)
+    _, sign = _signed_mode(tmp_path, monkeypatch, "fake", ctrl)
+    head = _new_head(ctrl, run, repo, "h1")
+    _refused("approval_signature_invalid", _review, ctrl, head, "other", signature=sign(head, feature="other"))
+
+
+def test_request_verification_under_a_repair_lease_leaves_the_defects_without_a_repair(tmp_path, monkeypatch):
+    """Pins the way out of QA_DEFECTS that the lifecycle contract names."""
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND")
+    _to_qa_defects(tmp_path, monkeypatch, run)
+    f = ctrl.get_feature(FID)
+    old, mid = f["head_sha"], sorted(f["milestones"])[0]
+    lease = ctrl.acquire_lease(FID, mid, worker_id="w", run_id="r", expected_revision=f["revision"],
+                               idempotency_key="lease", repair=True)["lease"]
+    fixed = commit_change(repo, {"fix.txt": "fixed\n"})
+    state = ctrl.request_milestone_verification(FID, mid, lease_id=lease["lease_id"], head_sha=fixed, summary="done",
+                                                expected_revision=ctrl.get_feature(FID)["revision"],
+                                                idempotency_key="request")
+    assert state["head_sha"] == fixed
+    for head in (old, fixed):
+        with pytest.raises(ControllerError):
+            ctrl.record_repair(FID, old_head_sha=head, new_head_sha=fixed, repair_diff="fix",
+                               affected_paths=["fix.txt"], cited_defects=["D1"], idempotency_key=f"repair-{head[:8]}")
+    _verify_all(ctrl, run, "after")
+    assert ctrl.get_feature(FID)["feature_state"] != "QA_DEFECTS"
+
+
 # -- a plain lease in QA_DEFECTS --------------------------------------------------
 
 def test_after_a_repair_run_without_a_commit_a_plain_lease_is_refused_and_the_repair_still_records(tmp_path):
