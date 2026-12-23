@@ -31,7 +31,6 @@ import stat
 import subprocess
 import sys
 import sysconfig
-import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1011,12 +1010,10 @@ def _release_gate_source(target: Path) -> tuple[Any, str | None]:
 
 def _ladder_state(target: Path) -> tuple[list[str], list[str]]:
     """(missing, differing) vendored gate files for the target."""
-    from .init import vendor_pipeline
+    from .init import vendored_files
 
-    with tempfile.TemporaryDirectory() as tmp:
-        want = {p.name: _lf(p.read_bytes()) for p in vendor_pipeline(Path(tmp))}
     missing, differing = [], []
-    for name, content in want.items():
+    for name, content in vendored_files().items():
         path = target / ".apipe" / "pipeline" / name
         if not path.is_file():
             missing.append(name)
@@ -1075,8 +1072,8 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
 def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root: Path | None,
              design: bool, graph: bool) -> int:
     from .citemplate import generate_workflow
-    from .init import (VENDORED_MODULES, ensure_artifacts_gitignored, gitignore_update,
-                       kept_note, proposal_would_write, vendor_pipeline,
+    from .init import (ensure_artifacts_gitignored, gitignore_update, kept_note,
+                       proposal_would_write, vendor_pipeline, vendored_stale,
                        write_manifest_proposal, write_pr_template)
     from .manifest import ManifestError, load_validate
 
@@ -1194,7 +1191,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
                 for k in ("missing", "misconfigured", "removed") for n in roles[k]]
     planned += dmissing + ddiffering
     if missing or differing:
-        planned += [f".apipe/pipeline/{n}" for n in (*VENDORED_MODULES, "run_gate.py")]
+        planned += [f".apipe/pipeline/{n}" for n in vendored_stale(target)]
     if blocked := _preflight(target, planned):
         return refuse(blocked)
     if conflicts and not force:

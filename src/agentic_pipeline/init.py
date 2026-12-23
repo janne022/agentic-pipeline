@@ -521,21 +521,36 @@ def _flat(text: str) -> str:
     return text
 
 
-def vendor_pipeline(target_root: Path) -> list[Path]:
-    """Vendor gates + runner into `<target>/.apipe/pipeline/` as flat modules."""
+def vendored_files() -> dict[str, bytes]:
+    """Name -> content (LF line ends) of every file of the vendored ladder."""
     here = Path(__file__).resolve().parent
-    out_dir = Path(target_root) / ".apipe" / "pipeline"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
+    files: dict[str, bytes] = {}
     for name in VENDORED_MODULES:
         raw = (here / name).read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
-        out = out_dir / name
-        out.write_bytes(_flat(raw).replace("\r\n", "\n").encode("utf-8"))
-        written.append(out)
-    run_gate = out_dir / "run_gate.py"
-    run_gate.write_bytes(RUN_GATE_TEMPLATE.replace("\r\n", "\n").encode("utf-8"))
-    written.append(run_gate)
-    return written
+        files[name] = _flat(raw).replace("\r\n", "\n").encode("utf-8")
+    files["run_gate.py"] = RUN_GATE_TEMPLATE.replace("\r\n", "\n").encode("utf-8")
+    return files
+
+
+def vendored_stale(target_root: Path) -> list[str]:
+    """Names of the ladder files that are missing or differ in `<target>/.apipe/pipeline/`."""
+    out_dir = Path(target_root) / ".apipe" / "pipeline"
+    return [name for name, data in vendored_files().items()
+            if not (out_dir / name).is_file() or (out_dir / name).read_bytes() != data]
+
+
+def vendor_pipeline(target_root: Path) -> list[Path]:
+    """Vendor gates + runner into `<target>/.apipe/pipeline/` as flat modules.
+
+    Only the `vendored_stale` files are written, so a current one may be read-only.
+    Returns the paths of all ladder files.
+    """
+    out_dir = Path(target_root) / ".apipe" / "pipeline"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = vendored_files()
+    for name in vendored_stale(target_root):
+        (out_dir / name).write_bytes(files[name])
+    return [out_dir / name for name in files]
 
 
 ARTIFACTS_GITIGNORE_ENTRY = ".apipe/artifacts/"

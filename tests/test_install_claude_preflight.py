@@ -144,6 +144,22 @@ def test_a_read_only_file_that_would_change_stops_the_install(target, capsys, re
     stopped(target, capsys, rel, 0o444, "--force")
 
 
+@needs_permissions
+def test_one_stale_gate_file_is_renewed_beside_a_read_only_current_one(target, capsys):
+    assert install(target) == 0
+    stale = target / ".apipe" / "pipeline" / "g0.py"
+    current = target / ".apipe" / "pipeline" / "run_gate.py"
+    shipped, kept = stale.read_bytes(), current.read_bytes()
+    stale.write_bytes(b"# old\n")
+    old = current.stat().st_mode
+    current.chmod(0o444)
+    try:
+        assert install(target, "--force") == 0, capsys.readouterr().err
+    finally:
+        current.chmod(old)
+    assert stale.read_bytes() == shipped and current.read_bytes() == kept
+
+
 # --- requirement 2: a write that fails halfway ------------------------------------------
 
 
