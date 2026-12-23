@@ -39,6 +39,69 @@ class _FeaturesMixin:
         with self._connect() as conn:
             return self._serialize_feature(conn, feature_id, full=True)
 
+    def review_evidence(self, feature_id: str, *, head_sha: str) -> dict[str, Any]:
+        """Read-only: what the controller can show a reviewer of `head_sha` under the current contract (#747).
+
+        A part that is absent, of another head or contract, or unreadable is None, never an older or a partial one.
+        """
+        from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
+
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            feature = self._require_feature_row(conn, feature_id)
+            contract_sha = feature["contract_sha256"]
+            events = conn.execute(
+                "SELECT event_type, source_head_sha, details_json FROM journal_events WHERE feature_id = ? "
+                "AND contract_hash = ? ORDER BY seq DESC", (feature_id, contract_sha)).fetchall()
+
+            def latest(event_type: str, head: str) -> dict[str, Any] | None:
+                for e in events:
+                    if e["event_type"] == event_type and e["source_head_sha"] == head:
+                        details = json.loads(e["details_json"])
+                        if not details.get("ignored"):
+                            return details
+                return None
+
+            try:
+                contract = json.loads(feature["contract_json"] or "null")
+            except ValueError:
+                contract = None
+            try:
+                milestones: list[dict[str, Any]] | None = []
+                for m in conn.execute("SELECT milestone_id, verified_evidence_id FROM milestones "
+                                      "WHERE feature_id = ? ORDER BY ordinal", (feature_id,)).fetchall():
+                    found = None
+                    if _hub._milestone_evidence_current(conn, feature, head_sha, m["milestone_id"]):
+                        e = conn.execute("SELECT * FROM evidence_records WHERE evidence_id = ?",
+                                         (m["verified_evidence_id"],)).fetchone()
+                        found = {"layer": e["layer"], "environment": e["environment"],
+                                 "case_ids": json.loads(e["case_ids_json"]), "exit_code": e["exit_code"],
+                                 "head_sha": e["head_sha"]}
+                    milestones.append({"milestone_id": m["milestone_id"], "evidence": found})
+            except (ValueError, TypeError, KeyError):
+                milestones = None
+            ci = repair = None
+            try:
+                seen = latest("CI_NOTIFICATION_PROCESSED", head_sha)  # g0:allow:secrets journal event name, not a credential
+                if seen is not None:
+                    detail = seen.get("details") or {}
+                    ci = {"state": seen["ci_state"], "head_sha": head_sha, "feature_ci_state": feature["ci_state"],
+                          "checks": detail.get("checks"), "checks_total": detail.get("checks_total")}
+            except (ValueError, TypeError, KeyError, AttributeError):
+                ci = None
+            targeted = feature["qa_state"] == "TARGETED_REVIEW"
+            try:
+                done = latest("REPAIR_RECORDED", head_sha) if targeted else None
+                if done is not None:
+                    found_defects = latest("SUBSTANTIVE_DEFECT_RECORDED", done["old_head_sha"])  # g0:allow:secrets journal event name, not a credential
+                    if found_defects is not None:
+                        repair = {"old_head_sha": done["old_head_sha"], "cited_defects": done["cited_defects"],
+                                  "defects": found_defects["defects"]}
+            except (ValueError, TypeError, KeyError, AttributeError):
+                repair = None
+            return {"base_sha": feature["base_sha"], "contract": contract if isinstance(contract, dict) else None,
+                    "milestones": milestones, "ci": ci, "targeted": targeted, "repair": repair}
+
     def _product_direction_state(self, conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
         row = self._require_feature_row(conn, feature_id)
         return product_direction_projection(conn, feature_id, row["contract_json"], row["canonical_worktree"])

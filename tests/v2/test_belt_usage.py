@@ -149,7 +149,7 @@ def test_the_same_run_is_recorded_once(tmp_path):
 
 def test_the_reviewer_usage_is_recorded_once_per_review_run(tmp_path):
     _, ctrl, run = _rig(tmp_path)
-    run.qa = type("QA", (), {"review": lambda self, fid, *, head_sha, pr_number: {
+    run.qa = type("QA", (), {"review": lambda self, fid, *, head_sha, pr_number, prompt=None: {
         "verdict": "APPROVED", "reviewer": "qa-judge", "defects": [], "review_content": "ok",
         "run_id": "qa-1", "usage": {"wall_time_seconds": 4.0, "turns": 2}}})()
     assert run.run(FID).outcome == "merge_decision"
