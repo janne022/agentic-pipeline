@@ -7,6 +7,7 @@ body reads a name that tests patch on ``agentic_pipeline.controller`` (``_milest
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from functools import partial
 import hashlib
 import json
 import os
@@ -1069,7 +1070,10 @@ class _ReleaseMixin:
 
         with held:
             if merge_exec_fn is None:
-                from .mergedecide import merge_exec as merge_exec_fn
+                from .mergedecide import merge_exec
+                from .mergeprovenance import ControllerReview
+                merge_exec_fn = partial(merge_exec, review_source=ControllerReview(  # #794: this feature's receipt
+                    self.db_path, feature_id, releasing=True))
             try:
                 out = merge_exec_fn(repository, pr_number, repo_path=Path(worktree), confirm=True,
                                     expected_head_sha=expected_head_sha)

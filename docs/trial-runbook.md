@@ -396,10 +396,19 @@ Check the verdict, then merge. `merge-exec` without `--confirm` only prints the
 verdict. With `--confirm` it merges and targets the exact head.
 
 ```bash
-apipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
-apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master
-apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --confirm
+apipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --feature <f> --db <controller.db>
+apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --feature <f> --db <controller.db>
+apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --feature <f> --db <controller.db> --confirm
 ```
+
+`--feature` names the controller feature whose final QA receipt is the review
+(#794); `--db` defaults to `.apipe/artifacts/pipeline-v2/controller.db` under the
+current directory. Without `--feature` the review condition reads kanban
+provenance, which a Claude run does not have, so the verdict cannot be
+`mergeable`. `apipe run` and `submit-release` name the feature themselves. The
+receipt is local: GitHub did not authenticate it. A negative review comment that
+names the head still blocks. A run that ended with a merge decision before this
+update gives a new one when `apipe run` is started again.
 
 Use `--base origin/master` for andaluz (the default is `origin/main`). A change
 to `.github/workflows/**` or the manifest gates needs

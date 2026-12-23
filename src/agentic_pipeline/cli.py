@@ -261,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     p_md.add_argument("--repo-path", type=Path, default=Path("."),
                       help="local checkout for the ladder (D-M1 d)")
     p_md.add_argument("--base", default="origin/main")
+    _add_review_source(p_md)
 
     p_civ = sub.add_parser("ci-verdict", help="read current-head required CI evidence")
     p_civ.add_argument("--repo", required=True)
@@ -398,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     p_me.add_argument("--pr", type=int, required=True)
     p_me.add_argument("--repo-path", type=Path, default=Path("."))
     p_me.add_argument("--base", default="origin/main")
+    _add_review_source(p_me)
     p_me.add_argument("--confirm", action="store_true",
                       help="actually run; without it, print the verdict only")
     p_me.add_argument(
@@ -956,13 +958,30 @@ def _impact(repo: Path, args) -> int:
     print(json.dumps(result, sort_keys=True, default=str))
     return 0
 
+def _add_review_source(parser) -> None:
+    parser.add_argument("--feature", help="controller feature whose final QA receipt meets condition (b); "
+                                          "without it (b) reads kanban provenance")
+    parser.add_argument("--db", type=Path, help="with --feature: the controller database (read-only; default "
+                                                ".apipe/artifacts/pipeline-v2/controller.db)")
+
+def _review_source(args) -> dict:
+    """The keyword naming the controller receipt, or nothing for the kanban path (#794)."""
+    if args.feature is None:
+        if args.db is not None:
+            print(f"apipe {args.command}: --db needs --feature", file=sys.stderr)
+            raise SystemExit(2)
+        return {}
+    from .mergeprovenance import ControllerReview
+    db = args.db or Path(".apipe/artifacts/pipeline-v2/controller.db")
+    return {"review_source": ControllerReview(db.resolve(), args.feature)}
+
 def _merge_decision_cmd(args) -> int:
     import json
 
     from .mergedecide import MERGEABLE
 
     verdict = _decide(args.repo, args.pr, repo_path=args.repo_path.resolve(),
-                      base=args.base)
+                      base=args.base, **_review_source(args))
     print(json.dumps(verdict.to_dict(), indent=2, sort_keys=True))
     return 0 if verdict.decision == MERGEABLE else 1
 
@@ -973,7 +992,8 @@ def _merge_exec_cmd(args) -> int:
                           repo_path=args.repo_path.resolve(),
                           base=args.base, confirm=args.confirm,
                           workflows_change_approved=(
-                              args.workflows_change_approved))
+                              args.workflows_change_approved),
+                          **_review_source(args))
     print(json.dumps(outcome, indent=2, sort_keys=True, default=str))
     return 0 if outcome.get("ok") else 3
 

@@ -529,6 +529,23 @@ run. No automatic reset of review history or inferred successful cleanup.
   board snapshot. `mergedecide.py` separately checks live CI and provenance.
   A portable provenance source must provide equivalent trusted evidence; it
   must not bypass or weaken the existing merge decision.
+- Controller features have their own source for that condition (#794). The caller
+  names it: `apipe run`, `submit_release`, and `merge-decision` / `merge-exec`
+  with `--feature <f> [--db <controller.db>]`. Without a name the kanban path
+  above applies; nothing is guessed. `mergeprovenance.controller_receipt` reads
+  the controller database read-only at the time of the decision and requires: the
+  latest QA event of the feature is an approval (`REVIEW_APPROVED`, or a passed
+  targeted verification); repository, PR, head and contract of that receipt and
+  of the feature equal the ones being decided; `qa_state=APPROVED`,
+  `ci_state=SUCCESS`, `feature_state` `QA_APPROVED` or `MERGE_READY` (`MERGING`
+  only inside `submit_release`); and the reviewer held no worker lease of the
+  feature (a feature with no lease does not qualify). A database that cannot be
+  read blocks. A negative comment naming the head still blocks: here every PR
+  comment counts, the author's own and short head citations included, and
+  comments that cannot be read block. The evidence names feature, revision,
+  reviewer and head. GitHub does not authenticate it: reviewer names are plain
+  strings and whoever runs as the same OS user can write the database or call
+  the controller CLI's review commands.
 
 Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,

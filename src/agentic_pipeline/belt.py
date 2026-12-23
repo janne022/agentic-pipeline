@@ -121,6 +121,7 @@ from . import agent_render, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
 from .controller import Controller, ControllerError
+from .mergeprovenance import ControllerReview
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
 WAIT_CATEGORIES = ("INFRA_WAIT", "CI_WAIT")  # controller error categories that mean "wait", not "refused" (#667)
@@ -259,7 +260,7 @@ class Ports:
     merge: Any  # decide(pr_number, head_sha) -> merge-decision verdict dict
 
 
-# harness name -> factory(project, state_dir=...) -> Ports. ``state_dir`` is the belt's own state
+# harness name -> factory(project, state_dir=..., review_source=...) -> Ports. ``state_dir`` is the belt's own state
 # directory, where an adapter keeps what it must remember across processes (run ids it launched).
 # Adapter modules register themselves (see the import at the end).
 ADAPTERS: dict[str, Callable[..., Ports]] = {}
@@ -1816,7 +1817,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
         worker_hours = getattr(args, "worker_wait_hours", DEFAULT_WAIT_HOURS)
         ci_hours = getattr(args, "ci_wait_hours", DEFAULT_WAIT_HOURS)
         ports = factory(project, state_dir=state_dir, spawn=supervised_spawn(controller),
-                        worker_wait_seconds=float(worker_hours) * 3600)
+                        worker_wait_seconds=float(worker_hours) * 3600,
+                        review_source=ControllerReview(args.db.resolve(), args.feature))  # #794
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir,
                     preflight=lambda *_: report, max_observe_polls=_polls(worker_hours),
