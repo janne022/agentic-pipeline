@@ -278,6 +278,36 @@ def test_a_second_apipe_run_continues_with_the_repair_to_the_merge_decision(rig)
     assert f["milestones"]["M1"]["state"] == "VERIFIED" and r.worker_calls == 2
 
 
+def test_a_pr_lookup_that_fails_once_does_not_stop_the_run(rig):
+    r = rig(_one_milestone(), [FIRST])
+    done = r.run(pr_list_down={"after": "base", "times": 1})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "merge decision: mergeable" in done.stdout and r.worker_calls == 1
+    assert not _controller().Controller(r.db).failure_attempts(FID)
+
+
+@pytest.mark.parametrize("stage", ["milestone", "ci_fix"])
+def test_a_second_apipe_run_continues_from_the_pushed_commit_after_the_pr_lookup_kept_failing(rig, stage):
+    """#792: nothing is filed or verified while the PR cannot be read; no second worker does the work again."""
+    fix = stage == "ci_fix"
+    r = rig(_one_milestone(), [{**FIRST, "push": True}, {**REPAIR, "push": True}])
+    driver = {"ci_fails_once": True} if fix else {}
+    first = r.run(pr_list_down={"after": "fix" if fix else "base", "times": -1}, **driver)
+    pushed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=r.repo, text=True).strip()
+    assert first.returncode == 3, first.stdout + first.stderr
+    assert "WAITING" in first.stdout and pushed[:12] in first.stdout and "off head" not in first.stdout
+    ctrl = _controller().Controller(r.db)
+    assert len(ctrl.failure_attempts(FID)) == (1 if fix else 0)  # only the failed CI itself
+    assert r.feature()["milestones"]["M1"]["state"] == "VERIFIED" and r.feature()["head_sha"] == pushed
+    assert r.feature()["ci_state"] != "SUCCESS" and r.worker_calls == (2 if fix else 1)
+
+    second = r.run(**driver)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "merge decision: mergeable" in second.stdout
+    assert r.worker_calls == (2 if fix else 1) and r.feature()["head_sha"] == pushed
+    assert len(ctrl.failure_attempts(FID)) == (1 if fix else 0)
+
+
 # The verify command's first run blocks until the test releases it; later runs do not block.
 BLOCKING_CONFTEST = """import os
 import time

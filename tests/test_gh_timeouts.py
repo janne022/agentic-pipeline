@@ -445,7 +445,7 @@ def test_the_implementer_reads_the_pull_request_again_after_a_timeout(fake_gh, t
 
     implementer = belt_claude.ClaudeImplementer(None, tmp_path, belt_claude.default_run, sleep=sleep,
                                                 clock=time.monotonic, store=None)
-    assert implementer._pr_for("b") == (5, SHA)
+    assert implementer._pr_for("b", SHA) == (5, SHA)
     assert len(waits) == 1 and len(fake_gh.calls()) == 2
 
 

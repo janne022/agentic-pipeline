@@ -636,3 +636,31 @@ def test_a_restart_after_filing_the_infrastructure_failure_counts_it_once(tmp_pa
     _stopped(run.run(FID), "owner_decision")
     assert run.implementer.starts.count(FIX) == belt.CI_INFRA_TRIES
     assert sum(belt.CI_INFRA_ID in r["failing_ids"] for r in ctrl.failure_attempts(FID)) == belt.CI_INFRA_TRIES
+
+
+# -- #792: the failed job cancelled its own run ----------------------------------------------------------------
+
+CANCELLED_UNIT = {"name": "unit", "conclusion": "cancelled", "url": "https://ci/unit/1", "failed_step": "Run unit"}
+
+
+def test_a_check_cancelled_after_a_failed_step_starts_one_fix_that_is_told_the_step(tmp_path):
+    ctrl, run, repo = _fix_rig(tmp_path, checks=[CANCELLED_UNIT])
+    assert run.run(FID).outcome == "merge_decision"
+    assert run.implementer.starts == ["M1", "M2", FIX]
+    prompt = run.implementer.fixes[0]
+    assert '"failed_step": "Run unit"' in prompt and '"conclusion": "cancelled"' in prompt
+    (row,) = ctrl.failure_attempts(FID)
+    assert "unit" in row["failing_ids"]
+
+
+def test_a_stop_after_such_a_fix_does_not_call_the_check_failed(tmp_path):
+    _, run, _ = _fix_rig(tmp_path, checks=[CANCELLED_UNIT], commit_fix=False)
+    assert "unit (cancelled after step 'Run unit' failed)" in _stopped(run.run(FID), "budget_exhausted")
+    assert run.implementer.starts == ["M1", "M2", FIX]
+
+
+@pytest.mark.parametrize("step", ["", "  ", None, 5])
+def test_a_cancelled_check_without_a_failed_step_name_starts_no_worker(tmp_path, step):
+    ctrl, run, _ = _fix_rig(tmp_path, checks=[{**CANCELLED_UNIT, "failed_step": step}])
+    assert "unit=cancelled" in _stopped(run.run(FID), "owner_decision")
+    assert run.implementer.starts == ["M1", "M2"] and not ctrl.failure_attempts(FID)
