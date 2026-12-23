@@ -93,7 +93,7 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
     If no licence is stated, do not copy.
   - *Keys:* the API key goes in a header (`Authorization: Bearer` or `x-api-key`),
     never in a URL. Never paste a key into a URL or a committed file.
-  - *Do not vendor the `21st-cli-use` skill.* It tells agents "Always search before
+  - *Do not vendor the 21st CLI skill.* It tells agents "Always search before
     hand-writing a component" and to "search 21st before hand-writing UI", which
     conflicts with a design-first workflow, and it does no licence check.
 
@@ -152,7 +152,7 @@ files rather than trusting the READMEs. Results:
 
 - `Leonxlnx/taste-skill` (`https://github.com/Leonxlnx/taste-skill`; checked
   2026-12-01) — MIT licence, v2.5.1, last push 2026-11-26. Scope: company and
-  marketing websites, static by default. Its `scripts/icons.mjs` fetches brand SVGs
+  marketing websites, static by default. Its icon script fetches brand SVGs
   over the network; brand logos are third-party trademarks whatever the repo licence
   says, so do not reuse fetched brand icons in product UI. Verdict: reference for
   copy tells and gate design; not for app UI.

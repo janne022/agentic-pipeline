@@ -158,7 +158,7 @@ assert "no matches for X" plus a clear-filters action.
 that lets focus escape with Tab.
 
 **Deterministic check (V1/V2/V3):** assert every status is paired with a text label or
-icon exposed by its accessible name. Run axe `color-contrast` at V3. Walk Tab,
+icon exposed by its accessible name. Check axe `color-contrast` at V3. Walk Tab,
 Shift+Tab, Enter, and Escape: assert order, a visible `:focus-visible` ring with at
 least 3:1 contrast against adjacent colors, and Escape closing the dialog.
 

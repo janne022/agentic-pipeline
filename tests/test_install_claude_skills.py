@@ -164,12 +164,13 @@ def test_the_word_check_refuses(tmp_path, text):
 
 
 def test_the_cleaned_skills_are_installed_once_and_the_doctor_is_clean(target):
-    with_manifest(target)
+    assert install(target) == 0
     for name in CLEANED:
         assert (target / ".claude" / "skills" / name / "SKILL.md").is_file(), name
     before = snapshot(target)
     assert install(target) == 0
     assert snapshot(target) == before
+    with_manifest(target)
     assert doctor(target) == 0
 
 
