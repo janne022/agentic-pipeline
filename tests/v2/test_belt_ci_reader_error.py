@@ -4,10 +4,14 @@ The real Belt, Controller and ``ci_verdict.verdict``; only GitHub reads and the 
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from agentic_pipeline import belt, ci_verdict
+from agentic_pipeline import belt, ci_events, ci_verdict
 from agentic_pipeline.mergeauth import SourceError
+from belt_fakes import FakeTime
+from test_belt_ci_events import FakeListen
 from test_belt_real_e2e import FID, _rig
 
 pytestmark = pytest.mark.real_spec_verification
@@ -38,9 +42,11 @@ class _Scripted:
         return ci_verdict.verdict(repo, pr_number)
 
 
-def _run(tmp_path, monkeypatch, script, **belt_kw):
-    sleeps = []
-    _, ctrl, run = _rig(tmp_path, sleep=sleeps.append, **belt_kw)
+def _run(tmp_path, monkeypatch, script, reads=60):
+    """A CI wait long enough for ``reads`` reads at ``POLL_SECONDS``."""
+    time = FakeTime()
+    _, ctrl, run = _rig(tmp_path, sleep=time.sleep, clock=time.clock,
+                        ci_wait_seconds=(reads - 1) * belt.POLL_SECONDS)
     run.ci = _Scripted(monkeypatch, run.ci, script)
     reviews = []
     review = run.qa.review
@@ -61,7 +67,7 @@ def test_the_real_verdict_flags_only_unrecognised_errors(monkeypatch):
 
 @pytest.mark.parametrize("error", [UNKNOWN_FLAG, f"HTTP 401 bad credentials {TOKEN}"])
 def test_three_unreadable_observations_stop_the_belt_with_the_diagnostic(tmp_path, monkeypatch, error):
-    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, [error], max_ci_polls=400)
+    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, [error], reads=400)
     assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
     assert run.ci.observed == belt.CI_READ_ERROR_LIMIT == 3
     evidence = result.decision.evidence
@@ -71,8 +77,22 @@ def test_three_unreadable_observations_stop_the_belt_with_the_diagnostic(tmp_pat
     assert reviews == [] and ctrl.get_feature(FID)["ci_state"] != "SUCCESS"
 
 
+@pytest.mark.parametrize("reads", [9, 400], ids=["wait_240s", "wait_hours"])
+@pytest.mark.parametrize("error", [UNKNOWN_FLAG, f"HTTP 401 bad credentials {TOKEN}"], ids=["unrecognised", "auth"])
+def test_an_attached_listener_does_not_slow_the_reads_of_a_broken_reader(tmp_path, monkeypatch, error, reads):
+    time = FakeTime()
+    listen = FakeListen(SimpleNamespace(time=time))  # attached, no events
+    _, _, run = _rig(tmp_path, sleep=time.sleep, clock=time.clock, listen=listen,
+                     ci_wait_seconds=(reads - 1) * belt.POLL_SECONDS)
+    run.ci = _Scripted(monkeypatch, run.ci, [error])
+    result = run.run(FID)
+    assert result.decision is not None and result.decision.evidence["stop"] == "ci_unreadable", result.render()
+    assert run.ci.observed == belt.CI_READ_ERROR_LIMIT and len(listen.starts) == 1 and listen.open == 0
+    assert time.now == ci_events.TICK_SECONDS + 2 * belt.POLL_SECONDS  # attach, then two pauses
+
+
 def test_two_errors_then_passed_ci_go_on_to_qa(tmp_path, monkeypatch):
-    _, run, result, reviews = _run(tmp_path, monkeypatch, [UNKNOWN_FLAG, UNKNOWN_FLAG, "passed"], max_ci_polls=10)
+    _, run, result, reviews = _run(tmp_path, monkeypatch, [UNKNOWN_FLAG, UNKNOWN_FLAG, "passed"], reads=10)
     assert result.outcome == "merge_decision" and reviews == [1], result.render()
     assert run.ci.observed >= 3  # both errors, then the passed reads the admission and QA request need
 
@@ -80,7 +100,7 @@ def test_two_errors_then_passed_ci_go_on_to_qa(tmp_path, monkeypatch):
 @pytest.mark.parametrize("between", ["pending", "HTTP 503 unavailable"])
 def test_another_observation_resets_the_count_and_waits(tmp_path, monkeypatch, between):
     script = [UNKNOWN_FLAG, UNKNOWN_FLAG, between, UNKNOWN_FLAG, UNKNOWN_FLAG, between]
-    _, run, result, reviews = _run(tmp_path, monkeypatch, script, max_ci_polls=6)
+    _, run, result, reviews = _run(tmp_path, monkeypatch, script, reads=6)
     assert result.outcome == "waiting" and reviews == [] and run.ci.observed == 6, result.render()
     expected = "unit: still running" if between == "pending" else "HTTP 503"
     assert "last diagnostic: " in result.waiting_on and expected in result.waiting_on
@@ -89,7 +109,7 @@ def test_another_observation_resets_the_count_and_waits(tmp_path, monkeypatch, b
 
 @pytest.mark.parametrize("step", ["pending", "HTTP 503 unavailable"])
 def test_transient_errors_and_real_pending_wait_as_before(tmp_path, monkeypatch, step):
-    _, run, result, reviews = _run(tmp_path, monkeypatch, [step], max_ci_polls=5)
+    _, run, result, reviews = _run(tmp_path, monkeypatch, [step], reads=5)
     assert result.outcome == "waiting" and result.exit_code == 3 and run.ci.observed == 5 and reviews == []
 
 
@@ -103,14 +123,14 @@ OUTAGE = [_GET + "unexpected EOF",
 
 def test_ten_network_errors_then_green_ci_go_on_to_qa(tmp_path, monkeypatch):
     script = OUTAGE * 2 + ["passed"]
-    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, script, max_ci_polls=20)
+    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, script, reads=20)
     assert result.outcome == "merge_decision" and reviews == [1], result.render()
     assert run.ci.observed > 10
 
 
 def test_an_outage_that_never_ends_stops_at_the_wait_limit_with_the_last_error(tmp_path, monkeypatch):
     script = [OUTAGE[0]] * 11 + [OUTAGE[3]]
-    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, script, max_ci_polls=12)
+    ctrl, run, result, reviews = _run(tmp_path, monkeypatch, script, reads=12)
     assert result.outcome == "waiting" and result.exit_code == 3, result.render()
     assert run.ci.observed == 12 and reviews == []
     assert "last diagnostic: " in result.waiting_on and "no route to host" in result.waiting_on

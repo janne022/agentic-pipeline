@@ -40,6 +40,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 from urllib.parse import quote
 
 from . import ci_verdict, gh_run, mergedecide, testing_contracts, verify_sequence
+from .mergeprovenance import ControllerReview
 from .belt import ADAPTERS, HOLD_LIMIT, Ports
 from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, MAX_REPORT_CHARS, REVIEWER_ROLE, ClaudeAdapter,
                              ClaudeAdapterError, RoleTransport)
@@ -651,9 +652,11 @@ class ClaudeMerge:
     """Read-only merge decision for the PR; never merges."""
 
     def __init__(self, project: Path, run: Runner, decide: Callable[..., Any], *, repo: str | None = None,
-                 base: str = "main", sleep: Callable[[float], None] = time.sleep) -> None:
+                 base: str = "main", sleep: Callable[[float], None] = time.sleep,
+                 review_source: ControllerReview | None = None) -> None:
         self.project, self.run, self._decide, self._repo, self.base = Path(project), run, decide, repo, base
         self.sleep = sleep
+        self.source = {} if review_source is None else {"review_source": review_source}  # #794
 
     def _repo_name(self) -> str:
         if self._repo is None:
@@ -669,7 +672,7 @@ class ClaudeMerge:
     def decide(self, pr_number: int, head_sha: str) -> dict[str, Any]:
         repo = self._repo_name()
         for i in range(GH_READS):
-            verdict = self._decide(repo, pr_number, repo_path=self.project, base=self.base)
+            verdict = self._decide(repo, pr_number, repo_path=self.project, base=self.base, **self.source)
             out = dict(verdict.to_dict() if hasattr(verdict, "to_dict") else verdict)
             if not _timed_out(out) or i + 1 == GH_READS:
                 break
@@ -734,11 +737,12 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None,
                  state_dir: Path | None = None, spawn: Callable[..., Any] | None = None,
-                 worker_wait_seconds: float = 0.0) -> Ports:
+                 worker_wait_seconds: float = 0.0, review_source: ControllerReview | None = None) -> Ports:
     """``spawn`` is the belt's supervised-launch capability (``belt.Spawn``). A write role is started through it,
     under its lease. Without it the default transport refuses to start a write role: nothing unsupervised runs.
     A reviewer holds no lease, so it starts as a plain child of the belt. ``worker_wait_seconds`` is how long the
-    belt waits for a worker; a run may last that long, and at least ``DEFAULT_TIMEOUT_SECONDS``."""
+    belt waits for a worker; a run may last that long, and at least ``DEFAULT_TIMEOUT_SECONDS``.
+    ``review_source`` names the controller receipt the merge decision reads (#794)."""
     project = Path(project)
     state_root = Path(state_dir) if state_dir is not None else project / DEFAULT_STATE_DIR
     default_transport = transport_factory is None
@@ -750,7 +754,7 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
                                                store=store, supervised=default_transport and spawn is not None),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
-                 merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep))
+                 merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep, review_source=review_source))
 
 
 ADAPTERS["claude"] = claude_ports

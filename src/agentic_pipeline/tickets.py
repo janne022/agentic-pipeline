@@ -2,8 +2,10 @@
 
 The main session writes one ticket per task under `.apipe/tickets/<id>.md`.
 A subagent starts from a bounded brief rendered from that ticket and answers
-with a fixed-shape report that `check-report` validates. No network, no git,
-and the only write is `new` creating the one ticket file. See docs/tickets.md.
+with a fixed-shape report that `check-report` validates. The only write is `new`
+creating the one ticket file. Only `new` for an issue reads anything outside the
+repository: the origin remote and, with `gh`, the issue's labels, to refuse an
+issue with a hold label (#475). See docs/tickets.md.
 """
 
 from __future__ import annotations
@@ -11,8 +13,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+from . import gh_run
 
 TICKET_DIR = Path(".apipe/tickets")
 
@@ -39,6 +44,7 @@ MAX_REPORT_BYTES = {"worker": 2000, "review": 3000, "notes": 2000, "prototype": 
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
+_ID_ISSUE_RE = re.compile(r"([0-9]+)(?=-|$)")
 _HEADING = re.compile(r"^## (.+?)[ \t]*$")
 _JSON_MARK = "```json findings"
 
@@ -108,6 +114,42 @@ def parse_ticket(text: str) -> dict:
             "branch": bm.group(1), "sections": sections}
 
 
+def refuse_held_issue(repo, number: int) -> None:
+    """Raise when issue `number` carries a hold label of .apipe/labels.yaml (#475).
+
+    A check that cannot run does not block: one warning on stderr says why.
+    """
+    from . import labels
+
+    def unchecked(why: str) -> None:
+        print(f"apipe ticket: warning: the hold-label check for issue #{number} did not run: "
+              f"{' '.join(why.split())}", file=sys.stderr)
+
+    try:
+        if not (Path(repo) / labels.CONFIG_PATH).is_file():
+            return unchecked(f"no {labels.CONFIG_PATH}")
+        hold = {name.casefold() for name in labels.load_taxonomy(repo).hold}
+        if not hold:
+            return None
+        slug = labels._origin_slug(repo)
+        proc = gh_run.run(["gh", "api", f"repos/{slug}/issues/{number}"], cwd=repo, errors="replace")
+    except subprocess.TimeoutExpired as exc:
+        return unchecked(gh_run.timeout_message(exc))
+    except (OSError, ValueError, labels.GhError, labels.LabelConfigError) as exc:
+        return unchecked(str(exc))
+    if proc.returncode != 0:
+        return unchecked(proc.stderr.strip() or f"gh exited {proc.returncode}")
+    try:
+        names = [str(label["name"]) for label in json.loads(proc.stdout)["labels"]]
+    except (ValueError, KeyError, TypeError) as exc:
+        return unchecked(f"unreadable gh answer ({type(exc).__name__})")
+    held = [name for name in names if name.casefold() in hold]
+    if held:
+        raise TicketError(
+            f"issue #{number} has the hold label {', '.join(map(repr, held))}: it is the owner's draft "
+            "and no ticket is written for it until the owner removes the label")
+
+
 def new_ticket(repo, id, *, title, draft_text, issue=None, branch=None, force=False) -> Path:  # noqa: A002
     path = ticket_path(repo, id)
     title = _one_line(title or "")
@@ -136,6 +178,11 @@ def new_ticket(repo, id, *, title, draft_text, issue=None, branch=None, force=Fa
             raise TicketError(f"required section is blank: {name}")
 
     blocks = [f"## {name}\n{sections[name]}" for name in _CANONICAL if name in sections]
+    in_id = _ID_ISSUE_RE.match(id)
+    if issue is not None:
+        refuse_held_issue(repo, int(num))
+    elif in_id:
+        refuse_held_issue(repo, int(in_id.group(1)))
     text = f"# Ticket {id}: {title}\n\nissue: {issue_s}\nbranch: {branch_s}\n\n" + "\n\n".join(blocks) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

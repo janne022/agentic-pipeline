@@ -136,7 +136,7 @@ def _long_run(tmp_path, monkeypatch, *, worker_hours, wait_hours):
     clock = _Clock()
     monkeypatch.setattr(_dispatch, "time", clock)
     monkeypatch.setattr(lease_clock, "time", clock)
-    _, ctrl, run = _rig(tmp_path, max_observe_polls=belt._polls(wait_hours))
+    _, ctrl, run = _rig(tmp_path, worker_wait_seconds=wait_hours * 3600)
     run.implementer = _LongWorker(run.implementer.worktree, TESTS, clock=clock, hours=worker_hours)
     return ctrl, run
 

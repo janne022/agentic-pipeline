@@ -72,9 +72,10 @@ oracle_correction      ``plan_retry`` says ``test_correction_required``, or an e
                        is invalid and names no failing case id (nothing is recorded, #742)
 =====================  =====================================================================
 
-Waiting (exit 3) is not a stop: a worker still running after ``max_observe_polls`` or CI
-still pending after ``max_ci_polls`` (``apipe run`` sets them from ``--worker-wait-hours`` and
-``--ci-wait-hours``, 4 hours each by default). Exit codes: 0 merge decision, 1 stop, 3 waiting or a
+Waiting (exit 3) is not a stop: a worker still running after ``worker_wait_seconds`` or CI
+still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
+``--worker-wait-hours`` and ``--ci-wait-hours``, 4 hours each by default). A CI wait reads on the pull
+request's GitHub events, or after a timeout (``ci_events``, #795). Exit codes: 0 merge decision, 1 stop, 3 waiting or a
 worktree hold, 2 configuration error (``BeltConfigError``, including ``gh_unsuitable``, #744, and
 ``claude_unsuitable``, #781).
 
@@ -117,10 +118,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import agent_render, testing_contracts, verify_sequence
+from . import agent_render, ci_events, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
-from .controller import Controller, ControllerError
+from .controller import Controller, ControllerError, demanding_roots
+from .mergeprovenance import ControllerReview
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
 WAIT_CATEGORIES = ("INFRA_WAIT", "CI_WAIT")  # controller error categories that mean "wait", not "refused" (#667)
@@ -259,7 +261,7 @@ class Ports:
     merge: Any  # decide(pr_number, head_sha) -> merge-decision verdict dict
 
 
-# harness name -> factory(project, state_dir=...) -> Ports. ``state_dir`` is the belt's own state
+# harness name -> factory(project, state_dir=..., review_source=...) -> Ports. ``state_dir`` is the belt's own state
 # directory, where an adapter keeps what it must remember across processes (run ids it launched).
 # Adapter modules register themselves (see the import at the end).
 ADAPTERS: dict[str, Callable[..., Ports]] = {}
@@ -468,7 +470,9 @@ class Belt:
                  preflight: Callable[[str, Path], dict] = agent_render.validate,
                  strategy: Callable[..., tuple[dict, dict]] = testing_contracts.resolve_strategy,
                  sleep: Callable[[float], None] = time.sleep,
-                 max_observe_polls: int = 60, max_ci_polls: int = 60,
+                 clock: Callable[[], float] = time.monotonic,
+                 worker_wait_seconds: float = 1800.0, ci_wait_seconds: float = 1800.0,
+                 listen: ci_events.Start | None = None,
                  changed_paths: Callable[[Path, str, str], list[str]] = git_changed_paths,
                  descends: Callable[[Path, str, str], bool] | None = None,
                  at_head: Callable[[Path, str], bool] | None = None,
@@ -479,7 +483,9 @@ class Belt:
         self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
         self.harness, self.project, self.state_dir = harness, Path(project), Path(state_dir)
         self.preflight, self.strategy, self.sleep = preflight, strategy, sleep
-        self.max_observe_polls, self.max_ci_polls = max_observe_polls, max_ci_polls
+        self.clock = clock
+        self.worker_wait_seconds, self.ci_wait_seconds = worker_wait_seconds, ci_wait_seconds
+        self.events = ci_events.CiEvents(listen, clock=clock, sleep=sleep, poll_seconds=POLL_SECONDS)
         self.changed_paths = changed_paths
         self.descends, self.at_head = descends or _git_descends, at_head or _git_at_head
         self._empty_schedule: tuple | None = None  # what the last schedule that returned nothing saw (#746)
@@ -489,10 +495,10 @@ class Belt:
 
     @property
     def lease_ttl_seconds(self) -> int:
-        """How long a milestone lease lasts: the whole worker wait (the same poll count the belt waits for) plus
+        """How long a milestone lease lasts: the whole worker wait (the time limit the belt waits for) plus
         ``LEASE_MARGIN_SECONDS`` to stop the worker and request verification. The controller expires a lease
         past its TTL and refuses its checkpoint and verification request, and the belt never renews one."""
-        return math.ceil(self.max_observe_polls * POLL_SECONDS) + LEASE_MARGIN_SECONDS
+        return math.ceil(self.worker_wait_seconds) + LEASE_MARGIN_SECONDS
 
     # -- entry --------------------------------------------------------------
     def run(self, feature_id: str) -> RunResult:
@@ -869,16 +875,18 @@ class Belt:
 
     def _poll_worker(self, run: dict) -> dict | None:
         self._worker_note = None
-        for i in range(self.max_observe_polls):
+        deadline = self.clock() + self.worker_wait_seconds
+        while True:
             obs = self.implementer.observe(run)
             self._worker_note = obs.get("waiting_on")  # an adapter's own reason for a run it cannot settle
             if obs.get("state") != "running":
                 return obs
             if self._worker_note:  # waiting on the owner, not on the clock
                 return None
-            if i + 1 < self.max_observe_polls:
-                self.sleep(POLL_SECONDS)
-        return None
+            left = deadline - self.clock()
+            if left <= 0:
+                return None
+            self.sleep(min(POLL_SECONDS, left))
 
     # -- repair (#746) ------------------------------------------------------------
     def _defects_stop(self, summary: str, defects: list) -> RunResult:
@@ -1351,28 +1359,34 @@ class Belt:
             seen["receipt"] = self.ci.observe(repo, number)
             return seen["receipt"]
 
-        for i in range(self.max_ci_polls):
-            res = self.ctl.observe_ci(self.fid, pr_number=pr, observer=observer)
-            if res.get("admitted"):
-                return None
-            diagnostic = str(res.get("diagnostic") or "")  # already redacted by the controller
-            if res.get("observed_state") == "failed":
-                if not (res.get("result") or {}).get("ignored"):
-                    return self._ci_failed(self.ctl.get_feature(self.fid), pr, seen["receipt"])
-                diagnostic = (f"CI answered for head {str(seen['receipt'].get('head'))[:12]}, "
-                              f"the feature's head is {f['head_sha'][:12]}")
-            broken = res.get("unrecognised_error") or res.get("observed_state") == "auth_error"
-            unreadable = unreadable + 1 if broken else 0
-            if unreadable >= CI_READ_ERROR_LIMIT:  # #744: a broken reader is not pending CI
-                return self._stop(
-                    "owner_decision", None,
-                    f"CI for PR #{pr} cannot be read ({unreadable} consecutive failed reads): {diagnostic}",
-                    "fix what the CI reader reports (the gh installation, authentication or access), "
-                    "then run apipe run again",
-                    {"stop": "ci_unreadable", "pr_number": pr, "observed_state": res.get("observed_state"),
-                     "observations": unreadable, "diagnostic": diagnostic})
-            if i + 1 < self.max_ci_polls:
-                self.sleep(POLL_SECONDS)
+        deadline = self.clock() + self.ci_wait_seconds
+        with self.events.waiting(str(f.get("repository") or ""), pr, self.ci_wait_seconds) as wait:
+            while True:  # an event or a timeout, then a read; the read decides
+                res = self.ctl.observe_ci(self.fid, pr_number=pr, observer=observer)
+                if res.get("admitted"):
+                    return None
+                diagnostic = str(res.get("diagnostic") or "")  # already redacted by the controller
+                if res.get("observed_state") == "failed":
+                    if not (res.get("result") or {}).get("ignored"):
+                        wait.close()  # the fix worker is not part of this wait
+                        return self._ci_failed(self.ctl.get_feature(self.fid), pr, seen["receipt"])
+                    diagnostic = (f"CI answered for head {str(seen['receipt'].get('head'))[:12]}, "
+                                  f"the feature's head is {f['head_sha'][:12]}")
+                broken = res.get("unrecognised_error") or res.get("observed_state") == "auth_error"
+                unreadable = unreadable + 1 if broken else 0
+                if unreadable >= CI_READ_ERROR_LIMIT:  # #744: a broken reader is not pending CI
+                    return self._stop(
+                        "owner_decision", None,
+                        f"CI for PR #{pr} cannot be read ({unreadable} consecutive failed reads): {diagnostic}",
+                        "fix what the CI reader reports (the gh installation, authentication or access), "
+                        "then run apipe run again",
+                        {"stop": "ci_unreadable", "pr_number": pr, "observed_state": res.get("observed_state"),
+                         "observations": unreadable, "diagnostic": diagnostic})
+                left = deadline - self.clock()
+                if left <= 0:
+                    break
+                # a broken read is retried soon also when its state says "pending" (an unrecognised error)
+                wait.pause(left, soon=bool(broken) or res.get("observed_state") not in ("pending", "passed", "failed"))
         why = f"CI for PR #{pr} is still pending"
         return RunResult("waiting", waiting_on=f"{why}; last diagnostic: {diagnostic}" if diagnostic else why)
 
@@ -1701,6 +1715,9 @@ class Belt:
         if pr is None:
             return self._no_pr()
         head = f["head_sha"]
+        unsigned = self._signature_stop(f)
+        if unsigned is not None:
+            return unsigned
         tried = self.st.get("no_verdict") or {}
         tries = tried["tries"] if tried.get("head") == head else 0
         if tries >= REVIEW_TRIES:
@@ -1729,6 +1746,26 @@ class Belt:
             defects=r.get("defects") or None, review_content=r.get("review_content", ""),
             expected_revision=f["revision"], idempotency_key=self._key("review", head, f["revision"]))
         return None
+
+    def _signature_stop(self, f: dict) -> RunResult | None:
+        """#794: the belt cannot sign. Where a signed verdict is demanded it stops before a reviewer starts."""
+        targeted = f.get("qa_state") == "TARGETED_REVIEW"
+        kind = "targeted_verification" if targeted else "review_verdict"
+        if not demanding_roots(kind, root=getattr(self.ctl, "root", None), worktree=f.get("canonical_worktree")):
+            return None
+        head = f["head_sha"]
+        command = (f"apipe controller verify-targeted --feature {self.fid} --head-sha {head} --reviewer <original "
+                   f"reviewer> [--passed]" if targeted else
+                   f"apipe controller record-review --feature {self.fid} --head-sha {head} --verdict <verdict> "
+                   f"--reviewer <signer>") + " --idempotency-key <key>"
+        return self._stop(
+            "owner_decision", None,
+            f"approvals.require_signature lists review_verdict, so the belt records no QA verdict on head {head[:12]}",
+            f"review head {head} (qa-judge), then: {command} --print-payload > payload.json; the owner signs it "
+            f"(ssh-keygen -Y sign -n apipe-approval); run the same command with --signature-file payload.json.sig "
+            f"instead of --print-payload; then run apipe run again. If a worker of this feature ran under apipe run, "
+            f"that command is refused with worktree_writer_unverified (the worktree hold of #168) and there is no "
+            f"supported way to record the verdict: review and merge this PR outside the controller receipt")
 
     def _no_verdict_stop(self, head: str, tries: int, why: str) -> RunResult:
         spent = tries >= REVIEW_TRIES
@@ -1775,10 +1812,6 @@ def run_cli(args: Any) -> int:
         supervisor.close()
 
 
-def _polls(hours: float) -> int:
-    return max(1, math.ceil(float(hours) * 3600 / POLL_SECONDS))
-
-
 def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -> int:
     import sys
 
@@ -1816,11 +1849,14 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
         worker_hours = getattr(args, "worker_wait_hours", DEFAULT_WAIT_HOURS)
         ci_hours = getattr(args, "ci_wait_hours", DEFAULT_WAIT_HOURS)
         ports = factory(project, state_dir=state_dir, spawn=supervised_spawn(controller),
-                        worker_wait_seconds=float(worker_hours) * 3600)
+                        worker_wait_seconds=float(worker_hours) * 3600,
+                        review_source=ControllerReview(args.db.resolve(), args.feature,
+                                                       root=getattr(controller, "root", None)))  # #794
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir,
-                    preflight=lambda *_: report, max_observe_polls=_polls(worker_hours),
-                    max_ci_polls=_polls(ci_hours), hold_note=HOLD_LIMIT, quota=quota_from_env())
+                    preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
+                    ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
+                    hold_note=HOLD_LIMIT, quota=quota_from_env())
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import listen_guard
 import tree_audit
 from agentic_pipeline import graph_view as _graph_view
 
@@ -144,6 +145,7 @@ def make_git_repo(tmp_path):
 
 _tree_audit = tree_audit.TreeAudit(Path(__file__).resolve().parents[1])
 _tree_audit.install()
+listen_guard.install()
 
 
 def _fail_on_tree_writes() -> None:
@@ -160,6 +162,13 @@ def _fail_on_tree_writes() -> None:
 def _real_tree_untouched():
     yield
     _fail_on_tree_writes()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_listener():
+    yield
+    if started := listen_guard.drain():
+        pytest.fail("started a real gh event listen:\n" + "\n".join(started), pytrace=False)
 
 
 # --- Shared projection of this repository's own graph ------------------------
