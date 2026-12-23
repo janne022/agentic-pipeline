@@ -47,6 +47,7 @@ Visual check: after building UI, open the page in the built-in browser (desktop
 app) at phone and desktop widths, check console errors, and report what you
 checked. If the browser tools are absent (CLI), say so in the report instead of
 claiming visual verification.
+`apipe ux-report` counts flow steps and surface clutter (advisory).
 
 Final message: what changed (files), the tests you ran with their counts, what
 you could not verify, and the head SHA you pushed.
@@ -76,8 +77,6 @@ unless asked (`apipe graph build --repo <repo>`).
 
 ## Efficient tool use
 
-Output you read is context you pay for.
-
 - **Search with the Grep tool, not shell `grep`/`find`.** Use
   `output_mode: "content"` with `-C` and `head_limit`, or `files_with_matches`.
   Then Read the lines you need with `offset`/`limit`. No `grep -A40` dumps, no
@@ -89,11 +88,11 @@ Output you read is context you pay for.
   returns a bounded summary; raise `max_bytes` if you must. Where they are
   absent, run the plain command and keep its output short.
   - `wsl_pytest(worktree, args)`: pytest in the WSL runner on a snapshot of the
-    worktree; counts, failing ids, traceback tails. Not `wsl ... pytest | tail`.
+    worktree; counts, failing ids, traceback tails.
   - `pr_state(worktree, pr)`: head/base, local HEAD match, mergeability,
     required and other checks, acceptance tick counts, last qa-judge verdict.
   - `ci_failure(worktree, pr_or_run)`: failed jobs with only the pytest
-    summary, failure tails and gate findings. Not `gh run view --log-failed`.
+    summary, failure tails and gate findings.
   - `run_gates(worktree, base, pr=...)`: every diff gate; passes by name,
     findings only for the rest.
   - `diff_summary(worktree, base)`: `--stat` plus hunk headers per file; then
