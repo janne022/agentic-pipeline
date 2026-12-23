@@ -5,6 +5,8 @@ title: "Writing requirements the pipeline can check"
 status: current
 covers:
   - src/agentic_pipeline/spec_lint.py
+  - src/agentic_pipeline/testing_contracts.py
+  - src/agentic_pipeline/pytest_plugin/apipe_cases.py
 file_hashes:
   - 750120cf2cfa src/agentic_pipeline/spec_lint.py
 fingerprint: sha256:c1200ea6943fe41c824b762478c50b73f4d4bfe7031225be4458683d20257d3a
@@ -54,6 +56,8 @@ apipe spec lint tests/v2/fixtures/spec_lint_clean.json
 | description "Reads should be fast." | `vague-term` |
 | invariant `verification` set to something outside the method list | `invariant-no-method` |
 | a milestone `case_ids` entry no coverage row links | `orphan-acceptance-case` |
+| a demanded layer in which the milestone has no case | `layer-without-cases` |
+| a stated `contract_sha256` that differs from the computed hash | `contract-hash-mismatch` |
 
 ## How the rules decide
 
@@ -62,7 +66,7 @@ Heuristics are conservative; a finding is a prompt, not a verdict.
 - `transition-no-failure-mode` first uses the schema: a milestone with a
   `db`, `api`, `auth` or `controller` surface marks its requirements and
   invariants as state changes. As a fallback it matches mutation verbs (create,
-  update, delete, persist, approve, submit, merge, remove) in the text. The
+  update, delete, persist, approve, submit, transition, write, merge, remove) in the text. The
   message says `schema` or `keyword`.
 - `requirement-no-negative-case` accepts a case that is a milestone failure case
   or whose id contains reject, deny, forbid, refus, invalid, unauthorized, fail,
