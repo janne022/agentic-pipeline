@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import tree_audit
 from agentic_pipeline import graph_view as _graph_view
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -137,6 +138,28 @@ def make_git_repo(tmp_path):
         return repo
 
     return _make
+
+
+# --- No writes into the real source tree (#680) -------------------------------
+
+_tree_audit = tree_audit.TreeAudit(Path(__file__).resolve().parents[1])
+_tree_audit.install()
+
+
+def _fail_on_tree_writes() -> None:
+    written = _tree_audit.drain()
+    if written:
+        pytest.fail(
+            "wrote into the real source tree (other tests read and build it); "
+            "work on a copy in tmp_path:\n" + "\n".join(written),
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
+def _real_tree_untouched():
+    yield
+    _fail_on_tree_writes()
 
 
 # --- Shared projection of this repository's own graph ------------------------

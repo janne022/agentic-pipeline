@@ -8,6 +8,7 @@ fixed. After fixing, run ``python tests/test_types.py --write-baseline``.
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,11 +27,11 @@ HEADER = (
 LINE = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: .*\[(?P<code>[a-z-]+)\]$")
 
 
-def run_mypy(*files: str) -> ratchet.Found:
+def run_mypy(*files: str, root: Path = ROOT) -> ratchet.Found:
     with tempfile.TemporaryDirectory() as cache:
         proc = subprocess.run(
             [sys.executable, "-m", "mypy", "--cache-dir", cache, "--no-error-summary", *files],
-            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
+            cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
         )
     assert proc.returncode in (0, 1), proc.stdout + proc.stderr
     items: list[tuple[str, str, int]] = []
@@ -39,7 +40,7 @@ def run_mypy(*files: str) -> ratchet.Found:
         m = LINE.match(line)
         if m:
             items.append((m["code"], m["file"], int(m["line"])))
-    return ratchet.collect(ROOT, items)
+    return ratchet.collect(root, items)
 
 
 def test_types_match_baseline() -> None:
@@ -47,14 +48,15 @@ def test_types_match_baseline() -> None:
     assert not problems, "\n".join(problems)
 
 
-def test_deliberate_type_error_fails() -> None:
-    probe = ROOT / "src" / "agentic_pipeline" / "_tmp_type_probe.py"
-    probe.write_text("def f(x):\n    return x\n", encoding="utf-8")
-    try:
-        found = run_mypy(probe.relative_to(ROOT).as_posix())
-    finally:
-        probe.unlink()
-    assert any(r == "no-untyped-def" and f == "src/agentic_pipeline/_tmp_type_probe.py" for r, f, _ in found)
+def test_deliberate_type_error_fails(tmp_path: Path) -> None:
+    # On a copy: other tests build and read the real src/ at the same time (#680).
+    package = "src/agentic_pipeline"  # g0:allow:secrets #680 package path, not a secret
+    shutil.copy(ROOT / "pyproject.toml", tmp_path)
+    shutil.copytree(ROOT / package, tmp_path / package, ignore=shutil.ignore_patterns("__pycache__"))
+    probe = f"{package}/_tmp_type_probe.py"
+    (tmp_path / probe).write_text("def f(x):\n    return x\n", encoding="utf-8")
+    found = run_mypy(probe, root=tmp_path)
+    assert any(r == "no-untyped-def" and f == probe for r, f, _ in found)
     assert ratchet.diff(found, ratchet.load(BASELINE))
 
 

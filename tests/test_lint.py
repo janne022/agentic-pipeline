@@ -8,6 +8,7 @@ file only shrinks. After fixing, run ``python tests/test_lint.py --write-baselin
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -27,17 +28,17 @@ HEADER = (
 )
 
 
-def run_ruff(*paths: str) -> ratchet.Found:
+def run_ruff(*paths: str, root: Path = ROOT) -> ratchet.Found:
     proc = subprocess.run(
         [sys.executable, "-m", "ruff", "check", "--no-cache", "--output-format", "json", *paths],
-        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
+        cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert proc.returncode in (0, 1), proc.stderr
     items = [
-        (item["code"], Path(item["filename"]).resolve().relative_to(ROOT).as_posix(), item["location"]["row"])
+        (item["code"], Path(item["filename"]).resolve().relative_to(root.resolve()).as_posix(), item["location"]["row"])
         for item in json.loads(proc.stdout)
     ]
-    return ratchet.collect(ROOT, items)
+    return ratchet.collect(root, items)
 
 
 def test_lint_matches_baseline() -> None:
@@ -46,12 +47,12 @@ def test_lint_matches_baseline() -> None:
 
 
 def test_deliberate_finding_fails(tmp_path: Path) -> None:
-    bad = ROOT / "tests" / "_tmp_lint_probe.py"
+    # On a copy: other tests read and build the real tree at the same time (#680).
+    shutil.copy(ROOT / "pyproject.toml", tmp_path)
+    bad = tmp_path / "tests" / "_tmp_lint_probe.py"
+    bad.parent.mkdir()
     bad.write_text("import os\nopen('x')\n", encoding="utf-8")
-    try:
-        found = run_ruff(str(bad))
-    finally:
-        bad.unlink()
+    found = run_ruff("tests/_tmp_lint_probe.py", root=tmp_path)
     rules = {rule for rule, _, _ in found}
     assert {"F401", "PLW1514"} <= rules
     assert ratchet.diff(found, ratchet.load(BASELINE))
