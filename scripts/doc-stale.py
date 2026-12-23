@@ -148,7 +148,7 @@ def _is_template(path):
 
 # Below docs/. By path, not by a front-matter key: a document cannot exempt itself.
 _RECORD = re.compile(r"(decisions|releases)/[^/]+|pipeline-v2/(p\d+-testing|progress|program|"
-                     r"execution-briefs|inventory|testing-extension|decisions)\.md")
+                     r"execution-briefs|inventory|testing-extension|decisions|rfc)\.md")
 
 
 def _is_record(path, root="."):

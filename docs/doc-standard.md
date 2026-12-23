@@ -91,7 +91,7 @@ records, and refuses a doc with no `covers:` or with a covered file that does no
 | `UNPINNED` | no fingerprint yet — run `--stamp` |
 | `BROKEN` | a covered file does not exist (renamed or deleted) |
 | `NOFILES` | declares no `covers:` — a doc that cannot be checked |
-| `exempt` | a record of the past with no `covers:`: `docs/decisions/`, `docs/releases/`, and the records of the Pipeline 2.0 program in `docs/pipeline-v2/` (`p<n>-testing.md`, `progress.md`, `program.md`, `execution-briefs.md`, `inventory.md`, `testing-extension.md`, `decisions.md`); not checked |
+| `exempt` | a record of the past with no `covers:`: `docs/decisions/`, `docs/releases/`, and the records of the Pipeline 2.0 program in `docs/pipeline-v2/` (`p<n>-testing.md`, `progress.md`, `program.md`, `execution-briefs.md`, `inventory.md`, `testing-extension.md`, `decisions.md`, `rfc.md`); not checked |
 | `template` | not a doc: a file named `_template.md`. Never checked, never stamped |
 
 Four properties, each covered by a test in `tests/test_doc_stale.py`:

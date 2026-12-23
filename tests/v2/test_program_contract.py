@@ -36,8 +36,6 @@ def test_quality_extension_is_not_discarded():
 def test_readable_copy_preserves_original_requirements_and_identifiers():
     original = gzip.decompress((DOCS / 'rfc.original.md.gz').read_bytes()).decode()
     readable = (DOCS / 'rfc.md').read_text()
-    # doc-stale front matter (#483) is metadata, not part of the document.
-    readable = re.sub(r'\A---\n.*?\n---\n\n', '', readable, count=1, flags=re.S)
     readable = re.sub(r'^Repository note:.*\n\n', '', readable, count=1, flags=re.M)
     readable = re.sub(r' // g0:allow:secrets docs/pipeline-v2/program.md public (?:event|rejection) enum, not a credential', '', readable)
     readable = readable.replace('```jsonc\n', '```json\n', 1)

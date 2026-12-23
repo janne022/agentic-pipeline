@@ -1,19 +1,7 @@
----
-doc_id: pipeline-v2-rfc
-kind: reference
-title: "Hermes Engineering Pipeline 2.0"
-status: current
-covers:
-  - docs/pipeline-v2/rfc.original.md.gz
-file_hashes:
-  - 2437d025c03b docs/pipeline-v2/rfc.original.md.gz
-fingerprint: sha256:409d8a644dbc33801d14f76c8c79881f283885ce5c883d7a99f735d98d482027
----
-
 # Hermes Engineering Pipeline 2.0
 ## Executable Acceptance, Milestone Workers, Adaptive Models, and Evidence-Gated Delivery
 
-Repository note: the untouched supplied document is archived in `rfc.original.md.gz`. This readable copy adds only this note, front matter, JSONC highlighting for an annotated example, and six explicit secret-scanner annotations on public enum strings. Requirements and identifiers are unchanged; the pipeline's security gate is not weakened.
+Repository note: the untouched supplied document is archived in `rfc.original.md.gz`. This readable copy adds only this note, JSONC highlighting for an annotated example, and six explicit secret-scanner annotations on public enum strings. Requirements and identifiers are unchanged; the pipeline's security gate is not weakened.
 
 **Status:** Proposed architecture and implementation mandate for the GPT-6.1 Sol planner  
 **Prepared:** 16 October 2026  
