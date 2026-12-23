@@ -67,9 +67,8 @@ Emil Kowalski's skills are vendored; do not edit them.
 
 Core rules are in the "Pipeline rules" block below. Additions:
 
-1. **Labels and tickets.** After opening a PR, run
-   `uv run apipe labels apply --pr <n> --apply` (`docs/labels.md`). To hand
-   over to a subagent, write a ticket and run `apipe ticket brief`
+1. **Labels and tickets.** CI labels a pull request (`docs/labels.md`). To
+   hand over to a subagent, write a ticket and run `apipe ticket brief`
    (`docs/tickets.md`).
 2. **PR body.** Gates `pr-checklist`, `decision-citation`; decisions:
    `.apipe/decisions.json`.
