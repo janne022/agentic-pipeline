@@ -10,7 +10,7 @@ covers:
   - tests/test_labels_propose.py
   - .github/workflows/labels.yml
   - tests/test_labels_workflow.py
-fingerprint: sha256:016be9b6f8653b4744aa7c11ad17b16674c49e45f0c62b46b3e1a18e1ad86f8f
+fingerprint: sha256:ab8ae05daed5fd7467ff76aa3ebb9470d3738ee72e391e6de65e1cb38037cd77
 ---
 
 `apipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
@@ -63,16 +63,17 @@ The job has `pull-requests: write` in a public repository, so:
 
 - It runs on a GitHub-hosted runner (`ubuntu-latest`), not on the self-hosted runner, which persists and runs code of pull requests.
 - `actions/checkout` and `astral-sh/setup-uv` are pinned by full commit SHA.
-- It runs on `pull_request_target`: the workflow is the default branch's copy, which a PR cannot change.
+- It runs on `pull_request`, because GitHub restricts `pull_request_target` on public repositories. The workflow file therefore comes from the pull request's merge commit, and a branch in this repository can change it. That gives nobody a new power: whoever can push a branch here can already add a workflow with a write token.
 - It checks out the default branch, never the PR, and keeps no git credentials. The code, the lock file and `.apipe/labels.yaml` are the default branch's, so a PR's own taxonomy change takes effect after merge. The PR is read through the REST API (title, labels, changed file names).
 - The only PR value the workflow expands is the number. The title is printed by the command with the runner's workflow commands switched off.
-- PRs from forks are skipped.
+- PRs from forks are skipped, and so are runs that Dependabot triggers: their token is read-only.
 - Only the labelling step gets the token in its environment. The two pinned actions receive it as their default input.
 
 What remains:
 
 - The dependencies locked in the default branch's `uv.lock` are installed and run in the job, in the step that has the token.
 - A label a person removed comes back on the next event if the title or paths still infer it.
+- GitHub starts no `pull_request` run while the PR has a merge conflict, so it is not labelled until the conflict is resolved.
 
 `apply` only adds: a label a person added stays and a second run writes nothing. A label the repo does not have fails the job; run `sync --apply`. There is no loop: the workflow has no `labeled` trigger, and GitHub starts no workflow for events made with the job's token.
 
@@ -131,3 +132,4 @@ scripts/doc-stale.py --stamp docs/labels.md
 |------|--------|
 | 2026-11-21 | Initial version. |
 | 2026-12-23 | CI labels pull requests (`labels.yml`, #469). |
+| 2026-12-23 | `labels.yml` runs on `pull_request`: GitHub restricts `pull_request_target` here. |
