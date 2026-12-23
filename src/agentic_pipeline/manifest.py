@@ -184,7 +184,7 @@ _ARCH_ENTRY_KEYS = {
     "forbidden": ("name", "from", "to", "reason"),
     "independent": ("name", "groups", "reason"),
 }
-_ARCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_ARCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
 def _arch_globs(val: Any, where: str, errors: list[str]) -> tuple[str, ...] | None:

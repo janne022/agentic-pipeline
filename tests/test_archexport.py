@@ -56,16 +56,13 @@ def test_untranslatable_glob_names_contract_and_glob(tmp_path):
     assert "'no-tests-in-app'" in msg and "'app/*_view.py'" in msg
 
 
-def test_layer_with_two_globs_is_refused_not_dropped(tmp_path):
+def test_layer_with_two_globs_is_expressed_in_both_tools(tmp_path):
     spec = _spec_with(tmp_path, """  layers:
     - {name: top, paths: ["pkg/a/**", "pkg/b/**"]}
     - {name: low, paths: ["pkg/c/**"]}
 """)
-    with pytest.raises(archexport.ExportError) as exc:
-        archexport.export(spec, "import-linter")
-    assert "'top'" in exc.value.errors[0]
-    # dependency-cruiser takes any number of globs per layer.
-    assert "pkg/a(?:/.*)?|pkg/b(?:/.*)?" in archexport.export(spec, "dependency-cruiser")
+    assert 'forbidden_modules = ["pkg.a", "pkg.b"]' in archexport.export(spec, "import-linter")
+    assert "pkg/a|pkg/b" in archexport.export(spec, "dependency-cruiser")
 
 
 @pytest.mark.parametrize(("glob", "module"), [
