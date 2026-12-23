@@ -585,11 +585,12 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     return path
 
 
-# Every PR template apipe has written since the rename (SHA-256, LF line ends);
-# nothing was published before it. A file with one of these was not changed by
-# the target and may be replaced. When the template changes, ADD the new hash;
-# never remove one.
+# Every PR template this tool has published or written since (SHA-256, LF line
+# ends), v0.1.0 from before the rename included. A file with one of these was not
+# changed by the target and may be replaced. When the template changes, ADD the
+# new hash; never remove one.
 PR_TEMPLATE_SHA256 = (
+    "35decce7f40ce8a1f12e1f9a157b85f15a6853ba7c9c06e4a9d1630611a226fb",  # g0:allow:secrets #766 v0.1.0
     "8df4f6b2acaf4633cf103da01c884d28cbd45ae8e2438f37af4255059ef8c2ac",  # g0:allow:secrets #786 before #469
     "84a3ac886c5317c299099ae5c410c12a238f8725264d2c6886861bb771f1f688",  # g0:allow:secrets #786 since #469
 )
@@ -610,29 +611,43 @@ def _seal_holds(data: bytes) -> bool:
 
 
 def _replace_unchanged(path: Path, new: bytes, is_station: Callable[[bytes], bool],
-                       force: bool) -> bool:
+                       force: bool, dry_run: bool = False) -> bool:
     """Write `new` to `path` unless the target changed the file; False when it
     was kept. `new` and what `is_station` receives have LF line ends, so a CRLF
-    checkout is not an edit."""
+    checkout is not an edit. `dry_run` answers the same without writing."""
     if path.is_file():
         old = path.read_bytes().replace(b"\r\n", b"\n")
         if old == new:
             return True
         if not force and not is_station(old):
             return False
-    path.write_bytes(new)
+    if not dry_run:
+        path.write_bytes(new)
     return True
 
 
-def _write_proposal(path: Path, text: str, force: bool) -> bool:
+def _write_proposal(path: Path, text: str, force: bool, dry_run: bool = False) -> bool:
     body = text.encode("utf-8")
     return _replace_unchanged(
-        path, _seal(body), lambda old: old == body or _seal_holds(old), force)
+        path, _seal(body), lambda old: old == body or _seal_holds(old), force, dry_run)
 
 
-def _kept_note(repo_root: Path, path: Path) -> str:
+def write_manifest_proposal(repo_root: Path, gate_source: "GateSource | None" = None, *,
+                            force: bool = False, dry_run: bool = False) -> tuple[Path, bool]:
+    """(path, written) of `.apipe/pipeline.yaml.proposed`, for `apipe init` and
+    `apipe install claude`: a file the target changed is kept unless `force`."""
+    path = Path(repo_root) / ".apipe" / "pipeline.yaml.proposed"
+    text = propose_manifest_yaml(repo_root, gate_source)
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    return path, _write_proposal(path, text, force, dry_run)
+
+
+def kept_note(repo_root: Path, path: Path, command: str = "apipe init") -> str:
+    """The line for a file that was kept; `command` is what the user just ran."""
     return (f"kept {path.relative_to(repo_root).as_posix()}: it is not a version apipe "
-            "wrote; `apipe init --force` replaces it")
+            f"wrote; to renew only this file, delete it and run `{command}` "
+            f"(`{command} --force` also replaces other changed files)")
 
 
 def _pr_template_text() -> str:
@@ -682,10 +697,8 @@ def init_repo(repo_root: Path, gate_source: "GateSource | None" = None,
     the PR template is kept when the target changed it, unless `force`."""
     repo_root = Path(repo_root).resolve()
     release = gate_source is not None and gate_source.mode == "release"
-    proposal = propose_manifest_yaml(repo_root, gate_source)
-    proposed_path = repo_root / ".apipe" / "pipeline.yaml.proposed"
-    proposed_path.parent.mkdir(parents=True, exist_ok=True)
-    proposal_written = _write_proposal(proposed_path, proposal, force)
+    proposed_path, proposal_written = write_manifest_proposal(
+        repo_root, gate_source, force=force)
 
     vendored = [] if release else vendor_pipeline(repo_root)
     template = _pr_template_path(repo_root)
@@ -705,19 +718,22 @@ def init_repo(repo_root: Path, gate_source: "GateSource | None" = None,
     print(proposal_summary(repo_root))
     if labels_proposed is not None:
         print(f"proposed labels: {labels_proposed}" if labels_written
-              else _kept_note(repo_root, labels_proposed))
+              else kept_note(repo_root, labels_proposed))
         print("review and tailor it, commit as .apipe/labels.yaml, "
               "then run `apipe labels sync --apply`")
     print(f"proposed manifest: {proposed_path}" if proposal_written
-          else _kept_note(repo_root, proposed_path))
+          else kept_note(repo_root, proposed_path))
     print("review it, then commit as .apipe/pipeline.yaml")
     if release:
-        print(f"gate_source: release {gate_source.version} (sha256 pinned); "
+        rel = proposed_path.relative_to(repo_root).as_posix()
+        pin = ("sha256 pinned" if proposal_written or gate_source.sha256 in _read_text(proposed_path)
+               else f"the sha256 was not recorded in {rel}, which was kept")
+        print(f"gate_source: release {gate_source.version} ({pin}); "
               "skipped vendoring: gate code comes from the pinned wheel, not this tree")
     else:
         print(f"vendored {len(vendored)} files into .apipe/pipeline/")
     print(f"PR template: {template}" if template_written
-          else _kept_note(repo_root, template))
+          else kept_note(repo_root, template))
     print(
         f"gitignore: {ARTIFACTS_GITIGNORE_ENTRY} and {PYCACHE_GITIGNORE_ENTRY} "
         f"ignored in {gitignore}"
