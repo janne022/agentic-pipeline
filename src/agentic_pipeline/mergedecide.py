@@ -403,7 +403,9 @@ def _check_review(
 
 
 #: A verdict line counts even inside a code fence or span, where ``mergereview`` reads no sign.
-_REQUEST_CHANGES_LINE = re.compile(r"(?im)^[\s>*_`-]*VERDICT[\s*_`]*:[\s*_`]*REQUEST[ _-]?CHANGES")
+_REQUEST_CHANGES_LINE = re.compile(r"(?im)^[\s>*_`#-]*VERDICT[\s*_`]*:[\s*_`]*REQUEST[ _-]?CHANGES")
+#: ``mergereview.CITATION_RE`` reads no SHA wrapped in underscores (``\b``); a negative comment must not hide so.
+_CITED_SHA = re.compile(r"(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])")
 
 
 def _check_controller_review(
@@ -420,7 +422,7 @@ def _check_controller_review(
         body = comment.get("body")
         if not isinstance(body, str):
             raise ReviewGhError(f"comment {comment.get('id')} has no readable body")
-        if (mergereview.names_head(mergereview.CITATION_RE.findall(body.lower()), head)
+        if (mergereview.names_head(_CITED_SHA.findall(body.lower()), head)
                 and (mergereview.verdict_sign(body) == "negative" or _REQUEST_CHANGES_LINE.search(body))):
             blocking.append((comment.get("user") or {}).get("login") or "unknown")
     if blocking:
