@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -219,6 +220,8 @@ def test_restarting_the_belt_reports_the_hold_and_starts_no_second_worker(rig):
     first = r.run(args={"worker_wait_hours": 0.00002})
     assert first.returncode == 3, first.stdout + first.stderr
     assert "WAITING" in first.stdout and "#168" in first.stdout  # leaving now leaves the hold: say so
+    # the run may leave before the worker process has got as far as counting itself (worker.pid comes after that)
+    _wait_for((r.scratch / "worker.pid").exists, "the hanging worker never wrote worker.pid")
     assert r.worker_calls == 1
     second = r.run(args={"worker_wait_hours": 0.00002})
     assert second.returncode == 3, second.stdout + second.stderr
@@ -298,6 +301,14 @@ def _wait_for(done, what: str) -> None:
         time.sleep(0.05)
 
 
+def _verifier_pid_recorded(db: Path, worktree: Path) -> bool:
+    """Whether the run has stored the verifier's pid; it does so after the spawn, so the verifier may run first."""
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        rows = conn.execute("SELECT metadata_json FROM verification_runs WHERE canonical_worktree = ?",
+                            (str(worktree.resolve()),)).fetchall()
+    return any("pid" in json.loads(row[0]) for row in rows)
+
+
 def test_a_run_killed_during_verification_starts_no_worker_while_the_verifier_lives(rig):
     """#818 F2: the reservation lapses, the orphaned verifier does not."""
     r = rig(_one_milestone(), [FIRST, REPAIR], reviews=["REQUEST_CHANGES", "APPROVE"])
@@ -312,6 +323,8 @@ def test_a_run_killed_during_verification_starts_no_worker_while_the_verifier_li
         try:
             _wait_for(lambda: (pid_file.exists() and pid_file.read_text()) or first.poll() is not None,
                       "the verification never started")
+            _wait_for(lambda: _verifier_pid_recorded(r.db, r.repo) or first.poll() is not None,
+                      "verification_runs.metadata_json never held the verifier's pid for this worktree")
         finally:
             first.kill()
             first.wait(timeout=60)
