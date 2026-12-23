@@ -6,8 +6,8 @@ status: current
 covers:
   - tests/conftest.py
 file_hashes:
-  - 3dbb52d05464 tests/conftest.py
-fingerprint: sha256:a4e7bc76b2c444b9fa4e8468f1c9596cbd39e258e3c78a6474512c1bd52e36d7
+  - ab86979ca034 tests/conftest.py
+fingerprint: sha256:f552cb21112d5f22c89a3a72c02d00e8f24c92a0537b6338ca03f9ab284447ed
 ---
 
 A consolidated record of the test-suite timing measurements taken for issue #128
@@ -93,9 +93,11 @@ The full suite is `uv run pytest -q`. `AGENTS.md` puts it at about 25 minutes on
 Linux, of which the first graph index build is about 9 minutes. Linux CI is
 authoritative; some tests need bash/WSL and fail on a plain Windows host.
 
-Tests that project the real repository (the `tests/test_graph_*` modules) trigger the
-index build on first use and are the expensive ones. For a change outside the graph
-code, select by file or `-k` instead of running them.
+Tests that project the real repository (the `tests/test_graph_*.py` and
+`tests/test_repo_graph*.py` files directly under `tests/`) are the expensive ones: a
+run that collects any of them builds or refreshes the index once at session start, and
+a run that collects none does not. For a change outside the graph code, select by file
+or `-k` instead of running them.
 
 ## Known limitations
 
