@@ -25,14 +25,18 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$APIPE_HOME` virtualenv's `python -P -m agentic_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$APIPE_HOME` virtualenv's `python -P -m agentic_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Adds `mcp__apipe` (the read-only server) to `permissions.allow`. Other keys and hooks are kept. |
 | `.mcp.json` | `apipe` and `apipe-dev` servers, `uv run --project ${APIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `apipe agent init --harness claude`). The `planner` is the main-session orchestrator: its file also carries Bash, Edit/Write, the apipe-dev tools and an `Agent(...)` allow-list; as a subagent it stays read-only. |
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
-| `.apipe/pipeline.yaml.proposed` | A proposed manifest. Review it and commit it as `.apipe/pipeline.yaml`; the installer never writes that file. |
+| `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
 | `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. |
 | `CLAUDE.md` | Exactly `@AGENTS.md`, so Claude Code, Codex and OpenCode read the same text. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
+| `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
+| `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
+
+It also builds the code graph snapshot of the target unless `--no-graph` is given.
 
 ## APIPE_HOME
 
@@ -257,7 +261,8 @@ starts its write worker) is a worker and may edit; the planner (the `agent`
 setting) is still fenced, and the spawn rule is unchanged. Accepted gap: an
 owner who starts `claude --agent backend-worker` by hand can edit, by choice.
 Subagent calls are never affected. Writes outside the repository (a scratchpad) are allowed. The
-spawn rule only fires once the installed hook matcher includes `Agent`.
+spawn rule only fires for a hook whose matcher includes `Agent`: the installed matcher (see
+"What it writes in the target") does not, so with the installed entry spawns are not checked.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
 scripts) are not fenced, because a pattern guard cannot reliably tell a file
@@ -576,7 +581,7 @@ re-run `apipe install claude --force --repo <target>` outside the session
 
 `apipe init --json [--repo <target>]` prints one JSON object to stdout, writes
 no file and exits 0, so a later skill can ask the owner only what is still
-open. It refuses `--gate-source`, `--version`, `--sha256` and `--url` (exit 2).
+open. It refuses `--gate-source`, `--version`, `--sha256`, `--url` and `--force` (exit 2).
 Plain `apipe init` is unchanged. Output is deterministic: sorted keys and
 lists, repo-relative POSIX paths, no timestamps. The walk skips `.git`,
 `.worktrees`, `node_modules`, virtualenvs, build output and the manifest's
