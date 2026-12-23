@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 from typing import Any
 import uuid
 
@@ -19,6 +20,7 @@ from . import lease_clock, test_correction
 from ._controller_git import git_text
 from .acceptance_executor import digest, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
+from .process_supervisor import prove_root_ended, read_boot_id
 from .process_supervisor import run_group_with_timeout as _run_group_with_timeout
 from .protected_set import diff_findings
 from .testing_contracts import LAYERS, SHA, skill_file, validate_contract
@@ -124,11 +126,13 @@ class _VerificationMixin:
                                               "run ended (docs/portable-lifecycle-contract.md, 'Releasing a stranded "
                                               "hold'); do not reuse this worktree")
 
-    def _require_no_verification_reservation(self, conn: sqlite3.Connection, worktree: str) -> None:
+    def _require_no_verification_reservation(self, conn: sqlite3.Connection, worktree: str,
+                                             *, for_verification: bool = False) -> None:
         """Refuse while a verification holds the worktree. Call inside BEGIN IMMEDIATE (#168).
 
         A reservation past ``expires_at`` is stale (its verifier crashed) and is dropped, the
-        same way an ACTIVE lease past its TTL is expired.
+        same way an ACTIVE lease past its TTL is expired. Its verifier may still run: a writer
+        (not ``for_verification``) is also refused while ``_unfinished_verification`` says so (#817).
         """
         reading = lease_clock.read()
         for r in conn.execute("SELECT reservation_id, reserved_at, expires_at FROM verification_reservations").fetchall():
@@ -141,6 +145,75 @@ class _VerificationMixin:
                                       "no verification reservation on the worktree", worktree,
                                       category="INFRA_WAIT", retryable=True,
                                       required_action="a milestone verification holds this worktree; retry after it ends")
+        pending = None if for_verification else self._unfinished_verification(conn, worktree)
+        if pending:
+            raise ControllerError("worktree_verification_in_progress", "$.canonical_worktree",
+                                  "no verifier left running on the worktree", worktree,
+                                  category="INFRA_WAIT", retryable=True, required_action=pending)
+
+    def _unfinished_verification(self, conn: sqlite3.Connection, worktree: str) -> str | None:
+        """#817: why a verification of ``worktree`` that was never recorded as finished forbids a writer, or None.
+
+        A row goes only with proof that its verifier ended: another boot id, or ``prove_root_ended`` on the
+        recorded identity (nothing left under its pid, session or process group).
+        """
+        for row in conn.execute("SELECT * FROM verification_runs").fetchall():
+            if not _worktree_paths_overlap(row["canonical_worktree"], worktree):
+                continue
+            try:
+                meta = json.loads(row["metadata_json"])
+                boot, current = meta.get("boot_id"), read_boot_id()
+            except (ValueError, AttributeError):
+                meta, boot, current = {}, None, None
+            if (boot and current and boot != current) or prove_root_ended(meta) is not None:
+                conn.execute("DELETE FROM verification_runs WHERE reservation_id = ?", (row["reservation_id"],))
+                continue
+            who = f"verifier pid {meta['pid']}" if "pid" in meta else "verifier process not recorded"
+            return (f"an interrupted or running verification of milestone {row['milestone_id']} of feature "
+                    f"{row['feature_id']} was never recorded as finished and its verifier is not proven to have "
+                    f"ended ({who}); it ends when that process, its session and its process group end, or at a reboot")
+        return None
+
+    def _run_recorded_verifier(self, run: tuple[str, str, str, str], argv: list[str], *,
+                               env: dict[str, str]) -> tuple[int, dict[str, Any] | None]:
+        """Run the verify command with a durable record around it (#817). ``run`` is the row's key columns.
+
+        The row is written before the process starts and removed only when the run is known to be over: it
+        returned, it timed out (both after its processes were killed) or nothing was started. A killed or
+        interrupted caller leaves it for ``_unfinished_verification``. Linux only: elsewhere no hold is ever
+        released and nothing could prove the row away.
+        """
+        reservation_id, _feature_id, _milestone_id, worktree = run
+        meta: dict[str, Any] = {"boot_id": read_boot_id()}
+        if sys.platform.startswith("linux"):
+            with self._connect() as conn:
+                conn.execute("INSERT INTO verification_runs VALUES (?, ?, ?, ?, ?)", (*run, json.dumps(meta)))
+        spawned = over = False
+
+        def on_spawn(identity: dict[str, int] | None) -> None:
+            nonlocal spawned
+            spawned = True
+            with self._connect() as conn:
+                conn.execute("UPDATE verification_runs SET metadata_json = ? WHERE reservation_id = ?",
+                             (json.dumps({**meta, **(identity or {})}), reservation_id))
+
+        try:
+            isolation = None
+            if self.process_supervisor is not None:
+                returncode, _output, isolation = self.process_supervisor.run_isolated(
+                    argv, cwd=worktree, env=env, timeout=self._verification_timeout, on_spawn=on_spawn)
+            else:
+                returncode = _run_group_with_timeout(argv, cwd=worktree, timeout=self._verification_timeout,
+                                                     on_spawn=on_spawn)
+            over = True
+            return returncode, isolation
+        except subprocess.TimeoutExpired:
+            over = True
+            raise
+        finally:
+            if over or not spawned:
+                with self._connect() as conn:
+                    conn.execute("DELETE FROM verification_runs WHERE reservation_id = ?", (reservation_id,))
 
     def _reserve_verification(self, feature_id: str, milestone_id: str, worktree: str) -> str:
         """Atomically reserve ``worktree`` for a verification run, or raise a typed refusal.
@@ -152,7 +225,7 @@ class _VerificationMixin:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                self._require_no_verification_reservation(conn, worktree)
+                self._require_no_verification_reservation(conn, worktree, for_verification=True)
                 for lease in conn.execute("SELECT canonical_worktree FROM leases WHERE status = 'ACTIVE'"):
                     if _worktree_paths_overlap(lease["canonical_worktree"], worktree):
                         raise ControllerError("verification_writer_active", "$.canonical_worktree",
@@ -538,14 +611,10 @@ class _VerificationMixin:
                     ) from exc
 
             # Execute actual verification command in worktree
-            isolation: dict[str, Any] | None = None
-            if self.process_supervisor is not None:
-                # TimeoutExpired propagates exactly as it does from subprocess.run.
-                returncode, _output, isolation = self.process_supervisor.run_isolated(
-                    command_argv, cwd=worktree, env=scrub_verifier_env(dict(os.environ)),
-                    timeout=self._verification_timeout)
-            else:
-                returncode = _run_group_with_timeout(command_argv, cwd=worktree, timeout=self._verification_timeout)
+            # TimeoutExpired propagates exactly as it does from subprocess.run.
+            returncode, isolation = self._run_recorded_verifier(
+                (held[0], feature_id, milestone_id, str(worktree)), command_argv,
+                env=scrub_verifier_env(dict(os.environ)))
             if returncode != 0:
                 failed = ControllerError(
                     "verification_command_failed",

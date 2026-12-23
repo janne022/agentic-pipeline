@@ -70,7 +70,8 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   That covers a worker that finished normally (also a feature waiting in
   `QA_DEFECTS` for its repair worker) and one whose run crashed or was stopped.
   Otherwise it prints the lease and the reason (worker still running, earlier
-  `apipe run` still running, incomplete record), starts no second worker and does
+  `apipe run` still running, a verify command an earlier run left running,
+  incomplete record), starts no second worker and does
   not go on. You do not clear a hold by hand. The full rule is in "Releasing a
   stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker

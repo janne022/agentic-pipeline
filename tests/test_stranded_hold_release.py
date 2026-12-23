@@ -472,3 +472,151 @@ def test_an_ended_lease_with_an_active_and_a_cleaned_root_needs_both_proven(tmp_
     finally:
         if alive:
             _stop(child)
+
+
+# -- #818 F2: a verification that was never recorded as finished ---------------------------------------
+
+
+def _interrupted(tmp_path, meta):
+    with sqlite3.connect(tmp_path / "controller.db") as conn:
+        conn.execute("INSERT INTO verification_runs VALUES ('vres-x', 'first', 'M1', ?, ?)",
+                     (str((tmp_path / "repo" / "a").resolve()), json.dumps(meta)))
+
+
+def _identity(info, **over):
+    return {"boot_id": ps.read_boot_id(), "pid": info.pid, "pgid": info.pgid, "sid": info.sid,
+            "start_time": info.start_time, **over}
+
+
+def _runs(ctrl):
+    with ctrl._connect() as conn:
+        return [json.loads(r["metadata_json"]) for r in conn.execute("SELECT metadata_json FROM verification_runs")]
+
+
+def _releasable(tmp_path):
+    child, info = _worker()
+    _stop(child)
+    return _cleaned(tmp_path, _verified(_meta(info)))
+
+
+@pytest.mark.parametrize("identity", ["alive", "not-recorded"])
+def test_an_unfinished_verification_keeps_the_hold(tmp_path, identity):
+    verifier, info = _worker()
+    try:
+        ctrl, other, lease = _releasable(tmp_path)
+        _interrupted(tmp_path, _identity(info) if identity == "alive" else {"boot_id": ps.read_boot_id()})
+        _assert_kept(ctrl, other, lease, tmp_path, "never recorded as finished")
+    finally:
+        _stop(verifier)
+
+
+@pytest.mark.parametrize("how", ["ended", "boot-differs", "boot-differs-without-identity"])
+def test_an_unfinished_verification_whose_verifier_provably_ended_releases(tmp_path, how):
+    verifier, info = _worker()
+    try:
+        ctrl, other, lease = _releasable(tmp_path)
+        if how == "ended":
+            _stop(verifier)
+            _interrupted(tmp_path, _identity(info))
+        elif how == "boot-differs":
+            _interrupted(tmp_path, _identity(info, boot_id="some-older-boot"))
+        else:
+            _interrupted(tmp_path, {"boot_id": "some-older-boot"})
+        assert [r["lease_id"] for r in ctrl.release_stranded_worker_holds("other", actor="belt")] == [lease]
+        assert _runs(ctrl) == []
+        assert _acquire(ctrl, other, "after")["lease"]["lease_id"]
+    finally:
+        _stop(verifier)
+
+
+def test_a_hold_released_before_the_interrupted_verification_still_admits_no_writer(tmp_path):
+    verifier, info = _worker()
+    try:
+        ctrl, other, lease = _releasable(tmp_path)
+        assert ctrl.release_stranded_worker_holds("other", actor="belt")
+        _interrupted(tmp_path, _identity(info))
+        for controller in (ctrl, Controller(tmp_path / "controller.db")):  # another controller, same database
+            with controller._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                with pytest.raises(ControllerError) as held:
+                    controller._require_no_verification_reservation(conn, str((tmp_path / "repo").resolve()))
+                conn.execute("ROLLBACK")
+        with pytest.raises(ControllerError) as held:
+            _acquire(ctrl, other, "held")
+        assert held.value.code == "worktree_verification_in_progress" and f"pid {info.pid}" in held.value.required_action
+        _stop(verifier)
+        assert _acquire(ctrl, other, "after")["lease"]["lease_id"]
+    finally:
+        _stop(verifier)
+
+
+def _run(ctrl, tmp_path, code):
+    return ctrl._run_recorded_verifier(("vres-r", "first", "M1", str(tmp_path)), [sys.executable, "-c", code],
+                                       env=dict(os.environ))
+
+
+@pytest.fixture(params=["supervised", "unsupervised"])
+def verifying(request, tmp_path):
+    sup = ps.ProcessSupervisor() if request.param == "supervised" else None
+    if sup is not None and not sup.available:
+        pytest.skip("process supervision unavailable")
+    try:
+        yield Controller(tmp_path / "controller.db", process_supervisor=sup)
+    finally:
+        if sup is not None:
+            sup.close()
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_a_finished_verification_leaves_no_record(verifying, tmp_path, code):
+    returncode, _isolation = _run(verifying, tmp_path, f"raise SystemExit({code})")
+    assert returncode == code and _runs(verifying) == []
+
+
+def test_a_timed_out_verification_leaves_no_record(verifying, tmp_path):
+    verifying._verification_timeout = 1
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run(verifying, tmp_path, "import time; time.sleep(60)")
+    assert _runs(verifying) == []
+
+
+def test_a_verifier_that_never_started_leaves_no_record(verifying, tmp_path):
+    with pytest.raises(OSError):
+        verifying._run_recorded_verifier(("vres-r", "first", "M1", str(tmp_path)), ["/no/such/verifier"], env={})
+    assert _runs(verifying) == []
+
+
+def test_an_interrupted_verification_keeps_the_verifiers_identity(verifying, tmp_path, monkeypatch):
+    def interrupt(pid, timeout):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ps.ProcessSupervisor, "_wait_exit", staticmethod(interrupt))
+    with pytest.raises(KeyboardInterrupt):
+        _run(verifying, tmp_path, "pass")
+    (meta,) = _runs(verifying)
+    assert meta["boot_id"] == ps.read_boot_id()
+    assert all(type(meta[k]) is int for k in ("pid", "start_time", "sid", "pgid"))
+
+
+def test_an_active_lease_of_this_feature_without_a_recorded_worker_says_so(tmp_path):
+    """#818 F3."""
+    ctrl = Controller(tmp_path / "controller.db", process_supervisor=_NewSupervisor())
+    (tmp_path / "repo").mkdir()
+    first = ready(ctrl, "first", tmp_path / "repo")
+    lease = ctrl.acquire_lease("first", "M1", worker_id="w", run_id="r1", expected_revision=first["revision"],
+                               idempotency_key="lease-first")["lease"]["lease_id"]
+    assert ctrl.release_stranded_worker_holds("first", actor="belt") == []
+    (note,) = ctrl.stranded_hold_notes
+    assert lease in note and "no supervised worker is recorded" in note
+
+
+def test_the_signed_verdict_stop_says_how_a_hold_is_released(monkeypatch):
+    """#818 F4."""
+    from agentic_pipeline import belt
+
+    monkeypatch.setattr(belt, "demanding_roots", lambda *a, **k: ["root"])
+    stopped = belt.Belt.__new__(belt.Belt)
+    stopped.ctl, stopped.fid = object(), "first"
+    stopped._stop = lambda reason, mid, summary, needed: needed
+    needed = stopped._signature_stop({"head_sha": "a" * 40})
+    assert "run apipe run once first" in needed and "no supported way" not in needed

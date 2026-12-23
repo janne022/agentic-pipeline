@@ -567,6 +567,16 @@ CREATE TABLE IF NOT EXISTS verification_reservations (
     expires_at REAL NOT NULL
 );
 
+-- #817: a verification that was started and not yet recorded as finished. It outlives the reservation,
+-- which lapses at its TTL: the lapse is no proof that the verifier ended.
+CREATE TABLE IF NOT EXISTS verification_runs (
+    reservation_id TEXT PRIMARY KEY,
+    feature_id TEXT NOT NULL,
+    milestone_id TEXT NOT NULL,
+    canonical_worktree TEXT NOT NULL,
+    metadata_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS owned_resources (
     resource_key TEXT PRIMARY KEY,
     lease_id TEXT NOT NULL,

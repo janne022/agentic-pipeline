@@ -1245,7 +1245,8 @@ class _DispatchMixin:
             return None  # this instance's own root: its ordinary release applies
         if not supervised:
             if lease["status"] == "ACTIVE" and lease["feature_id"] == feature_id:
-                return None  # this feature's own lease before its worker is recorded
+                return keep("it is still active and no supervised worker is recorded for it (a run may have ended "
+                            "between taking the lease and recording its worker)")
             return keep("incomplete record: no supervised worker process is recorded for it")
         if len(supervised) != len(rows):
             return keep("incomplete record: a process recorded for it is not a supervised worker")
@@ -1269,6 +1270,9 @@ class _DispatchMixin:
             if proof is None or belt_proof is None:
                 return keep(_unproven_reason(meta, root_proven=proof is not None))
             proofs.append((row, meta, {**proof, "belt": belt_proof}))
+        pending = self._unfinished_verification(conn, lease["canonical_worktree"])
+        if pending:  # #817: the reservation's lapse does not prove that a killed run's verifier ended
+            return keep(pending)
         f_row = self._require_feature_row(conn, lease["feature_id"])
         now = time.time()
         for row, meta, proof in proofs:

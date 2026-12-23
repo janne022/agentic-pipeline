@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - 37649787f8e4 src/agentic_pipeline/_controller_base.py
+  - d4097ed2415e src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 4774d4864647 src/agentic_pipeline/_controller_dispatch.py
+  - 6e9eeae41e3e src/agentic_pipeline/_controller_dispatch.py
   - e523ea291777 src/agentic_pipeline/_controller_release.py
-  - 496eb9097951 src/agentic_pipeline/_controller_verification.py
+  - 2506d073f485 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
-  - 6a14cd5c94f9 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:9a79b1d568e35760c7a0b4c482c5b532e964f01444881af494fa97442ebdf78d
+  - 6915cab8724e src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:e3004fdbafff821e527aaf6b9b9f3e61ffcb670844ed53839ddeebd0ee32a324
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -275,7 +275,7 @@ no lease: they start as plain children of the belt, in its session with a proces
 group of their own, and leave no hold. Where the supervisor is unavailable the run
 exits before any worker starts. One `apipe run` process must stay alive from the first
 worker to the merge decision (`--worker-wait-hours`, `--ci-wait-hours`, 4 hours each by
-default). A belt that exits while a worker may still run leaves its hold. The next
+default). A belt that exits while a worker or a verification may still run leaves its hold. The next
 `apipe run` releases a hold only on the proof described next; without it, it says why,
 starts no second worker and does not go on.
 
@@ -325,6 +325,8 @@ A hold is kept in these cases, and `apipe run` names the lease and the reason on
 
 - the worker, or a process in its session or process group, is still running;
 - the earlier `apipe run` that spawned it is still running;
+- a verification of the worktree was started, never recorded as finished, and its
+  verifier is not proven to have ended (below);
 - an incomplete record: unreadable metadata, a missing or non-integer identity field, a
   CLEANED root with any other or a partial termination record, a process row that is not
   a supervised worker, no recorded worker at all, or an unknown status;
@@ -334,6 +336,24 @@ A hold is kept in these cases, and `apipe run` names the lease and the reason on
 - a platform other than Linux.
 
 No command and no operator override releases a kept hold.
+
+An interrupted verification (#817). The verify command leads a session of its own, so it
+outlives an `apipe run` that is killed, and it is not a process row of any lease. Before
+it starts, the controller writes a row to `verification_runs` with the worktree and the
+boot id, and adds the verifier's pid, start time, session and process group as soon as it
+exists. The row is removed when the command returned (passed or failed), timed out after
+its processes were killed, or never started. A killed controller, an interrupt and a
+verifier that survived SIGKILL leave it. The row is separate from the reservation: the
+reservation lapses at its TTL, which proves nothing about the verifier. While a row of an
+overlapping worktree remains, no stranded hold is released and no writer lease is taken
+(`worktree_verification_in_progress`), also where the hold was released earlier. A row
+goes only on proof: a different boot id, or the worker proof above on the recorded
+identity. A row without an identity (the controller died between writing the row and
+recording the process) goes only with a reboot. A new verification is not refused by the
+row, only by a live reservation, as before. Rows are written on Linux only, the one place
+where a hold is ever released. Gaps: the same detached descendant as for a worker; a
+controller of an older version on the same database neither writes nor reads the rows;
+and a verification interrupted before this rule left none.
 
 One addition that changes none of the above (#686): the run store records the machine's
 boot id next to the pid and host. A different boot id on the same host is proof that a
@@ -646,7 +666,7 @@ run. No automatic reset of review history or inferred successful cleanup.
   reviewer and prints the command. After a worker ran under `apipe run`, another
   process is refused with `worktree_writer_unverified` (#168) until a later `apipe run`
   has released that hold on proof ("Releasing a stranded hold"); the belt's stop message
-  does not offer that way yet (#811).
+  says to run `apipe run` once first.
 
 Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,

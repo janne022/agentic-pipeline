@@ -85,9 +85,10 @@ Process supervision (#666)
 child subreaper) it stops before any worker starts. The adapter factory also receives ``spawn``, a
 ``Spawn`` over ``Controller.spawn_supervised_process``: a worker that holds a milestone lease is started through
 it, under that lease, and nothing else. Read-only runs (reviewers) hold no lease and are not supervised.
-The supervisor attests only for processes it spawned, so one ``apipe run`` must stay alive from the first worker
-to the merge decision. A belt that exits while a worker may still run, or is restarted after one ran, cannot
-release that worker's worktree hold (owner decision on #168); it says so, and starts no second worker.
+The supervisor attests only for processes it spawned, so one ``apipe run`` should stay alive from the first worker
+to the merge decision. A restarted run releases an earlier run's worktree hold only on proof that the worker and
+that run ended and that no verification of the worktree is left running (#735, #817). Without that proof it keeps
+the hold, says why, and starts no second worker.
 
 Resume model
 ------------
@@ -1795,9 +1796,11 @@ class Belt:
             f"approvals.require_signature lists review_verdict, so the belt records no QA verdict on head {head[:12]}",
             f"review head {head} (qa-judge), then: {command} --print-payload > payload.json; the owner signs it "
             f"(ssh-keygen -Y sign -n apipe-approval); run the same command with --signature-file payload.json.sig "
-            f"instead of --print-payload; then run apipe run again. If a worker of this feature ran under apipe run, "
-            f"that command is refused with worktree_writer_unverified (the worktree hold of #168) and there is no "
-            f"supported way to record the verdict: review and merge this PR outside the controller receipt")
+            f"instead of --print-payload; then run apipe run again. If that command is refused with "
+            f"worktree_writer_unverified (the worktree hold of #168 of a worker that ran under apipe run), run apipe "
+            f"run once first: it releases the hold on proof that the worker and the earlier run ended, and stops here "
+            f"again; then record the verdict. Where it keeps the hold it says why: clear that cause, or review and "
+            f"merge this PR outside the controller receipt")
 
     def _no_verdict_stop(self, head: str, tries: int, why: str) -> RunResult:
         spent = tries >= REVIEW_TRIES
