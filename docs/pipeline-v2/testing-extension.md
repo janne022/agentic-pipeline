@@ -1,3 +1,5 @@
+> Historical record of the Pipeline 2.0 program: it is not updated and may not match the current code.
+
 # Mandatory quality-engineering extension
 
 Authority: janne's implementation request accompanying `rfc.md`. This is additive, not a reduction of RFC Section 18. Section 22 is the execution brief; Section 18 is the program completion contract.

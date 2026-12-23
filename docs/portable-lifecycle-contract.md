@@ -1,3 +1,27 @@
+---
+doc_id: portable-lifecycle-contract
+kind: feature
+title: "Portable lifecycle and adapter contract (v1)"
+status: current
+covers:
+  - src/agentic_pipeline/capabilities.py
+  - src/agentic_pipeline/_controller_base.py
+  - src/agentic_pipeline/_controller_ci.py
+  - src/agentic_pipeline/_controller_dispatch.py
+  - src/agentic_pipeline/_controller_release.py
+  - src/agentic_pipeline/_controller_verification.py
+  - src/agentic_pipeline/process_supervisor.py
+file_hashes:
+  - c158e03e6127 src/agentic_pipeline/_controller_base.py
+  - 015aea0e6870 src/agentic_pipeline/_controller_ci.py
+  - aacae79b8041 src/agentic_pipeline/_controller_dispatch.py
+  - e523ea291777 src/agentic_pipeline/_controller_release.py
+  - 5bda572747d0 src/agentic_pipeline/_controller_verification.py
+  - 98a19009802a src/agentic_pipeline/capabilities.py
+  - 6a14cd5c94f9 src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:a761528fc9a002cb699c0a07a96b15846c1ff74176030b8a506902e2592da105
+---
+
 # Portable lifecycle and adapter contract (v1)
 
 **Status:** v1, frozen 2026-12-02 at commit `27d832f2afb6c1d2c7831be825f5e1371ec0c669`.
@@ -73,10 +97,11 @@ substantiate portable harness support. See #168.
 
 The controller additionally refuses a new lease when any overlapping worktree
 has recorded lease history, regardless of whether the lease was released, fenced,
-or expired. No trusted termination proof is available, so the hold cannot yet be
-cleared through the controller. Independent verification is disabled before any
-command or artifact write until a trusted supervisor and durable reservation are
-implemented. The board reports the hold and unsupported verification. This is a
+or expired. The hold is cleared only by the termination proofs described below.
+Independent verification is refused before any command or artifact write unless a
+trusted supervisor attests verifier isolation; it then holds a durable reservation
+on the worktree while the command runs. The board reports the hold and unsupported
+verification. This is a
 cooperative, same-database guard only: other databases, direct database changes,
 unmanaged writers, filesystem aliases and process descendants remain outside its
 enforcement. It is not a physical fence or a functional end-to-end lifecycle.
@@ -91,8 +116,8 @@ durably reconciled execution boundary exists; no callback is invoked and pending
 intents remain pending. Worker checkpoint and completion receipt replays are
 labeled historical and never authorize worktree reuse.
 The controller accepts an optional `TrustedSupervisor` as the seam for that
-future runtime. Production and the CLI construct it without one, so every hold
-above stands. With a supervisor, a held operation proceeds only when the
+runtime. A controller built with neither `supervisor=` nor `process_supervisor=`
+keeps every hold above. With a supervisor, a held operation proceeds only when the
 supervisor attests that prior writers terminated, that the verifier is isolated,
 or that dispatch is supervised; the attestation is the supervisor's claim, not
 something the controller checks. A `ProcessSupervisor` (Linux) supplied through
@@ -110,7 +135,8 @@ verifier runs as the same uid, so it can read `/proc/<pid>/environ` of other
 processes of that user, and a process that clears its environment AND double-forks
 before any scan sees it is not attributable and may survive. Isolation
 here means a separate process group and a scrubbed environment, not a uid, pid
-namespace or cgroup boundary. The CLI builds one on Linux only,
+namespace or cgroup boundary. The CLI (`apipe controller`) and
+the belt (`apipe run`) build one on Linux only,
 so on Windows and macOS `verify-milestone` stays refused with
 `verification_supervision_unsupported`. Supervised outbox dispatch is not attested
 by any production supervisor, so outbox dispatch stays refused (#168). After a
@@ -330,10 +356,11 @@ Recovery:
 3. `worktree_history_unknown`: unsupported to clear. Start a fresh controller
    database, or keep the legacy one read-only. A supervisor does not lift it.
 
-Verifier isolation (`attests_verifier_isolation`) and supervised outbox dispatch
-(`attests_supervised_dispatch`) are not provided by `ProcessSupervisorAttestation`.
-Independent verification and outbox dispatch therefore stay refused on every
-production controller.
+`ProcessSupervisorAttestation` attests verifier isolation
+(`attests_verifier_isolation`) while its supervisor is available, so
+`verify-milestone` runs on Linux (the limits of that isolation are listed above). It
+does not provide supervised outbox dispatch (`attests_supervised_dispatch` is
+always false), so outbox dispatch stays refused.
 
 Reviews require a distinct, authorized reviewer run whose identity is bound to
 its controller-issued assignment and native session, not a reviewer name supplied
@@ -438,18 +465,29 @@ run. No automatic reset of review history or inferred successful cleanup.
   evidence remains outside the adapter. A live disposable probe records the
   supported and refused paths in `docs/opencode-integration.md`.
 - `controller.py` has a SQLite journal, payload-bound idempotency, milestone
-  leases, and owned-resource recovery. Its current candidate review and CI
-  entry points accept caller-provided identities and CI states; they are not yet
-  the authenticated boundary specified here. Stale CI notifications are
-  refused, a changed head or PR invalidates a recorded success, QA requests
-  cannot create success from their own argument, and review claims require an
-  eligible stage and current success. These local consistency
-  checks do not prove who observed CI or performed review; pre-existing success
-  records are not independently revalidated on database open. `submit_release`
-  is disabled and never invokes its caller-supplied provider callback. Enabling
-  release requires authenticated evidence, durable intent and reconciliation,
-  and an atomic exact-head and intended-base precondition. Do not use the local
-  state checks as proof of release authority.
+  leases, and owned-resource recovery. Its candidate review entry points accept
+  caller-provided identities; they are not yet the authenticated boundary
+  specified here. A CI `SUCCESS` for the current head is admitted only with a
+  `ci_verdict` receipt for that exact head and a per-run credential that the
+  controller process issued (`_controller_ci.py`, `ci_admission.py`, Linux only;
+  `apipe controller observe-ci` is the supported path). `PENDING`, `FAILED`,
+  `CANCELLED` and `STALE` are taken from the caller. A notification for another head
+  is journaled and ignored, a changed head or PR invalidates a recorded success, QA
+  requests cannot create success from their own argument, and review claims require
+  an eligible stage and current success. These local consistency checks do not prove
+  who performed review; pre-existing success records are not independently
+  revalidated on database open. `submit_release` never invokes its caller-supplied
+  provider callback. Without `release: {enabled: true}` in `.apipe/pipeline.yaml`
+  (off by default) it merges nothing: an ineligible feature is refused with
+  `release_not_eligible` before `release_disabled` is checked, and an eligible one
+  is refused with `release_disabled`. With it, it requires release
+  eligibility, a bound PR, the reviewed head, CI `SUCCESS`, traceability, an approval
+  on that head by a reviewer name that never held a worker lease, and no open failure
+  decision; it journals `RELEASE_MERGE_REQUESTED` (feature state `MERGING`) before
+  it calls `merge-exec` with that head pinned, then records `RELEASE_MERGED` or
+  `RELEASE_MERGE_REFUSED` (#277). A request with no known outcome stays `MERGING`.
+  Reviewer names are not authenticated, so the local state checks alone are not proof
+  of release authority; `merge-exec` makes its own live checks.
   Local release evaluation also requires each milestone to point to a valid,
   clean, passing evidence record for the same feature, milestone, repository,
   head, and contract; this consistency check reads local evidence rows and
@@ -459,7 +497,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   verifier executes a caller-specified command and is not an authenticated
   harness receipt, so this does not establish independent review or release
   authority. Targeted verification checks the reviewer against the recorded
-  defect receipt, but does not authenticate that identity.
+  defect receipt; it authenticates that identity only where `approvals.require_signature` demands a signed
+  verdict (above).
   Repair admission checks the recorded defect references and current head, but
   does not independently verify the claimed diff or changed paths. Adding the
   diff to the idempotency payload makes retries of older repair receipts fail
@@ -542,13 +581,20 @@ run. No automatic reset of review history or inferred successful cleanup.
   feature (a feature with no lease does not qualify). A database that cannot be
   read blocks. A negative comment naming the head still blocks: here every PR
   comment counts, the author's own and short head citations included, and
-  comments that cannot be read block. The evidence names feature, revision,
-  reviewer and head. GitHub does not authenticate it: reviewer names are plain
+  comments that cannot be read block. The decision also blocks, with or without
+  `approvals.require_signature`, when git cannot read the feature's worktree.
+  The evidence names feature, revision, reviewer and head. GitHub does not authenticate it: reviewer names are plain
   strings and whoever runs as the same OS user can write the database or call
   the controller CLI's review commands.
   Another feature in the same database that is bound to the same repository, PR
   and head, and whose latest QA verdict is a defect or a failed verification,
   blocks too; the evidence names it.
+  That other feature cannot record an approval for the same head: after
+  a defect the only approval left is the targeted verification of a repair, which needs a new head. To clear
+  the block, answer that feature (record its repair, which moves it off this head, then verify it) or push a
+  new commit. A new commit takes the negative verdict off the PR head, but the decision then needs an approval
+  on that new head, and a feature that already holds an approval cannot record another review
+  (`qa_budget_exhausted`).
   **`submit_release` therefore merges on the controller receipt** when no
   `merge_exec_fn` is injected: it no longer needs a posted approval comment with
   kanban provenance. While review verdicts are unsigned (the default), a process
@@ -561,16 +607,16 @@ run. No automatic reset of review history or inferred successful cleanup.
   `targeted_verification`, which also names the contract), each with
   `--print-payload` and `--signature-file`. The receipt verifies the signature of
   the approval again, so an approval recorded before the setting does not count,
-  and it blocks when git cannot read the feature's worktree or a manifest is
-  invalid. The setting and the allowed signers are read from the controller's
+  and it blocks when a manifest is invalid. The setting and the allowed signers are read from the controller's
   root and from the main checkout of the feature's worktree (`apipe run` has no
   `--repo`, so its root is the installation); the candidate worktree's own
   manifest is not read. A setting kept only in another `--repo` root is not seen
   by `apipe run`, `merge-decision` or `merge-exec`, and a bare repository has no
-  main checkout to read. `apipe run` cannot sign: it stops before it starts a
+  main checkout to read. For a submodule or a `--separate-git-dir` target git names the git directory
+  instead of the checkout, so a setting kept only in that target is not seen (#811). `apipe run` cannot sign: it stops before it starts a
   reviewer and prints the command. After a worker ran under `apipe run`, another
   process is refused with `worktree_writer_unverified` (#168), so the signed
-  verdict of such a feature cannot be recorded yet.
+  verdict of such a feature cannot be recorded yet (#811).
 
 Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,
@@ -599,11 +645,16 @@ milestone and is empty when none is ready), `MILESTONE_LEASE_ACQUIRED`,
 `MILESTONE_VERIFIED`, `BLOCKED_EXTERNAL`, `FINAL_QA_REFUSED` (final-QA
 admission refused because milestones are missing; the id is the next ready
 milestone, and empty when none is ready) and `MODEL_ROUTED` (a model selection
-recorded for the milestone). Every other event is feature-level and carries no
+recorded for the milestone) and `MODEL_DISPATCH_ROUTED` (a dispatch routing
+record). Every other event is feature-level and carries no
 milestone id: `FEATURE_CREATED`, `FEATURE_CARD_UPDATED`,
 `FEATURE_DEPENDENCIES_UPDATED`, `CONTRACT_APPROVED`,
 `EVIDENCE_INVALIDATED_BY_MUTATION`, `FINAL_QA_ELIGIBLE`,
-`CI_NOTIFICATION_PROCESSED`, `REPAIR_RECORDED`, `LANDING_VERIFIED`, and the
+`CI_NOTIFICATION_PROCESSED`, `REPAIR_RECORDED`, `LANDING_VERIFIED`,
+`PRODUCT_DIRECTION_APPROVED`, `TEST_CORRECTION_REQUESTED`,
+`TEST_CORRECTION_APPROVED`, `TEST_CORRECTION_REJECTED`, `RUN_TRACE_NOTE`,
+`RELEASE_MERGE_REQUESTED`, `RELEASE_MERGED`, `RELEASE_MERGE_REFUSED`,
+`RELEASE_UNMERGED_RESOLVED`, and the
 review and targeted-verification events (`SUBSTANTIVE_DEFECT_RECORDED`,
 `REVIEW_APPROVED`, `REVIEW_INCONCLUSIVE`, `TARGETED_VERIFICATION_RECORDED`,
 `TARGETED_VERIFICATION_FAILED`).
@@ -637,10 +688,11 @@ several milestones verified at different commits therefore stays `ACTIVE`
 until every milestone has been re-verified at the final head; evidence from an
 earlier commit does not count once the head moves.
 
-The candidate controller's merge path remains shadow/disabled until a separate
-owner-authorized cutover. The existing planner final approval and GitHub merge
-authority remain in force; a board action or adapter result cannot activate or
-replace them.
+The candidate controller's merge path is off unless the repository's manifest
+turns it on with `release: {enabled: true}`, which is the owner's cutover
+decision. `evaluate_release` stays shadow-only. The existing planner final approval
+and GitHub merge authority remain in force; a board action or adapter result cannot
+activate or replace them.
 
 For a read-only troubleshooting observation, run
 `python -m agentic_pipeline.ci_snapshot --repo OWNER/REPO --pr NUMBER --expected-head SHA --expected-base BRANCH`.
@@ -685,6 +737,10 @@ rules above.
 | `BLOCKED_EXTERNAL` | `READY`, `ACTIVE`, `CI_WAIT`, `QA_READY`, `CANCELLED` |
 | `CANCELLED` | none (terminal) |
 | `SUPERSEDED` | none (terminal) |
+
+The release operations write the state directly, outside this table: `submit_release` moves `QA_APPROVED`
+or `MERGE_READY` to `MERGING` and back when the merge is refused, and `resolve_unmerged` moves `MERGING`
+to `QA_APPROVED`.
 
 An `INCONCLUSIVE` review verdict keeps the feature in `QA_READY`, sets
 `qa_state` to `INCONCLUSIVE` and spends no substantive QA budget. A further

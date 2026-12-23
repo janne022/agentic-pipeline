@@ -7,7 +7,11 @@ covers:
   - scripts/doc-stale.py
   - tests/test_doc_stale.py
   - docs/_template.md
-fingerprint: sha256:bb2e1fdbdd110b9e09bb21ee534e7fb3b01033611ee7098855444201e8dd278a
+file_hashes:
+  - 29481a7bf71f docs/_template.md
+  - 4684ba75cfa1 scripts/doc-stale.py
+  - fe59e847b53b tests/test_doc_stale.py
+fingerprint: sha256:e00d8cc4e9d7dc78bac96ea368370313fbf6cacf0054d08d6babe86b6846a802
 ---
 
 # Feature documentation standard
@@ -27,10 +31,9 @@ a schema:
 cp docs/_template.md docs/my-feature.md    # then edit every heading
 ```
 
-The copy is not a doc yet: while its `covers:` are the placeholder `<path/to/module.py>`
-the tool reports `template` and skips it, so an unedited copy is never `BROKEN` and
-`--stamp` never rewrites it. Replace the placeholders with the files the doc describes
-and it becomes an ordinary doc.
+Only `_template.md` itself is the template. A copy is an ordinary doc from the start:
+while its `covers:` are the placeholder `<path/to/module.py>` it reports `BROKEN` and
+`--stamp` refuses it. Replace the placeholders with the files the doc describes.
 
 Its sections, and why each exists:
 
@@ -55,7 +58,9 @@ the feature already does what it is about to build.
 An agent that forgets to update a doc is the normal case, so "please keep the docs
 updated" does not work. `scripts/doc-stale.py` makes it arithmetic.
 
-A doc declares the files it describes, and records a fingerprint of their content:
+A doc declares the files it describes, and records a fingerprint of their content.
+`--stamp` also writes a `file_hashes:` list (one short hash per covered file), so a
+`STALE` report can name the files that changed:
 
 ```yaml
 ---
@@ -69,11 +74,15 @@ fingerprint: sha256:dda39c5e7dcffb1d34c6c522def1636ab7f281abec520bf92dd3827f12a2
 
 ```bash
 scripts/doc-stale.py docs                 # check: ok / STALE / UNPINNED / BROKEN / NOFILES / template
-scripts/doc-stale.py docs --stamp         # re-fingerprint after a deliberate update
+scripts/doc-stale.py docs/<name>.md --stamp  # re-fingerprint a doc you just read
 scripts/doc-stale.py docs --json          # for tooling
 ```
 
-Exit code is 1 if anything is not `ok`, so it drops into the gate ladder as a gate.
+Exit code is 1 if anything is not `ok`, `template` or `exempt`, so it runs as a gate.
+A failure names the document, the changed or missing files and a `next:` step: what to
+fix, then "correct the text first, then stamp" with the command. A path that is neither a directory nor a `.md` file is an error, and so is a
+directory with no `.md` file under it. `--stamp` skips the template and the exempt
+records, and refuses a doc with no `covers:` or with a covered file that does not exist.
 
 | state | meaning |
 |---|---|
@@ -82,7 +91,8 @@ Exit code is 1 if anything is not `ok`, so it drops into the gate ladder as a ga
 | `UNPINNED` | no fingerprint yet — run `--stamp` |
 | `BROKEN` | a covered file does not exist (renamed or deleted) |
 | `NOFILES` | declares no `covers:` — a doc that cannot be checked |
-| `template` | not a doc: `docs/_template.md`, or a doc whose `covers:` are still placeholders. Never checked, never stamped |
+| `exempt` | a record of the past with no `covers:`: `docs/decisions/`, `docs/releases/`, and the records of the Pipeline 2.0 program in `docs/pipeline-v2/` (`p<n>-testing.md`, `progress.md`, `program.md`, `execution-briefs.md`, `inventory.md`, `testing-extension.md`, `decisions.md`, `rfc.md`); not checked |
+| `template` | not a doc: a file named `_template.md`. Never checked, never stamped |
 
 Four properties, each covered by a test in `tests/test_doc_stale.py`:
 

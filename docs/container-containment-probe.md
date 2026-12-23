@@ -1,3 +1,15 @@
+---
+doc_id: container-containment-probe
+kind: feature
+title: "Disposable container termination probe"
+status: current
+covers:
+  - scripts/probe_container_containment.py
+file_hashes:
+  - 0c48944de42c scripts/probe_container_containment.py
+fingerprint: sha256:99e4538d8b7d05fc5f6c90d6be3de7510dc07d77b80e6491d5264b1c78e161dd
+---
+
 # Disposable container termination probe
 
 Issue #168 needs a protected supervisor and worktree boundary before the
@@ -8,7 +20,8 @@ test or a claim that any harness is supported.
 
 Run `python scripts/probe_container_containment.py --run [--image IMAGE]`
 only where Docker is available and the chosen local image (default
-`caddy:2-alpine`) is already present. Without `--run` nothing happens. The
+`caddy:2-alpine`) is already present. Without `--run` it exits with a usage error
+and starts nothing. The
 probe verifies that the detached shell leads a new session distinct from its
 wrapper, waits up to five seconds for the killed container to stop, and
 preserves the original error if cleanup also fails. The script rejects an image with declared volumes, pins its inspected local image ID,

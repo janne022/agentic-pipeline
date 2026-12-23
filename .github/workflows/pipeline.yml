@@ -313,6 +313,24 @@ jobs:
       run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py decision-citation
     - name: Check decision records
       run: uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/decisionscheck.py
+  lint:
+    name: lint
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - agentic-pipeline
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.12"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+    - uses: actions/checkout@v7
+    - uses: astral-sh/setup-uv@v10.2.0
+      with:
+        version: "0.12.19"
+    - name: Run lint
+      run: uv run --no-project --python 3.12 python -B scripts/doc-stale.py docs
   unit:
     name: unit
     runs-on:

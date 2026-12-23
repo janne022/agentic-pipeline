@@ -317,7 +317,7 @@ class TestJobNamesAreCanonical:
         )
         wf = yaml.safe_load(text)
         assert list(wf["jobs"].keys()) == list(CANONICAL_GENERIC) + [
-            "unit", "unit-graph", "e2e",
+            "lint", "unit", "unit-graph", "e2e",
         ], (
             "the committed .github/workflows/pipeline.yml no longer matches "
             "the canonical ladder; regenerate it with `apipe ci-template`"
