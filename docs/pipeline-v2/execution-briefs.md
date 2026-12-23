@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-execution-briefs
-kind: reference
-title: "Bounded worker execution briefs"
-status: current
-covers:
-  - docs/pipeline-v2/completion-ledger.json
-file_hashes:
-  - 3ebabdcde24c docs/pipeline-v2/completion-ledger.json
-fingerprint: sha256:9bab5a88960420c331ffe6d8f4f9195c6a8edb711124fef80e0cce2a443c19e0
----
-
 # Bounded worker execution briefs
 
 ## Shared binding contract — every phase

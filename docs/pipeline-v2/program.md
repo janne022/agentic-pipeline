@@ -1,17 +1,3 @@
----
-doc_id: pipeline-v2-program
-kind: reference
-title: "Pipeline 2.0 implementation program"
-status: current
-covers:
-  - docs/pipeline-v2/completion-ledger.json
-  - docs/pipeline-v2/rfc.original.md.gz
-file_hashes:
-  - 3ebabdcde24c docs/pipeline-v2/completion-ledger.json
-  - 2437d025c03b docs/pipeline-v2/rfc.original.md.gz
-fingerprint: sha256:4cdbd8ed71817368419dd9a46df0c40949ed7c60d5a59fe5b867a2cc8ab47a1f
----
-
 # Pipeline 2.0 implementation program
 
 ## Authority and durable navigation

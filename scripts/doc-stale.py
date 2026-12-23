@@ -30,9 +30,10 @@ Statuses:
     UNPINNED no fingerprint yet -- run --stamp
     BROKEN   a covered file does not exist (renamed or deleted)
     NOFILES  declares no `covers:` -- nothing to check, which is a doc bug
-    exempt   a record of the past (docs/decisions/*.md, docs/releases/*.md and the
-             docs/pipeline-v2 phase test and progress records) with no `covers:`: it
-             says what was chosen or measured then, so no later change makes it stale.
+    exempt   a record of the past (docs/decisions/*.md, docs/releases/*.md and, in
+             docs/pipeline-v2, the records of that program, see _RECORD) with no
+             `covers:`: it says what was chosen, planned or measured then, so no later
+             change makes it stale.
     template not a doc: the file named `_template.md`. Never checked, never stamped.
 
 Exit 1 if anything is not `ok`, so it is a gate. --json for machines.
@@ -146,7 +147,8 @@ def _is_template(path):
 
 
 # Below docs/. By path, not by a front-matter key: a document cannot exempt itself.
-_RECORD = re.compile(r"(decisions|releases)/[^/]+|pipeline-v2/(p\d+-testing|progress)\.md")
+_RECORD = re.compile(r"(decisions|releases)/[^/]+|pipeline-v2/(p\d+-testing|progress|program|"
+                     r"execution-briefs|inventory|testing-extension|decisions)\.md")
 
 
 def _is_record(path, root="."):

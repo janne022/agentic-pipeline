@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-decisions
-kind: reference
-title: "Architecture decisions — Pipeline 2.0 candidate"
-status: current
-covers:
-  - features/pipeline-v2/delivery.feature
-file_hashes:
-  - 16cb4e13a375 features/pipeline-v2/delivery.feature
-fingerprint: sha256:bd238f1d681a33a1b8410fd4dc828f015019bf0432ba59f41ea86ddb184c2a22
----
-
 # Architecture decisions — Pipeline 2.0 candidate
 
 Status: all 11 architecture decisions (`ADR-01` through `ADR-11`) are implemented and verified with reproduced candidate test evidence in the completion ledger. Live runtime cutover and merge-permission changes remain shadow/disabled pending explicit owner authorization.

@@ -230,7 +230,9 @@ def test_decisions_dir_elsewhere_is_not_exempt(tmp_path):
 
 
 @pytest.mark.parametrize("rel", [
-    "releases/v1.0.0.md", "pipeline-v2/p3-testing.md", "pipeline-v2/progress.md"])
+    "releases/v1.0.0.md", "pipeline-v2/p3-testing.md", "pipeline-v2/progress.md",
+    "pipeline-v2/program.md", "pipeline-v2/decisions.md", "pipeline-v2/execution-briefs.md",
+    "pipeline-v2/inventory.md", "pipeline-v2/testing-extension.md"])
 def test_record_of_the_past_is_exempt_only_without_covers(tmp_path, rel):
     d = tmp_path / "docs" / rel
     d.parent.mkdir(parents=True)
@@ -242,7 +244,7 @@ def test_record_of_the_past_is_exempt_only_without_covers(tmp_path, rel):
 
 
 @pytest.mark.parametrize("rel", [
-    "release.md", "releases.md", "pipeline-v2/program.md", "pipeline-v2/operator-runbook.md",
+    "release.md", "releases.md", "pipeline-v2/rfc.md", "pipeline-v2/operator-runbook.md", "program.md",
     "progress.md", "guide/releases/x.md", "other/pipeline-v2/progress.md"])
 def test_documents_that_look_like_records_are_not_exempt(tmp_path, rel):
     d = tmp_path / "docs" / rel
