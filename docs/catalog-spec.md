@@ -20,7 +20,8 @@ There is no `apipe catalog` command, seed manifest, validator or query, `apipe d
 scan` has no `--lockfile` option (§8.8), and its `route` has no `stdlib` value (§6.4).
 Everything else here is a requirement; the check results in §3.14, §5.8, §8.16 and §12
 are from the revision that introduced them and were run with scripts that are not in
-this repository.
+this repository. The worked examples in §8 are illustrations: `py-request-check` and
+`dotnet-http-client` are not entries in the corpus.
 Card: `t_9e20fcd3` (spec half) · sibling: `t_57cd00ba` (`apipe deps scan`, evidence half) · behaviour half: `t_be0c5375`
 Repository: **`janne022/agentic-pipeline`**, file `docs/catalog-spec.md` (§1 says why this repo and not a separate one).
 Registry values in §2 and §8.5 were measured 2026-09-25 and are reproducible per §8.5.
