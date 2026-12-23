@@ -6,8 +6,8 @@ status: current
 covers:
   - src/agentic_pipeline/local_board.py
 file_hashes:
-  - b40e3e8e6866 src/agentic_pipeline/local_board.py
-fingerprint: sha256:6926f21f878f6f63e4a99cfcf87f9437ded254c69dbf136dc6d9a50f5dde7bd0
+  - a16387e47c58 src/agentic_pipeline/local_board.py
+fingerprint: sha256:b378e91213ec7f544d622e1b14d1bc9e4c3384cfcc75f8d210eafb0957eee3c0
 ---
 
 # Local board
@@ -57,7 +57,7 @@ start msedge "--app=http://127.0.0.1:8765/widget"   # or: start chrome "--app=..
 ```
 
 It shows the feature with the latest journal event: its five steps (worker,
-verification, CI, review, merge decision), the time since the last recorded
+verification, CI, review, merge), the time since the last recorded
 progress, whether a worker lease is recorded, the pull request link and the
 latest events. Other features are listed in one line each.
 
@@ -67,8 +67,8 @@ latest events. Other features are listed in one line each.
 | Waiting for CI | the controller has no passing CI record yet |
 | Quiet worker step | a worker lease is recorded and nothing has been recorded for 20 minutes, but the lease's own lifetime has not passed; a worker records nothing while it runs, so this can be normal |
 | Stalled | no recorded progress for 20 minutes (`STALL_AFTER_SECONDS`), or 3 schedule requests in a row selected no milestone while no lease is recorded (`EMPTY_SCHEDULES_STALL`) |
-| Waiting for you | contract or product direction not approved, paused, blocked, a declared feature dependency, or the merge decision |
-| Landed, Cancelled, Superseded | nothing left to do |
+| Waiting for you | contract or product direction not approved, paused, blocked, a declared feature dependency, or an approved feature with no recorded merge |
+| Merged, Cancelled, Superseded | nothing left to do; Merged means the landing is verified |
 
 Empty schedule requests, refused review admissions, trace notes and title edits
 do not count as progress. The page only reports what the database records: it

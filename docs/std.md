@@ -7,9 +7,9 @@ covers:
   - .apipe/pipeline.yaml
   - tests/conftest.py
 file_hashes:
-  - eb240ba68606 .apipe/pipeline.yaml
+  - bb47844f796a .apipe/pipeline.yaml
   - df403b28aa7a tests/conftest.py
-fingerprint: sha256:00021bc61bad212f81ce1bc34712a36e272017a8edf0af6767a414a597c4a970
+fingerprint: sha256:b3fb09315e06702c6a980d7004b94f7d9a10fdf32e1b0d0212ef67615d8fa6ca
 ---
 
 # agentic-pipeline software test description
@@ -139,6 +139,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CTL-12 | A stale reviewed head cannot pass the merge race | `tests/v2/test_p3_controller.py::test_stale_reviewed_head_refuses_merge_race` | Head mismatch blocks. |
 | TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release; this does not cover the `release.enabled` merge path. |
 | TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing requires readback; this does not establish an independently configured target branch. |
+| TC-CTL-17 | `apipe run` merges only when `release.auto_merge` allows it, through `submit_release` and `verify_landing` (#829) | `tests/v2/test_belt_auto_merge.py` (all cases) | One merge command and a verified landing with the setting; no merge command without it or when any check fails. GitHub is a fake. |
 | TC-CTL-15 | Risk routing, supplied provider allowlist, quota and escalation follow the rubric | `tests/v2/test_p4_controller.py` (all cases) | High risk overrides tier; quota yields checkpoint; timing does not escalate. The caller-supplied allowlist does not establish independent authorization. |
 | TC-CTL-16 | Status reports contract, milestones, CI, QA, counters, lease, gaps and next action | `tests/v2/test_p4_controller.py::test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_reqs_next_safe_action_cost` | All named fields present and truthful. |
 | TC-CTL-17 | Native adapter pilot, shadow mode and rehearsed rollback work on a disposable board | `tests/v2/test_p5_native_adapter.py` | Shadow/replay comparison passes; rollback rehearsed. |

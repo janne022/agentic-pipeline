@@ -926,7 +926,7 @@ doc_claims:
 deps:
   popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }
   max_age_days: 90
-release: { enabled: false }   # off by default; true lets `controller submit-release` merge via merge-exec
+release: { enabled: false, auto_merge: false }   # both off by default; see "Release"
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
 features:                     # optional: features the graph should know even without a .feature file
   - Checkout                  # a name, or a mapping with name and optional paths
@@ -1171,8 +1171,9 @@ out of the whole-graph readers.
 
 ### Release
 
-`release.enabled` (boolean, default `false`; any other type is a config error,
-as is any other key under `release:`) turns on the controller's release
+`release.enabled` and `release.auto_merge` are booleans, both `false` by default;
+another type, another key under `release:`, or `auto_merge` without `enabled` is a
+config error. `release.enabled` turns on the controller's release
 boundary. While off, `controller submit-release` is refused with
 `release_disabled`. When on, it merges through `merge-exec` (with `--confirm`
 semantics) only if all of these hold, each refused with its own code:
@@ -1197,6 +1198,37 @@ PR open or closed, with no `mergedAt`, merge commit or armed auto-merge and on
 the requested head, does the feature go back to `QA_APPROVED`; merging again
 needs a new idempotency key and passes every check again. A merged PR is
 refused: use `verify-landing`.
+
+#### `apipe run` merging on its own
+
+With `release.auto_merge: true` as well (#829), `apipe run` calls `submit_release`
+itself after a `mergeable` decision, with the reviewed head and the default branch
+pinned, then `verify_landing`, and ends with `merged` and the landed commit (exit
+0, `"outcome": "merged"` with `--json`). Without it a run ends with the merge
+decision and merges nothing. `apipe run --no-merge` does that for one run; no flag
+turns merging on. The start of a run says which it will do.
+
+The setting is read from the manifest of the controller's own root, the checkout
+`apipe` runs from, and covers only the repository its `repo:` block names. It does
+not count when that root is the feature's worktree, is inside it, or is a linked
+worktree. An install outside a checkout has no such manifest and never merges. A
+setting switched on, or a default branch changed, while a run works does not count
+for that run.
+
+Nothing is merged when the decision is not `mergeable` or `submit_release`
+refuses. The run then stops with the reason and the next step. These changes are
+always the owner's to merge: anything under `.github/workflows/`, `.apipe/pipeline/`,
+`.apipe/roles/`, `.apipe/steps/`, `.apipe/extensions/`, `.claude/hooks/` or
+`.claude/agents/`, and `.apipe/pipeline.yaml` (with its `gates:` and `release:`
+blocks), `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`.
+So is a pull request whose files the default branch also changed since the branch
+left it: the rebased files would differ from the reviewed ones and the landing
+could not be verified.
+
+A merge whose outcome is not known is never repeated. The next `apipe run` only
+reads the PR: merged, it verifies the landing; otherwise it stops with the
+`resolve-unmerged` command. A feature that ended with a merge decision before the
+setting was on is merged by the next `apipe run`.
 
 Each `gh` call of a run is limited to 60 s. A merge decision is not limited as a
 whole: with a `gh` that stops answering, its mergeability poll alone takes up to
