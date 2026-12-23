@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import conftest
+import tree_audit
 from tree_audit import TreeAudit
 
 TESTS = Path(__file__).resolve().parent
@@ -56,7 +57,9 @@ def test_the_suite_fails_a_test_that_writes_into_the_real_tree() -> None:
 
 
 def _child_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    # CI and BUILD_NUMBER stop pytest from shortening its summary lines.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("PYTEST_") and k not in ("CI", "BUILD_NUMBER")}
     env["PYTHONPATH"] = os.pathsep.join([str(TESTS), str(REPO / "src")])
     return env
 
@@ -90,11 +93,16 @@ def _run_late(tmp_path: Path, source: str, extra: list[str]) -> str:
     return run.stdout
 
 
+def _reports(out: str, message: str) -> int:
+    """How often ``message`` is reported; the summary at the end only repeats the reports."""
+    return out.partition("short test summary info")[0].count(message)
+
+
 @pytest.mark.parametrize("scope,extra", [("module", []), ("session", []), ("session", ["-n", "1"])])
 def test_a_write_after_the_last_test_fails_the_run(tmp_path: Path, scope: str, extra: list[str]) -> None:
     probe = str(REPO / "src" / "never_written.py")
     out = _run_late(tmp_path, LATE.format(scope=scope, path=probe, body="pass"), extra)
-    assert out.count("open src/never_written.py") == 1, out
+    assert _reports(out, "open src/never_written.py") == 1, out
     assert "earlier test" in out
 
 
@@ -104,8 +112,8 @@ def test_a_write_of_the_last_test_is_reported_once(tmp_path: Path, extra: list[s
     probe, body = (str(REPO / "src" / n) for n in ("never_written.py", "in_the_body.py"))
     source = LATE.format(scope="function", path=probe, body=f'sys.audit("open", {body!r}, "w", 0)')
     out = _run_late(tmp_path, source, extra)
-    assert out.count("open src/in_the_body.py") == 1, out
-    assert out.count("open src/never_written.py") == 1, out
+    assert _reports(out, "open src/in_the_body.py") == 1, out
+    assert _reports(out, "open src/never_written.py") == 1, out
 
 
 # --- real operations, on a tree in tmp_path --------------------------------------
@@ -149,8 +157,9 @@ def test_a_write_through_a_symlink_into_the_tree_is_seen(tmp_path: Path) -> None
 
 
 def test_a_symlink_itself_is_not_its_target(tmp_path: Path) -> None:
-    """Removing or renaming a link changes the link; writing through one that leaves the tree
-    changes nothing in the tree."""
+    """Removing or renaming a link changes the link, not its target. A write by a name inside a
+    watched directory is recorded even through a link that leaves the tree: the audit that read
+    names only as text saw it, and a test must not reach outside by way of the tree."""
     (tmp_path / "tree" / "src").mkdir(parents=True)
     (tmp_path / "outside").mkdir()
     _symlink(tmp_path / "tree" / "src", tmp_path / "outside" / "dir")
@@ -158,7 +167,43 @@ def test_a_symlink_itself_is_not_its_target(tmp_path: Path) -> None:
     seen = _record(tmp_path, "open(os.path.join(tree, 'docs', 'out', 'b.txt'), 'w').close()\n"
                              "os.rename(os.path.join(outside, 'dir'), os.path.join(outside, 'moved'))\n"
                              "os.remove(os.path.join(outside, 'moved'))")
-    assert seen == []
+    assert seen == ["open docs/out/b.txt"]
+
+
+def test_a_write_into_a_watched_directory_that_is_a_link_is_seen(tmp_path: Path) -> None:
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "outside").mkdir()
+    _symlink(tmp_path / "outside", tmp_path / "tree" / "scripts")
+    seen = _record(tmp_path, "open(os.path.join(tree, 'scripts', 'new.py'), 'w').close()\n"
+                             "os.remove(os.path.join(tree, 'scripts', 'new.py'))")
+    assert seen == ["open scripts/new.py", "os.remove scripts/new.py"]
+
+
+@pytest.mark.parametrize("name,answer,event,args", [
+    ("abspath", "elsewhere", "open", ("src/new", "w", 0)),
+    ("isdir", True, "os.mkdir", ("src/new", 0o777, -1)),
+])
+def test_patching_os_path_does_not_hide_a_write(
+    audit: TreeAudit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    name: str, answer: object, event: str, args: tuple,
+) -> None:
+    path = str(tmp_path / args[0])
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, name, lambda *a, **k: answer)
+        audit.hook(event, (path, *args[1:]))
+    assert audit.drain() == [f"{event} src/new"]
+
+
+def test_patching_realpath_does_not_hide_a_write_through_a_link(
+    audit: TreeAudit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    link = tmp_path / "way_in"
+    _symlink(tmp_path / "src", link)
+    elsewhere = str(tmp_path / "elsewhere")
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "realpath", lambda *a, **k: elsewhere)
+        audit.hook("open", (str(link / "new"), "w", 0))
+    assert audit.drain() == ["open src/new"]
 
 
 def test_the_windows_copy_event_is_recorded(audit: TreeAudit, tmp_path: Path) -> None:
@@ -183,7 +228,7 @@ def test_a_path_the_audit_cannot_resolve_does_not_break_the_caller(
     def boom(*args: object, **kwargs: object) -> str:
         raise OSError("patched by the test under watch")
 
-    monkeypatch.setattr(os.path, "realpath", boom)
+    monkeypatch.setattr(tree_audit, "_realpath", boom)
     audit.hook("open", (str(tmp_path / "src" / "a"), "w", 0))
     assert audit.drain() == ["open src/a"]
     audit.hook("open", ("a\0b", "w", 0))
@@ -191,8 +236,8 @@ def test_a_path_the_audit_cannot_resolve_does_not_break_the_caller(
 
 
 @pytest.mark.parametrize("name,event,args", [
-    ("isdir", "os.mkdir", ("src/a", 0o777, -1)),
-    ("abspath", "open", ("src/a", "w", 0)),
+    ("_isdir", "os.mkdir", ("src/a", 0o777, -1)),
+    ("_abspath", "open", ("src/a", "w", 0)),
 ])
 def test_the_hook_never_raises(
     audit: TreeAudit, monkeypatch: pytest.MonkeyPatch, name: str, event: str, args: tuple,
@@ -200,7 +245,7 @@ def test_the_hook_never_raises(
     def boom(*a: object, **k: object) -> str:
         raise RuntimeError("patched by the test under watch")
 
-    monkeypatch.setattr(os.path, name, boom)
+    monkeypatch.setattr(tree_audit, name, boom)
     audit.hook(event, args)
 
 

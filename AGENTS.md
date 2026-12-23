@@ -93,8 +93,8 @@ Core rules are in the "Pipeline rules" block below. Additions:
 ## Tests
 
 - Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux; the first
-  graph index build alone takes about 9. A test that writes into the source
-  tree fails; `tests/tree_audit.py` names what that audit does not see.
+  graph index build alone takes about 9.
+  Tree writes fail tests.
 - Linux CI is authoritative. Some tests need bash/WSL and fail on plain
   Windows.
 - Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of
