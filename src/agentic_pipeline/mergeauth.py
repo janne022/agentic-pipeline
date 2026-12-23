@@ -380,6 +380,29 @@ def run_job_outcomes(repo_owner: str, run_id: int, *, attempts: int = 6,
                             "jobs", endpoint)
 
 
+def run_attempt_jobs(repo: str, run_id: int, attempt: int) -> list[dict]:
+    """The job rows of one attempt of a workflow run (#838)."""
+    endpoint = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    return _rows_from_pages(_gh_api_pages(endpoint), "jobs", endpoint)
+
+
+def pulls_of_branch(repo: str, branch: str) -> list[dict]:
+    """Every pull request, open or closed, whose head is `branch` of `repo` itself (#838)."""
+    from urllib.parse import quote
+
+    owner = repo.split("/")[0]
+    endpoint = f"repos/{repo}/pulls?state=all&head={owner}:{quote(branch, safe='/')}&per_page=100"
+    return _array_rows(_gh_api_pages(endpoint), endpoint,
+                       lambda row: row.get("number") if _positive_id(row.get("number")) else None)
+
+
+def issue_events(repo: str, number: int) -> list[dict]:
+    """The events of one issue or pull request (#838)."""
+    endpoint = f"repos/{repo}/issues/{number}/events?per_page=100"
+    return _array_rows(_gh_api_pages(endpoint), endpoint,
+                       lambda row: row.get("id") if _positive_id(row.get("id")) else None)
+
+
 def merge_sha_after_rebase(
     repo: str,
     number: int,
