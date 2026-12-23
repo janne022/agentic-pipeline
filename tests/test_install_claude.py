@@ -706,14 +706,15 @@ def release(monkeypatch, tmp_path):
     """Pretend the package comes from a wheel: no checkout, scripts in a scratch dir."""
     scripts = tmp_path / "venv" / "bin"
     scripts.mkdir(parents=True)
-    exe = scripts / "apipe-guard"
-    exe.write_text("#!/bin/sh\nexit 0\n")
-    exe.chmod(0o755)
-    for name in install_claude.MCP_SERVERS.values():
-        (scripts / name).write_text("#!/bin/sh\nexit 0\n")
     monkeypatch.setattr(install_claude, "running_checkout", lambda: None)
     monkeypatch.setattr(install_claude, "scripts_dir", lambda: scripts)
     monkeypatch.delenv("APIPE_HOME", raising=False)
+    # The installer's own file names: console scripts end in .exe on Windows. The
+    # sh in Git Bash runs a `#!` file whatever its suffix.
+    exe = install_claude.release_exe()
+    for path in (exe, *map(install_claude.release_exe, install_claude.MCP_SERVERS.values())):
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
     return exe
 
 
@@ -783,7 +784,7 @@ def test_doctor_flags_a_release_hook_pointing_elsewhere(target, release, tmp_pat
     assert install(target) == 0
     commit_manifest(target)
     settings = target / ".claude" / "settings.json"
-    other = tmp_path / "evil" / "apipe-guard"
+    other = tmp_path / "evil" / release.name
     settings.write_text(settings.read_text().replace(release.as_posix(), other.as_posix()))
     capsys.readouterr()
     assert doctor(target) == 1
