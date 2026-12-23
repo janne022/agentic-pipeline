@@ -25,7 +25,7 @@ from typing import Any
 
 import yaml
 
-from . import agent_roles, manifest as mf
+from . import agent_roles, manifest as mf, role_names
 from .extension_paths import EXTENSION_DIRS, LINE_SECTIONS
 from .model_routing import TIER_NAMES
 
@@ -65,7 +65,7 @@ _TOP_KEYS = frozenset({
     "deps", "frontend", "doc_claims", "architecture", "vendored", "features", "gate_source", "conventions",
     "roles", "flow", "ports", "extensions",
 })
-_KEBAB = re.compile(r"^[a-z][a-z0-9-]*$")
+_KEBAB = role_names.KEBAB
 _PYREF = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")
 _PKG = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _PORT_REF = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?):([A-Za-z_]\w*)$")
