@@ -1,0 +1,600 @@
+"""#829: ``apipe run`` merges an approved feature only when ``release.auto_merge`` allows it.
+
+The Belt, the Controller, ``submit_release``, ``merge_exec``, ``verify_landing`` and ``ClaudeMerge`` are
+real. GitHub is a fake behind ``gh_run.run``, the gate ladder and the conflict check are stubbed. No real
+``gh`` command runs, so nothing is merged anywhere.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from agentic_pipeline import belt, belt_claude, cli, mergeauth, mergedecide
+from agentic_pipeline.manifest import ManifestError, load_validate
+from test_belt_real_e2e import FID, _QA, _rig
+from test_controller import ATTESTING, TEST_REPO, _controller
+from test_controller_merge_receipt import PR, GitHub, _comment, _HeadGitHub
+
+pytestmark = pytest.mark.real_spec_verification
+LANDED = "c" * 40
+TIP = "e" * 40
+OTHER = "d" * 40
+
+ON = "release:\n  enabled: true\n  auto_merge: true\n"
+OFF = "release:\n  enabled: true\n"
+
+
+def _manifest(release: str, *, name: str = "agentic-pipeline") -> str:
+    return f"version: 1\nrepo:\n  owner: janne022\n  name: {name}\n  default_branch: main\n{release}"
+
+
+def _root(tmp_path: Path, release: str = ON, **kw) -> Path:
+    root = tmp_path / "root"
+    (root / ".apipe").mkdir(parents=True, exist_ok=True)
+    (root / ".apipe" / "pipeline.yaml").write_text(_manifest(release, **kw), encoding="utf-8")
+    return root
+
+
+class Killed(BaseException):
+    """The process dies: no ``except Exception`` handler sees it."""
+
+
+class _Remote:
+    """The pull request on the fake GitHub, with everything the merge and the landing read."""
+
+    def _state(self) -> None:
+        self.base = "main"
+        self.merged = False
+        self.pr_state = "OPEN"
+        self.status = ("MERGEABLE", "CLEAN")
+        self.files = [{"filename": "test_pages.py", "status": "modified"}]
+        self.ci = ("completed", "success")
+        self.on_merge = None  # replaces what the merge command does
+
+    def answer(self, argv):
+        text = " ".join(argv)
+        done = lambda payload: subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")  # noqa: E731
+        if argv[1:3] == ["pr", "merge"]:
+            self.merges.append(argv)
+            if self.on_merge is not None:
+                return self.on_merge(argv)
+            self.merged = True
+            return done({})
+        if argv[1] == "api" and f"/pulls/{PR}/files" in text:
+            return done([[dict(row) for row in self.files]])
+        if argv[1] == "api" and argv[2].endswith(f"/pulls/{PR}"):
+            return done({"number": PR, "state": "closed" if self.merged else "open", "merged": self.merged,
+                         "merge_commit_sha": LANDED if self.merged else None, "head": {"sha": self.head},
+                         "base": {"ref": self.base, "repo": {"full_name": TEST_REPO}},
+                         "changed_files": len(self.files)})
+        if "/branches/" in text:
+            return done({"commit": {"sha": TIP}})
+        if "/compare/" in text:
+            return done({"status": "ahead", "base_commit": {"sha": LANDED}, "merge_base_commit": {"sha": LANDED}})
+        if "/git/trees/" in text:
+            return done({"truncated": False, "tree": [
+                {"path": "test_pages.py", "mode": "100644", "type": "blob", "sha": "a" * 40}]})
+        if "baseRefName" in text:
+            return done({"baseRefName": self.base})
+        if "mergedAt" in text:
+            state = "MERGED" if self.merged else self.pr_state
+            return done({"state": state, "mergedAt": "t" if self.merged else None,
+                         "mergeCommit": {"oid": LANDED} if self.merged else None})
+        if "mergeStateStatus" in text:
+            return done({"mergeable": self.status[0], "mergeStateStatus": self.status[1]})
+        if "/jobs" in text:
+            return done([{"total_count": 1, "jobs": [
+                {"id": 1, "run_id": 700, "head_sha": self.head, "name": "unit", "status": self.ci[0],
+                 "conclusion": self.ci[1]}]}])
+        return None
+
+
+class Remote(_Remote, GitHub):
+    def __init__(self, monkeypatch, head: str) -> None:
+        GitHub.__init__(self, monkeypatch, head)
+        self._state()
+        _no_waiting(monkeypatch)
+
+    def __call__(self, argv):
+        return self.answer(argv) or GitHub.__call__(self, argv)
+
+
+class CreatingRemote(_Remote, _HeadGitHub):
+    """For a run that makes the commit itself."""
+
+    def __init__(self, monkeypatch, worktree: Path) -> None:
+        _HeadGitHub.__init__(self, monkeypatch, worktree)
+        self._state()
+        _no_waiting(monkeypatch)
+
+    def __call__(self, argv):
+        return self.answer(argv) or GitHub.__call__(self, argv)
+
+
+def _no_waiting(monkeypatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _: None)  # the 4 s pauses between reads of the PR
+    monkeypatch.setattr(mergedecide, "check_conflicts", lambda *a, **k: {"ok": True})
+
+
+def _apipe(tmp_path, monkeypatch, capsys, ctrl, ports, *extra):
+    """``apipe run`` through the real CLI; the merge port is the real Claude one."""
+    class Supervisor:
+        available = True
+
+        def close(self):
+            pass
+
+        def capabilities(self):
+            return {}
+
+    def factory(project, *, review_source=None, **_):
+        real = belt_claude.claude_ports(project, repo=TEST_REPO, review_source=review_source)
+        return belt.Ports(*ports, real.merge)
+
+    monkeypatch.setattr(belt, "Controller", lambda db, **kw: ctrl)
+    monkeypatch.setattr(belt, "make_supervisor", Supervisor)
+    monkeypatch.setattr(belt, "check_gh", lambda: None)
+    monkeypatch.setattr(belt, "check_claude", lambda: None)
+    monkeypatch.setattr(belt.agent_render, "validate", lambda *_: {"missing": [], "misconfigured": [], "unknown": []})
+    monkeypatch.setattr(belt.agent_render, "accept_base_roles", lambda project, report, base: report)
+    monkeypatch.setitem(belt.ADAPTERS, "claude", factory)
+    monkeypatch.setattr(belt.ci_events, "start_gh", None)
+    capsys.readouterr()
+    code = cli.main(["run", "--feature", FID, "--harness", "claude", "--db", str(tmp_path / "c.db"), "--json", *extra])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out) if captured.out.strip() else {}
+    return code, out, captured.err
+
+
+@pytest.fixture(scope="module")
+def approved_run(tmp_path_factory):
+    """One run that ended with a merge decision, before the setting: database, belt state and worktree."""
+    tmp = tmp_path_factory.mktemp("auto")
+    _, ctrl, run = _rig(tmp)
+    run.qa = _QA()
+    run.run(FID)
+    assert ctrl.get_feature(FID)["feature_state"] == "QA_APPROVED"
+    return tmp, ctrl.get_feature(FID)["head_sha"]
+
+
+class Station:
+    """A copy of the approved run, its GitHub and ``apipe run``."""
+
+    def __init__(self, approved_run, tmp_path, monkeypatch, capsys, release=ON, **root_kw) -> None:
+        source, self.head = approved_run
+        self.tmp, self.monkeypatch, self.capsys = tmp_path, monkeypatch, capsys
+        with sqlite3.connect(source / "c.db") as src, sqlite3.connect(tmp_path / "c.db") as dst:
+            src.backup(dst)
+        shutil.copytree(source / "belt", tmp_path / "belt")
+        self.github = Remote(monkeypatch, self.head)
+        self.ctrl = _controller().Controller(tmp_path / "c.db", supervisor=ATTESTING)
+        self.ctrl.root = _root(tmp_path, release, **root_kw)
+        self.worktree = Path(self.ctrl.get_feature(FID)["canonical_worktree"])
+
+    def run(self, *extra):
+        return _apipe(self.tmp, self.monkeypatch, self.capsys, self.ctrl, (None, None, None, None), *extra)
+
+    @property
+    def state(self) -> str:
+        return self.ctrl.get_feature(FID)["feature_state"]
+
+    def events(self) -> list[str]:
+        return [e["event_type"] for e in self.ctrl.list_events(FID)]
+
+
+@pytest.fixture
+def station(approved_run, tmp_path, monkeypatch, capsys):
+    return lambda release=ON, **kw: Station(approved_run, tmp_path, monkeypatch, capsys, release, **kw)
+
+
+def _merged(s: Station, code: int, out: dict) -> None:
+    assert code == 0 and out["outcome"] == "merged", out
+    assert out["landing"]["landing_sha"] == LANDED and out["landing"]["head_sha"] == s.head
+    assert s.state == "LANDED_VERIFIED" and s.ctrl.get_feature(FID)["landing_sha"] == LANDED
+
+
+# -- the setting -----------------------------------------------------------------
+
+def test_auto_merge_is_off_by_default_and_needs_release_enabled(tmp_path):
+    p = tmp_path / "pipeline.yaml"
+    for text in ("version: 1\n", "release:\n  enabled: true\n", "release:\n  enabled: true\n  auto_merge: false\n",
+                 "release:\n  auto_merge: false\n"):
+        p.write_text(text, encoding="utf-8")
+        assert load_validate(p).release_auto_merge is False, text
+    p.write_text(ON, encoding="utf-8")
+    assert load_validate(p).release_auto_merge is True
+
+
+@pytest.mark.parametrize("text", [
+    "release:\n  auto_merge: true\n",
+    "release:\n  enabled: false\n  auto_merge: true\n",
+    "release:\n  enabled: true\n  auto_merge: 'yes'\n",
+    "release:\n  enabled: true\n  auto_merge: 1\n",
+    "release:\n  enabled: true\n  auto_merge:\n",
+])
+def test_auto_merge_without_enabled_or_of_another_type_is_a_config_error(tmp_path, text):
+    p = tmp_path / "pipeline.yaml"
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(ManifestError, match="release.auto_merge"):
+        load_validate(p)
+
+
+def test_this_repository_merges_itself():
+    manifest = load_validate(Path(__file__).resolve().parents[2] / ".apipe" / "pipeline.yaml")
+    assert manifest.release_enabled is True and manifest.release_auto_merge is True
+
+
+def test_an_invalid_setting_stops_the_run_as_a_config_error(station):
+    s = station("release:\n  auto_merge: true\n")
+    code, out, err = s.run()
+    assert code == 2 and "release_config_invalid" in err and not out
+    assert s.github.merges == [] and s.state == "QA_APPROVED"
+
+
+# -- merged once, or not at all --------------------------------------------------
+
+def test_setting_on_merges_once_and_verifies_the_landing(station):
+    """Also the feature that ended with a merge decision before the change."""
+    s = station()
+    code, out, err = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+    assert s.github.merges[0][-2:] == ["--match-head-commit", s.head]
+    assert "this run merges" in err and s.events()[-3:] == [
+        "RELEASE_MERGE_REQUESTED", "RELEASE_MERGED", "LANDING_VERIFIED"]
+
+    code, out, _ = s.run()  # a run after the landing says so and does nothing
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_a_run_from_the_start_merges(tmp_path, monkeypatch, capsys):
+    _, ctrl, run = _rig(tmp_path)
+    github = CreatingRemote(monkeypatch, run.implementer.worktree)
+    ctrl.root = _root(tmp_path)
+    ports = (run.implementer, run.verifier, run.ci, run.qa)
+    code, out, _ = _apipe(tmp_path, monkeypatch, capsys, ctrl, ports)
+    assert code == 0 and out["outcome"] == "merged", out
+    assert len(github.merges) == 1 and ctrl.get_feature(FID)["feature_state"] == "LANDED_VERIFIED"
+
+
+@pytest.mark.parametrize("release", [OFF, "release:\n  enabled: false\n", ""], ids=["enabled", "disabled", "none"])
+def test_setting_off_runs_no_merge_command(station, release):
+    s = station(release)
+    code, out, err = s.run()
+    assert code == 0 and out["outcome"] == "merge_decision" and "does not merge" in err
+    assert out["merge_verdict"]["decision"] == mergedecide.MERGEABLE
+    assert s.github.merges == [] and s.state == "QA_APPROVED" and "RELEASE_MERGE_REQUESTED" not in s.events()
+
+
+def test_no_merge_ends_one_run_with_the_decision(station):
+    s = station()
+    code, out, err = s.run("--no-merge")
+    assert code == 0 and out["outcome"] == "merge_decision" and "--no-merge" in err
+    assert s.github.merges == [] and s.state == "QA_APPROVED"
+
+
+def test_there_is_no_flag_that_turns_merging_on(station, capsys):
+    s = station(OFF)
+    with pytest.raises(SystemExit):
+        s.run("--merge")
+
+
+def test_the_setting_in_the_candidate_worktree_counts_for_nothing(station):
+    s = station(OFF)
+    candidate = s.worktree / ".apipe" / "pipeline.yaml"
+    candidate.parent.mkdir(exist_ok=True)
+    candidate.write_text(_manifest(ON), encoding="utf-8")
+    try:
+        code, out, _ = s.run()
+        assert code == 0 and out["outcome"] == "merge_decision" and s.github.merges == []
+        s.ctrl.root = s.worktree  # an installation that runs from the worktree reads the candidate's file
+        code, out, err = s.run()
+        assert code == 0 and out["outcome"] == "merge_decision" and "worktree" in err
+        assert s.github.merges == []
+    finally:
+        shutil.rmtree(candidate.parent)
+
+
+def test_a_linked_worktree_as_the_installation_does_not_merge(station):
+    s = station()
+    (s.ctrl.root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    code, out, err = s.run()
+    assert out["outcome"] == "merge_decision" and "linked worktree" in err and s.github.merges == []
+
+
+@pytest.mark.parametrize("name, root_text", [("another", None), ("agentic-pipeline", "release:\n  enabled: true\n"
+                                                                   "  auto_merge: true\n")],
+                         ids=["another-repository", "no-repo-block"])
+def test_the_setting_covers_only_the_repository_that_holds_it(station, name, root_text):
+    s = station(name=name)
+    if root_text is not None:
+        (s.ctrl.root / ".apipe" / "pipeline.yaml").write_text(root_text, encoding="utf-8")
+    code, out, err = s.run()
+    assert out["outcome"] == "merge_decision" and "does not merge" in err and s.github.merges == []
+
+
+def test_a_setting_switched_on_during_the_run_does_not_merge(station, monkeypatch):
+    s = station(OFF)
+    real = belt_claude.ClaudeMerge.decide
+
+    def decide(self, *a, **k):
+        _root(s.tmp, ON)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
+    code, out, _ = s.run()
+    assert out["outcome"] == "merge_decision" and s.github.merges == []
+
+
+def test_a_setting_switched_off_during_the_run_does_not_merge(station, monkeypatch):
+    s = station()
+    real = belt_claude.ClaudeMerge.decide
+
+    def decide(self, *a, **k):
+        _root(s.tmp, OFF)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
+    code, out, _ = s.run()
+    assert out["outcome"] == "merge_decision" and s.github.merges == []
+
+
+def _negative_review_record(s: Station) -> None:
+    conn = sqlite3.connect(s.tmp / "c.db")
+    with conn:
+        conn.execute("INSERT INTO journal_events (event_id, feature_id, event_type, occurred_at, actor_role, "
+                     "expected_revision, new_revision, source_head_sha, contract_hash, evidence_ids_json, "
+                     "idempotency_key, payload_sha256, details_json, result_snapshot_json) "
+                     "VALUES ('neg', ?, 'SUBSTANTIVE_DEFECT_RECORDED', 't', 'x', 1, 2, ?, 'h', '[]', 'neg', 'h', "  # g0:allow:secrets public event enum, not a credential
+                     "'{}', '{}')", (FID, s.head))
+    conn.close()
+
+
+def _no_review_record(s: Station) -> None:
+    conn = sqlite3.connect(s.tmp / "c.db")
+    with conn:
+        conn.execute("DELETE FROM journal_events WHERE event_type = 'REVIEW_APPROVED'")
+    conn.close()
+
+
+def _set(**attributes):
+    def change(s: Station) -> None:
+        for name, value in attributes.items():
+            setattr(s.github, name, value)
+    return change
+
+
+NOT_MERGEABLE = {
+    "moved-head": _set(head=OTHER),
+    "red-ci": _set(ci=("completed", "failure")),
+    "pending-ci": _set(ci=("in_progress", None)),
+    "no-review": _no_review_record,
+    "later-negative-review": _negative_review_record,
+    "negative-comment": lambda s: s.github.comments.append(_comment(f"REQUEST CHANGES at {s.head}", "reviewer")),
+    "conflict": _set(status=("CONFLICTING", "DIRTY")),
+    "draft": _set(status=("MERGEABLE", "DRAFT")),
+    "closed": _set(pr_state="CLOSED", status=("UNKNOWN", "UNKNOWN")),
+}
+
+
+@pytest.mark.parametrize("case", NOT_MERGEABLE)
+def test_a_decision_that_is_not_mergeable_ends_as_before(station, case):
+    s = station()
+    NOT_MERGEABLE[case](s)
+    code, out, _ = s.run()
+    assert code == 0 and out["outcome"] == "merge_decision", out
+    assert out["merge_verdict"]["decision"] != mergedecide.MERGEABLE
+    assert s.github.merges == [] and "RELEASE_MERGE_REQUESTED" not in s.events()
+
+
+def _refused(s: Station, code: int, out: dict, needle: str) -> None:
+    assert code == 1 and out["outcome"] == "decision", out
+    assert needle in out["decision"]["evidence"]["summary"], out["decision"]
+    assert out["decision"]["needed"] and s.github.merges == [] and s.state == "QA_APPROVED"
+
+
+def test_a_changed_base_is_refused(station):
+    s = station()
+    s.github.base = "release-1"
+    _refused(s, *s.run()[:2], needle="release-1")
+
+
+@pytest.mark.parametrize("path", [
+    ".github/workflows/pipeline.yml", ".apipe/pipeline.yaml", ".apipe/pipeline/run_gate.py",
+    ".apipe/roles/x.md", ".apipe/steps/x.py", ".apipe/extensions/x/y.py", ".claude/settings.json",
+    ".claude/hooks/guard.py", ".claude/agents/qa-judge.md", ".mcp.json",
+])
+def test_a_change_to_the_line_needs_the_owner(station, path):
+    """``.apipe/pipeline.yaml`` is where a ``release:`` change is."""
+    s = station()
+    s.github.files = [{"filename": path, "status": "modified"}]
+    code, out, _ = s.run()
+    _refused(s, code, out, "D-M2")
+    assert path in out["decision"]["evidence"]["summary"] and "owner" in out["decision"]["needed"]
+
+    code, out, _ = s.run()  # the next run asks again with a new key and is refused again
+    _refused(s, code, out, "D-M2")
+
+
+def test_a_rename_out_of_the_line_needs_the_owner(station):
+    s = station()
+    s.github.files = [{"filename": "docs/old.yml", "previous_filename": ".github/workflows/ci.yml",
+                       "status": "renamed"}]
+    _refused(s, *s.run()[:2], needle="D-M2")
+
+
+def test_after_a_refusal_is_fixed_a_later_run_merges(station):
+    s = station()
+    s.github.base = "release-1"
+    _refused(s, *s.run()[:2], needle="release-1")
+    s.github.base = "main"
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+# -- unknown outcomes and kills --------------------------------------------------
+
+def _timeout(argv):
+    raise subprocess.TimeoutExpired(argv, 60)
+
+
+def _resolve_stop(s: Station, code: int, out: dict) -> None:
+    assert code == 1 and out["outcome"] == "decision" and s.state == "MERGING", out
+    needed = out["decision"]["needed"]
+    assert "resolve-unmerged" in needed and FID in needed and "--expected-revision" in needed
+
+
+def test_a_timeout_of_a_merge_that_did_not_happen_is_never_repeated(station):
+    s = station()
+    s.github.on_merge = _timeout
+    for _ in range(3):
+        _resolve_stop(s, *s.run()[:2])
+    assert len(s.github.merges) == 1
+
+    s.github.merged = True  # GitHub performed it after all
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_a_timeout_of_a_merge_that_happened_is_verified(station):
+    s = station()
+
+    def merge_then_timeout(argv):
+        s.github.merged = True
+        _timeout(argv)
+
+    s.github.on_merge = merge_then_timeout
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_an_unreadable_pr_after_a_restart_stops(station, monkeypatch):
+    s = station()
+    s.github.on_merge = _timeout
+    _resolve_stop(s, *s.run()[:2])
+
+    def unreadable(*a, **k):
+        raise mergeauth.MergeStateUnknown("HTTP 500")
+
+    monkeypatch.setattr(mergeauth, "merge_sha_after_rebase", unreadable)
+    _resolve_stop(s, *s.run()[:2])
+    assert len(s.github.merges) == 1
+
+
+def test_kill_before_the_request(station, monkeypatch):
+    s = station()
+
+    def die(*a, **k):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(s.ctrl, "submit_release", die)
+        with pytest.raises(Killed):
+            s.run()
+    assert s.github.merges == [] and s.state == "QA_APPROVED"
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_kill_between_the_request_and_the_merge(station):
+    s = station()
+
+    def die(argv):
+        s.github.merges.pop()  # the process died before gh ran
+        raise Killed
+
+    s.github.on_merge = die
+    with pytest.raises(Killed):
+        s.run()
+    assert s.state == "MERGING"
+    s.github.on_merge = None
+    for _ in range(2):
+        _resolve_stop(s, *s.run()[:2])
+    assert s.github.merges == []
+
+    s.ctrl.resolve_unmerged(FID, expected_revision=s.ctrl.get_feature(FID)["revision"], approver="owner",
+                            idempotency_key="resolve", sleep=lambda _: None)
+    code, out, _ = s.run()  # proven unmerged: the next run passes every check again
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_kill_between_the_merge_and_the_record(station):
+    s = station()
+
+    def merge_then_die(argv):
+        s.github.merged = True
+        raise Killed
+
+    s.github.on_merge = merge_then_die
+    with pytest.raises(Killed):
+        s.run()
+    assert s.state == "MERGING" and "RELEASE_MERGED" not in s.events()
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_kill_before_verify_landing(station, monkeypatch):
+    s = station()
+
+    def die(*a, **k):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(s.ctrl, "verify_landing", die)
+        with pytest.raises(Killed):
+            s.run()
+    assert s.state == "MERGING" and s.events()[-1] == "RELEASE_MERGED"
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_a_landing_that_cannot_be_verified_stops_and_is_verified_later(station):
+    s = station()
+    real, broken = s.github.answer, [True]
+
+    def answer(argv):
+        if broken and "/compare/" in " ".join(argv):
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 500")
+        return real(argv)
+
+    s.github.answer = answer
+    code, out, _ = s.run()
+    assert code == 1 and s.state == "MERGING", out
+    assert "verify-landing" in out["decision"]["needed"] and LANDED in out["decision"]["needed"]
+    broken.clear()
+    code, out, _ = s.run("--no-merge")  # verifying a landing merges nothing
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_a_running_release_operation_is_waited_for(station):
+    from agentic_pipeline._controller_release import _release_lock
+    s = station()
+    s.github.on_merge = _timeout
+    _resolve_stop(s, *s.run()[:2])
+    with _release_lock(s.ctrl.db_path, FID):
+        code, out, _ = s.run()
+    assert code == 3 and out["outcome"] == "waiting" and len(s.github.merges) == 1
+
+
+def test_a_manual_release_is_not_touched_while_the_setting_is_off(station):
+    s = station(OFF)
+    s.github.on_merge = _timeout
+    with pytest.raises(belt.ControllerError):
+        s.ctrl.submit_release(FID, expected_head_sha=s.head, idempotency_key="manual")
+    code, out, _ = s.run()
+    assert code == 1 and "unhandled state MERGING" in out["decision"]["evidence"]["summary"], out

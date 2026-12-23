@@ -135,8 +135,10 @@ def test_disabled_by_default_or_explicitly_refuses_release_disabled(tmp_path, ya
     assert ctrl.get_feature(FEATURE) == before
 
 
-def test_repo_manifest_keeps_release_off():
-    assert load_validate(PROJECT_ROOT / ".apipe" / "pipeline.yaml").release_enabled is False
+def test_repo_manifest_turns_release_on():
+    """The owner's decision of 23 December 2026 (#829): this repository has release and auto merge on."""
+    manifest = load_validate(PROJECT_ROOT / ".apipe" / "pipeline.yaml")
+    assert manifest.release_enabled is True and manifest.release_auto_merge is True
 
 
 # --- one test per missing condition ------------------------------------------

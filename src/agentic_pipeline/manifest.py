@@ -379,6 +379,7 @@ class Manifest:
     features: list[FeatureDecl] = field(default_factory=list)
     gate_source: GateSource = field(default_factory=GateSource)
     release_enabled: bool = False
+    release_auto_merge: bool = False
     approvals_allowed_signers: str | None = None
     approvals_require_signature: list[str] = field(default_factory=list)
     conventions: Conventions = field(default_factory=Conventions)
@@ -570,21 +571,25 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
     gate_source = _validate_gate_source(raw.get("gate_source"), "gate_source" in raw, errors)
 
     # release: block (#277). Off unless the repo says `release: {enabled: true}`;
-    # submit_release merges through merge-exec only then. Strictly a bool.
-    release_enabled = False
+    # submit_release merges through merge-exec only then. `auto_merge` (#829) lets
+    # `apipe run` call it itself and needs `enabled: true`. Both strictly a bool.
+    release = {"enabled": False, "auto_merge": False}
     if raw.get("release") is not None:
         block = raw["release"]
         if not isinstance(block, dict):
             _err(errors, "release: must be a mapping")
         else:
             for key in block:
-                if key != "enabled":
-                    _err(errors, f"release.{key}: unknown key (allowed: enabled)")
-            if "enabled" in block:
-                if not isinstance(block["enabled"], bool):
-                    _err(errors, "release.enabled: must be a boolean")
-                else:
-                    release_enabled = block["enabled"]
+                if key not in release:
+                    _err(errors, f"release.{key}: unknown key (allowed: enabled, auto_merge)")
+            for key in release:
+                if key in block:
+                    if not isinstance(block[key], bool):
+                        _err(errors, f"release.{key}: must be a boolean")
+                    else:
+                        release[key] = block[key]
+            if release["auto_merge"] and not release["enabled"]:
+                _err(errors, "release.auto_merge: needs release.enabled: true")
 
     # approvals: block (#279). Opt-in SSH-signed approvals; empty require_signature keeps names unauthenticated.
     approvals_signers, approvals_required = _validate_approvals(raw.get("approvals"), errors)
@@ -626,7 +631,8 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         vendored=vendored,
         features=features,
         gate_source=gate_source,
-        release_enabled=release_enabled,
+        release_enabled=release["enabled"],
+        release_auto_merge=release["auto_merge"],
         approvals_allowed_signers=approvals_signers,
         approvals_require_signature=approvals_required,
         conventions=conventions,

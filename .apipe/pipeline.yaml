@@ -14,6 +14,13 @@ repo:
 
 stacks: [python]
 
+# `apipe run` merges an approved feature of this repository itself, through the
+# controller's release step (#829, owner decision of 23 December 2026). Only the
+# owner merges a change to this block.
+release:
+  enabled: true
+  auto_merge: true
+
 gates:
   # `uv run`, matching the toolchain this repo actually pins (uv.lock,
   # exclude-newer). uv itself is installed by the workflow's own setup, not

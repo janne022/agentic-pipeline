@@ -578,6 +578,7 @@ def merge_exec(
     expected_head_sha: str | None = None,
     sleep: Callable[[float], None] = _fallback_sleep,
     review_source: mergeprovenance.ControllerReview | None = None,
+    expected_base: str | None = None,
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
 
@@ -587,8 +588,9 @@ def merge_exec(
     merge it asserts the PR's post-merge state and that the PR's changed
     paths are on the default branch at the landed SHA.
 
-    D-M2: a diff touching `.github/workflows/**`, the manifest `gates:`
-    block or a user extension (`.apipe/roles|steps|extensions/**`) needs @user's out-of-band approval
+    D-M2: a diff touching the line itself (``ENFORCEMENT_PREFIXES``, ``ENFORCEMENT_FILES``,
+    ``EXTENSION_PREFIXES``: workflows, the manifest with its `gates:` and `release:` blocks, the vendored gates,
+    the guard's configuration, user extensions) needs @user's out-of-band approval
     (`workflows_change_approved=True`); without it the executor refuses.
 
     D-M5: the branch's merge is asserted from a throwaway worktree
@@ -597,6 +599,7 @@ def merge_exec(
 
     `expected_head_sha` pins the head the caller reviewed (#277): a PR whose
     live head differs is refused with `head_moved` before anything is merged.
+    `expected_base` likewise pins the branch merged into (#829).
 
     Without `confirm` the command is a verdict-only dry run (safe default).
     ``review_source`` is passed to both ``decide`` calls (#794).
@@ -612,6 +615,9 @@ def merge_exec(
         actual_base = mergeauth.pr_base_branch(repo, number)
     except SourceError as exc:
         out["refused"] = f"base unreadable: {exc}"
+        return out
+    if expected_base is not None and actual_base != expected_base:
+        out["refused"] = f"PR base is {actual_base!r}, not {expected_base!r}; nothing was merged"
         return out
     source = {} if review_source is None else {"review_source": review_source}
     verdict = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep, **source)
@@ -790,7 +796,8 @@ def merge_exec(
 
 
 def _pr_changed_paths(repo: str, number: int, *, include_removed: bool = False) -> list[str] | None:
-    """Read all files and check REST changed_files, including deleted rows."""
+    """Read all files and check REST changed_files. ``include_removed`` also lists deleted files and the
+    old name of a renamed one: every path the diff takes something from."""
     endpoint = f"repos/{repo}/pulls/{number}/files?per_page=100"
     try:
         rows = mergeauth._array_rows(mergeauth._gh_api_pages(endpoint), endpoint,
@@ -802,10 +809,14 @@ def _pr_changed_paths(repo: str, number: int, *, include_removed: bool = False) 
         if not all(row.get("status") in {"added", "modified", "removed", "renamed", "copied", "changed", "unchanged"}
                    for row in rows):
             return None
+        renamed = [row.get("previous_filename") for row in rows if row["status"] == "renamed"]
+        if include_removed and not all(isinstance(name, str) and name for name in renamed):
+            return None
     except (SourceError, AttributeError):
         return None
-    return [row["filename"] for row in rows
-            if include_removed or row["status"] != "removed"]
+    paths = [row["filename"] for row in rows
+             if include_removed or row["status"] != "removed"]
+    return paths + renamed if include_removed else paths
 
 
 def _branch_of(base: str) -> str:
@@ -814,11 +825,14 @@ def _branch_of(base: str) -> str:
 
 
 # D-M2: the paths whose change IS the enforcement layer. `.github/workflows/`
-# is the CI that judges the PR, and the manifest `gates:` block is what
-# `apipe check` runs — weakening either makes the gate readable rather than
-# satisfied, which is exactly what @user's out-of-band approval is for.
-ENFORCEMENT_PREFIXES = (".github/workflows/",)
-ENFORCEMENT_FILES = (".apipe/pipeline.yaml",)
+# is the CI that judges the PR, the manifest `gates:` block is what
+# `apipe check` runs and `.apipe/pipeline/` is the gate code CI runs from the PR
+# head — weakening one makes the gate readable rather than satisfied, which is
+# exactly what @user's out-of-band approval is for. The manifest's `release:`
+# block says who may merge (#829), so the whole file is listed; the guard's
+# configuration is the owner's alone.
+ENFORCEMENT_PREFIXES = (".github/workflows/", ".apipe/pipeline/", ".claude/hooks/", ".claude/agents/")
+ENFORCEMENT_FILES = (".apipe/pipeline.yaml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json")
 # User extensions (roles, steps, extension packages) run inside the line, so a
 # change to them is enforcement-layer too (phase 2a).
 EXTENSION_PREFIXES = (".apipe/roles/", ".apipe/steps/", ".apipe/extensions/")
