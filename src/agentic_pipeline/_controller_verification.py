@@ -32,6 +32,7 @@ from ._controller_base import (
     _now_iso,
     _require_request_actor,
     _require_safe_receipt_path,
+    _stranded_release_recorded,
     _worktree_paths_overlap,
 )
 
@@ -94,9 +95,7 @@ class _VerificationMixin:
                                         "AND resource_type = 'process'", (lease["lease_id"],))
                 if _is_supervised_metadata(r["metadata_json"])]
         return bool(rows) and all(
-            r["status"] == "CLEANED"
-            and (json.loads(r["metadata_json"]).get("termination") or {}).get("outcome") == "foreign_proven_ended"
-            for r in rows)
+            r["status"] == "CLEANED" and _stranded_release_recorded(json.loads(r["metadata_json"])) for r in rows)
 
     def _legacy_verifier_history_unknown(self, conn: sqlite3.Connection) -> bool:
         marker = conn.execute("SELECT initialized_without_legacy_schema FROM controller_verifier_history WHERE id = 1").fetchone()
@@ -120,7 +119,10 @@ class _VerificationMixin:
                                   required_action="an active lease exists; termination must also be verified before reuse")
         raise ControllerError("worktree_writer_unverified", "$.canonical_worktree", "verified termination of prior writers",
                               worktree, category="ACCEPTANCE_GAP", retryable=False,
-                              required_action="trusted worker supervision is not yet supported; do not reuse this worktree")
+                              required_action=f"lease {lease['lease_id']} ended and the end of its worker is not proven here; "
+                                              "apipe run releases the hold only on proof that the worker and the earlier "
+                                              "run ended (docs/portable-lifecycle-contract.md, 'Releasing a stranded "
+                                              "hold'); do not reuse this worktree")
 
     def _require_no_verification_reservation(self, conn: sqlite3.Connection, worktree: str) -> None:
         """Refuse while a verification holds the worktree. Call inside BEGIN IMMEDIATE (#168).

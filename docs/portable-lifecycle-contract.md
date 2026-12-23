@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - c158e03e6127 src/agentic_pipeline/_controller_base.py
+  - 37649787f8e4 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - aacae79b8041 src/agentic_pipeline/_controller_dispatch.py
+  - 4774d4864647 src/agentic_pipeline/_controller_dispatch.py
   - e523ea291777 src/agentic_pipeline/_controller_release.py
-  - 5bda572747d0 src/agentic_pipeline/_controller_verification.py
+  - 496eb9097951 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 6a14cd5c94f9 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:87e33b79bb559378693a6d4c719367f083f1c99a19bde2f9c9dee7e5efa1b22b
+fingerprint: sha256:9a79b1d568e35760c7a0b4c482c5b532e964f01444881af494fa97442ebdf78d
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -141,7 +141,8 @@ so on Windows and macOS `verify-milestone` stays refused with
 `verification_supervision_unsupported`. Supervised outbox dispatch is not attested
 by any production supervisor, so outbox dispatch stays refused (#168). After a
 controller restart, attestation is unavailable, so worktree holds stay (fail
-closed). A feature's own active lease does not hold its worktree, except against
+closed) unless `apipe run` can prove the recorded processes ended ("Releasing a
+stranded hold" below). A feature's own active lease does not hold its worktree, except against
 acquiring a second lease.
 Git HEAD and clean-status checks, and rehashing recorded artifacts, are
 point-in-time observations. They do not exclude later writes, prove control of
@@ -157,7 +158,8 @@ Recovery does hold the worktree: after recovery, expiry, checkpoint,
 verification request or block, overlapping worktrees stay held (fail closed,
 `worktree_writer_unverified`) until a `TrustedSupervisor` attests that the prior
 writer terminated, and the hold survives a controller restart (see
-`tests/test_worktree_quarantine.py`). That hold is a cooperative same-database
+`tests/test_worktree_quarantine.py`; the one exception is under "Releasing a
+stranded hold" below). That hold is a cooperative same-database
 guard. It does not quarantine file contents or make a replacement worker safe
 against unmanaged writers, other databases or filesystem aliases.
 
@@ -260,9 +262,9 @@ Support boundary (owner decision on #168, "Linux supervisor only"): the only
 supported way to release a worktree hold is a `ProcessSupervisor` on Linux, in
 the same controller process that spawned the worker. There is no supported
 release on other platforms, after a controller restart, or by operator override.
-Container isolation is not provided. One exception changes this decision (#735, see
-"Releasing a stranded hold" below): after a restart, the belt may release a hold when
-the recorded worker provably ended.
+Container isolation is not provided. One exception changes this decision (#735, #817,
+see "Releasing a stranded hold" below): after a restart, the belt may release a hold
+when the recorded worker and the earlier run provably ended.
 
 `apipe run` (the belt, #666) lives inside that boundary. On Linux it builds one
 `ProcessSupervisor` and gives it to its controller, as `apipe controller` does. A
@@ -273,22 +275,23 @@ no lease: they start as plain children of the belt, in its session with a proces
 group of their own, and leave no hold. Where the supervisor is unavailable the run
 exits before any worker starts. One `apipe run` process must stay alive from the first
 worker to the merge decision (`--worker-wait-hours`, `--ci-wait-hours`, 4 hours each by
-default). A belt that exits while a worker may still run, or is started again after one
-ran, reports that the hold cannot be released by a new process, starts no second
-worker, and does not go on, unless the recorded worker provably ended (next paragraph).
+default). A belt that exits while a worker may still run leaves its hold. The next
+`apipe run` releases a hold only on the proof described next; without it, it says why,
+starts no second worker and does not go on.
 
 Releasing a stranded hold (#735; changes the #168 owner decision "no release after a
 controller restart"). The controller database already records, per supervised root,
 the supervisor instance, pid, start time (field 22 of `/proc/<pid>/stat`), session id
 and process group id. At start, `apipe run` calls
-`Controller.release_stranded_worker_holds(feature, actor="belt")`. For a lease whose
-every ACTIVE supervised root belongs to another supervisor instance, the root is proven
-ended only when no process has its pid, or the process at that pid has a different
+`Controller.release_stranded_worker_holds(feature, actor="belt")`. It looks at every
+lease on an overlapping worktree that still holds it and whose supervised roots all
+belong to another supervisor instance. A root is proven ended only when no process has
+its pid, or the process at that pid has a different
 start time (the pid was reused), and no other process at least as young as the root is
 still in its session or process group. A missing, non-integer or unreadable field,
 a live process, a zombie, `/proc` unreadable, or a platform other than Linux is not, and
-the hold stays with today's WAITING output. On proof, one transaction per lease marks the
-roots CLEANED (`termination.outcome` `foreign_proven_ended`, with actor and proof), fences
+the hold stays. On proof, one transaction per lease marks the ACTIVE roots CLEANED
+(`termination.outcome` `foreign_proven_ended`, with actor and proof), fences
 a lease that is still ACTIVE (its milestone returns to CHECKPOINTED, as at expiry),
 advances the feature revision and appends a `RUN_EXITED_WITHOUT_TERMINAL` event whose
 details carry `outcome: stranded_hold_released`, the actor, and per root the pid, start
@@ -305,6 +308,32 @@ may be about to verify, release or retry, so two belts must not act on one featu
 Rows without belt data (written before this rule) keep the hold; nothing proves their
 belt gone. A resource row whose metadata cannot be parsed keeps the hold and `apipe run`
 names the row on stderr. The event details carry the belt proof per root.
+
+A worker that ended normally (#817). Its own run verified it, marked the root CLEANED
+(`terminated_verified`) and ended the lease (`RELEASED` on a verification request or a
+checkpoint), but only that run's supervisor can attest it. So a restart also releases an
+ended lease (`EXPIRED`, `FENCED` or `RELEASED`) whose CLEANED roots record
+`terminated_verified` by the supervisor that spawned them, with empty `surviving_pids`
+and `unattributed_pids`. The recorded outcome alone releases nothing: every supervised
+root of the lease, ACTIVE or CLEANED, must pass the worker proof and the belt
+proof above now. A CLEANED root keeps its `termination` record and gets the new proof
+beside it as `stranded_release`. So a restart can continue after a worker that was
+still recorded as running and has ended, and after a finished worker, for example with
+a feature left in `QA_DEFECTS` that waits for its repair worker.
+
+A hold is kept in these cases, and `apipe run` names the lease and the reason on stderr:
+
+- the worker, or a process in its session or process group, is still running;
+- the earlier `apipe run` that spawned it is still running;
+- an incomplete record: unreadable metadata, a missing or non-integer identity field, a
+  CLEANED root with any other or a partial termination record, a process row that is not
+  a supervised worker, no recorded worker at all, or an unknown status;
+- an `ACTIVE` lease with a CLEANED root. With all its roots CLEANED it lapses at its TTL
+  and a later run can release it. With one root CLEANED and one ACTIVE it cannot be
+  expired (the ACTIVE root is another instance's) and stays held;
+- a platform other than Linux.
+
+No command and no operator override releases a kept hold.
 
 One addition that changes none of the above (#686): the run store records the machine's
 boot id next to the pid and host. A different boot id on the same host is proof that a
@@ -351,7 +380,7 @@ Recovery:
    `recover_interrupted_worker` (or expiry or the other release operations)
    then terminates and verifies the roots. A supervisor that did not spawn the
    lease's roots, or any restarted controller, cannot attest, so the hold
-   stays. Do not reuse the worktree, delete its lease rows or edit the
+   stays until `apipe run` can release it on proof (above). Do not reuse the worktree, delete its lease rows or edit the
    database to clear it.
 3. `worktree_history_unknown`: unsupported to clear. Start a fresh controller
    database, or keep the legacy one read-only. A supervisor does not lift it.
@@ -615,8 +644,9 @@ run. No automatic reset of review history or inferred successful cleanup.
   main checkout to read. For a submodule or a `--separate-git-dir` target git names the git directory
   instead of the checkout, so a setting kept only in that target is not seen (#811). `apipe run` cannot sign: it stops before it starts a
   reviewer and prints the command. After a worker ran under `apipe run`, another
-  process is refused with `worktree_writer_unverified` (#168), so the signed
-  verdict of such a feature cannot be recorded yet (#811).
+  process is refused with `worktree_writer_unverified` (#168) until a later `apipe run`
+  has released that hold on proof ("Releasing a stranded hold"); the belt's stop message
+  does not offer that way yet (#811).
 
 Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,
@@ -758,7 +788,7 @@ silently retried into success.
 | --- | --- | --- | --- |
 | Stale or fenced | `stale_or_fenced_lease`, `stale_lease_receipt`, `stale_schedule_receipt`, `stale_worker_receipt`, `stale_review_receipt`, `stale_verification_head` | Receipt or lease predates the current revision, head or owner generation. | Re-read state, decide again with a new idempotency key. Never replay the old receipt. |
 | Idempotency conflict | `idempotency_payload_conflict`, `missing_idempotency_key` | Same key with a different payload, or no key. | Fix the request. A same-payload replay returns the original result. |
-| Contention or hold | `worktree_lease_busy`, `worktree_writer_unverified`, `worktree_history_unknown`, `verification_lease_active`, `worktree_verification_in_progress`, `verification_writer_active` | Another lease, unverified prior writer or unknown history holds the worktree. | Wait for a trusted supervisor attestation or isolate the worktree. Hold stays on restart. |
+| Contention or hold | `worktree_lease_busy`, `worktree_writer_unverified`, `worktree_history_unknown`, `verification_lease_active`, `worktree_verification_in_progress`, `verification_writer_active` | Another lease, unverified prior writer or unknown history holds the worktree. | Wait for a trusted supervisor attestation or isolate the worktree. After a restart only `apipe run` releases it, on the proof under "Releasing a stranded hold". |
 | Unsupported capability | `process_supervision_unavailable`, `verification_supervision_unsupported`, `outbox_supervision_unsupported`, `release_disabled` | The boundary needed is not provided. | Fail closed; do not fall back to weaker approval. |
 | Ineligible stage | `review_not_eligible`, `review_ci_not_ready`, `repair_not_eligible`, `milestone_dependency_unsatisfied`, `invalid_ci_state` | Request is valid but the feature is not in the stage that allows it. | Advance prerequisites first. |
 | Evidence failure | `artifact_verification_failed`, `verification_source_changed`, `repair_evidence_not_current`, `stale_landing_evidence`, `landing_readback_unverified` | Evidence does not match the current source or readback. | Return actual evidence to the implementer; do not mark success. |

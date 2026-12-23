@@ -900,6 +900,34 @@ def _is_supervised_metadata(metadata_json: str | None) -> bool:
     return isinstance(meta, dict) and meta.get("supervised") is True
 
 
+def _stranded_release_recorded(meta: dict[str, Any]) -> bool:
+    """True when ``release_stranded_worker_holds`` recorded its proof for this root (#735, #817).
+
+    A root that was stranded while ACTIVE carries the proof as its termination; one that its own run had already
+    verified carries it beside that record, as ``stranded_release``.
+    """
+    termination = meta.get("termination")
+    if not isinstance(termination, dict):
+        return False
+    if termination.get("outcome") == "foreign_proven_ended":
+        return True
+    release = meta.get("stranded_release")
+    return (termination.get("outcome") == "terminated_verified" and isinstance(release, dict)
+            and release.get("outcome") == "foreign_proven_ended")
+
+
+def _verified_end_recorded(meta: dict[str, Any]) -> bool:
+    """True when the supervisor that spawned this root recorded that it verified its end, completely (#817).
+
+    This only says the root may be proven again now; it never releases a hold by itself.
+    """
+    termination, instance = meta.get("termination"), meta.get("supervisor_instance")
+    return (isinstance(termination, dict) and isinstance(instance, str) and bool(instance)
+            and termination.get("outcome") == "terminated_verified"
+            and termination.get("supervisor_instance") == instance
+            and termination.get("surviving_pids") == [] and termination.get("unattributed_pids") == [])
+
+
 def _payload_digest(payload: Any) -> str:
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")

@@ -17,7 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from agentic_pipeline import belt
 from agentic_pipeline.cli import main as apipe_main
+from agentic_pipeline.controller import ControllerError
 from test_controller import TEST_REPO, _controller, _init_git_repo
 from test_verify_slug_cases import REFUSED, SAVED, TESTS, _contract
 
@@ -58,7 +60,8 @@ def _two_milestones() -> dict:
 
 
 class Rig:
-    def __init__(self, tmp_path: Path, contract: dict, calls: list[dict], *, skills: bool = True) -> None:
+    def __init__(self, tmp_path: Path, contract: dict, calls: list[dict], *, skills: bool = True,
+                 reviews: list[str] | None = None) -> None:
         self.tmp, self.repo, self.db = tmp_path, tmp_path / "repo", tmp_path / "c.db"
         _init_git_repo(self.repo)
         if skills:  # the target carries its own skills/; without them the pipeline's own are used
@@ -82,7 +85,7 @@ class Rig:
         exe = self.bin / "claude"
         exe.write_text(f"#!{sys.executable}\n" + (TESTS_DIR / "belt_stub_claude.py").read_text())
         exe.chmod(0o755)
-        (self.scratch / "config.json").write_text(json.dumps({"dir": str(self.scratch), "calls": calls}))
+        (self.scratch / "config.json").write_text(json.dumps({"dir": str(self.scratch), "calls": calls, "reviews": reviews}))
         self.cleanup: list[int] = []
 
     @property
@@ -216,3 +219,54 @@ def test_restarting_the_belt_reports_the_hold_and_starts_no_second_worker(rig):
     assert "cannot be released by a new belt process" in second.stdout and "#168" in second.stdout
     assert r.worker_calls == 1
     assert r.feature()["milestones"]["M1"]["state"] == "RUNNING"
+
+
+REPAIR = {"mode": "commit", "files": {"repair.txt": "repaired\n"}}
+
+
+def _defects_run(rig) -> Rig:
+    """A first ``apipe run`` that ends after its review found defects, its worker having ended normally."""
+    r = rig(_one_milestone(), [FIRST, REPAIR], reviews=["REQUEST_CHANGES", "APPROVE"])
+    first = r.run(stop_at_defects=True)
+    assert first.returncode != 0 and "stopped at the defects" in first.stdout, first.stdout + first.stderr
+    assert r.feature()["feature_state"] == "QA_DEFECTS" and r.worker_calls == 1
+    return r
+
+
+def test_after_a_restart_a_new_controller_releases_the_ended_workers_hold_and_leases_the_repair(rig):
+    r = _defects_run(rig)
+    supervisor = belt.make_supervisor()
+    try:
+        ctrl = _controller().Controller(r.db, process_supervisor=supervisor)
+        with ctrl._connect() as conn:
+            (lease,) = [dict(x) for x in conn.execute("SELECT * FROM leases")]
+            (row,) = [dict(x) for x in conn.execute("SELECT * FROM owned_resources")]
+        # the record of live run 4
+        assert (lease["status"], lease["fenced_reason"]) == ("RELEASED", "verification_requested")
+        meta = json.loads(row["metadata_json"])
+        assert row["status"] == "CLEANED" and meta["termination"]["outcome"] == "terminated_verified"
+        assert meta["termination"]["root_status"] == "exited_before_recovery"
+
+        def repair(key):
+            return ctrl.acquire_lease(FID, "M1", worker_id="w", run_id=key, repair=True, idempotency_key=key,
+                                      expected_revision=ctrl.get_feature(FID)["revision"])
+
+        with pytest.raises(ControllerError) as held:
+            repair("held")
+        assert held.value.code == "worktree_writer_unverified"
+        (released,) = ctrl.release_stranded_worker_holds(FID, actor="belt")
+        assert released["lease_id"] == lease["lease_id"]
+        assert repair("repair")["lease"]["lease_id"]
+    finally:
+        supervisor.close()
+
+
+def test_a_second_apipe_run_continues_with_the_repair_to_the_merge_decision(rig):
+    r = _defects_run(rig)
+    second = r.run()
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "released the worktree hold of lease" in second.stderr
+    assert "merge decision: mergeable" in second.stdout
+    f = r.feature()
+    assert f["feature_state"] == "QA_APPROVED" and f["counters"]["source_repair_rounds"] == 1
+    assert f["milestones"]["M1"]["state"] == "VERIFIED" and r.worker_calls == 2
