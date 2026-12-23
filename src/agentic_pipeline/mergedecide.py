@@ -46,6 +46,16 @@ MERGEABLE = "mergeable"
 NOT_YET = "not yet"
 BLOCKED = "blocked"
 
+# What GitHub says when it turned a merge down, so nothing was merged (#789). An ending that is not
+# listed is only reported after the full re-read; do not add a message that can follow a merge.
+_REFUSAL_MESSAGES = (
+    "is not mergeable",
+    "head branch was modified",
+    "base branch was modified",
+    "repository rule violations found",
+    "approving review is required",
+)
+
 
 @dataclass
 class Condition:
@@ -640,6 +650,7 @@ def merge_exec(
     # needs a successful read that shows the PR is not merged; anything less is unknown.
     failed = ""  # why the command did not report success
     unfinished = False  # it did not end by itself, so GitHub may still perform it
+    enough = None  # reads that show "not merged" after which a plain refusal is reported (#789)
     try:
         gh = gh_run.run(
             ["gh", "pr", "merge", str(number), "--repo", repo, "--rebase",
@@ -650,19 +661,23 @@ def merge_exec(
         failed, unfinished = f"gh pr merge {number} did not report: {type(exc).__name__}: {exc}", True
     else:
         if gh.returncode != 0:
-            failed = f"gh pr merge {number} --rebase exited {gh.returncode}: {(gh.stderr or '').strip()}"
+            message = (gh.stderr or "").strip()
+            failed = f"gh pr merge {number} --rebase exited {gh.returncode}: {message}"
+            unfinished = gh.returncode < 0  # a signal ended it (#789)
+            if not unfinished and any(text in message.lower() for text in _REFUSAL_MESSAGES):
+                enough = 2
 
     def _unknown(why: str) -> dict:
         out["refused"] = (
             f"{why}; the result is unknown. The merge was not repeated; check PR #{number} on GitHub. "
             "If it did not merge, merge-exec may be run again once you have confirmed that; a controller "
-            "release stays MERGING, and there is no operation that releases it"
+            "release stays MERGING until `apipe controller resolve-unmerged` proves it unmerged"
         )
         out["result_unknown"] = True
         return out
 
     try:
-        landed = mergeauth.merge_sha_after_rebase(repo, number, before, sleep=sleep)
+        landed = mergeauth.merge_sha_after_rebase(repo, number, before, sleep=sleep, enough_unmerged=enough)
     except mergeauth.MergeStateUnknown as exc:
         out["reread_error"] = str(exc)
         return _unknown(f"{failed or f'gh pr merge {number} exited 0'}; "

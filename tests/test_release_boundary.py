@@ -372,7 +372,7 @@ def test_a_started_merge_without_a_read_of_the_state_is_unresolved(tmp_path, mon
     with pytest.raises(ControllerError) as exc:
         _submit(ctrl, head, merge_exec)
     assert exc.value.code == "release_merge_unresolved", exc.value
-    assert "no operation" in str(exc.value.required_action)
+    assert "resolve-unmerged" in str(exc.value.required_action)
     assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
     assert _events(ctrl)[-1] == "RELEASE_MERGE_REQUESTED"
     for key, code in (("rel-1", "release_merge_unresolved"), ("rel-2", "release_not_eligible")):
@@ -421,7 +421,7 @@ def test_an_error_while_asserting_the_landing_is_unresolved_with_the_sha(tmp_pat
     with pytest.raises(ControllerError) as exc:
         _submit(ctrl, head, merge_exec)
     assert (exc.value.code, exc.value.expected_schema) == ("release_merge_unresolved", "asserted landing")
-    assert LANDED in exc.value.required_action and "no operation" in exc.value.required_action
+    assert LANDED in exc.value.required_action and "resolve-unmerged" in exc.value.required_action
     assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
 
 

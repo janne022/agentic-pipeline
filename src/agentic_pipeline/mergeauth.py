@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from datetime import datetime, timezone
 from typing import Callable
 
 from . import gh_run
@@ -37,6 +38,14 @@ class SourceTimeout(SourceError):
 
 class MergeStateUnknown(SourceError):
     """The re-reads after a merge command ended without showing whether the PR merged (#771)."""
+
+
+class NotUnmerged(SourceError):
+    """A read did not prove the PR unmerged (#789). ``merged`` says that it showed a merge."""
+
+    def __init__(self, message: str, *, merged: bool = False) -> None:
+        super().__init__(message)
+        self.merged = merged
 
 
 def _sleep(seconds: float) -> None:
@@ -378,6 +387,7 @@ def merge_sha_after_rebase(
     *,
     sleep: Callable[[float], None] = _sleep,
     rounds: int = POLL_ROUNDS,
+    enough_unmerged: int | None = None,
 ) -> str | None:
     """Poll `gh pr view --json mergeCommit` until it moves off `before_sha`.
 
@@ -386,6 +396,9 @@ def merge_sha_after_rebase(
     wait, not conclude. Returns the post-rebase commit oid, or None when the
     last read succeeded and shows the PR not merged (OPEN or CLOSED).
 
+    ``enough_unmerged`` ends the polling after that many reads that show the PR
+    not merged (#789); only for a command whose refusal says nothing was merged.
+
     Raises `MergeStateUnknown` when the polling ends otherwise (#771): the last
     read timed out, failed, was unreadable, or showed a merge without its
     commit. Not knowing is never reported as "not merged".
@@ -393,6 +406,7 @@ def merge_sha_after_rebase(
     fields = ",".join(["mergeCommit", "state", "mergedAt"])
     argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", fields]
     unknown = "no read of the PR state was made"  # empty after a read that shows "not merged"
+    unmerged = 0
     for _ in range(rounds):
         sleep(4.0)
         try:
@@ -407,10 +421,47 @@ def merge_sha_after_rebase(
             return oid
         if state in ("OPEN", "CLOSED") and not merged_at:
             unknown = ""
-            if state == "CLOSED":
+            unmerged += 1
+            if state == "CLOSED" or unmerged == enough_unmerged:
                 break
         else:
             unknown = f"PR #{number} reads as state {state!r} without a landed merge commit"
     if unknown:
         raise MergeStateUnknown(unknown)
     return None
+
+
+def unmerged_reads(
+    repo: str,
+    number: int,
+    head_sha: str,
+    *,
+    sleep: Callable[[float], None],
+    rounds: int = POLL_ROUNDS,
+) -> list[dict]:
+    """Proof for `resolve-unmerged` (#789): every one of ``rounds`` reads, with a pause before each,
+    succeeds and shows PR ``number`` OPEN or CLOSED, without ``mergedAt``, a merge commit or an armed
+    auto-merge, on ``head_sha``. Anything else raises `NotUnmerged` at once.
+    """
+    fields = ["state", "mergedAt", "mergeCommit", "headRefOid", "autoMergeRequest"]
+    argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", ",".join(fields)]
+    reads = []
+    for _ in range(rounds):
+        sleep(4.0)
+        try:
+            data = _load(_run_gh(argv))
+        except (SourceError, OSError, ValueError) as exc:
+            raise NotUnmerged(f"the PR could not be read: {type(exc).__name__}: {exc}") from exc
+        if not isinstance(data, dict) or any(name not in data for name in fields):
+            raise NotUnmerged(f"the read of PR #{number} lacks one of {fields}")
+        if data["state"] == "MERGED" or data["mergedAt"] is not None or data["mergeCommit"] is not None:
+            commit = data["mergeCommit"].get("oid") if isinstance(data["mergeCommit"], dict) else None
+            raise NotUnmerged(f"PR #{number} reads as merged (merge commit {commit})", merged=True)
+        if data["state"] not in ("OPEN", "CLOSED"):
+            raise NotUnmerged(f"PR #{number} reads as state {data['state']!r}")
+        if data["headRefOid"] != head_sha:
+            raise NotUnmerged(f"PR #{number} is on head {data['headRefOid']}, not the requested {head_sha}")
+        if data["autoMergeRequest"] is not None:
+            raise NotUnmerged(f"PR #{number} has auto-merge armed, so it may still merge")
+        reads.append({"read_at": datetime.now(timezone.utc).isoformat(), **{name: data[name] for name in fields}})
+    return reads
