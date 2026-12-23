@@ -28,6 +28,12 @@ class Counter:
         return {"share": round(part["count"] / whole["count"], 3) if whole["count"] else None, "n": whole}
 
 
+def blame(events: list[Event], f: Filter, count: Counter, among: list[Event] | None = None) -> dict:
+    """The cases of ``f`` by who placed them at their station: reviewer, person or derived."""
+    who = sorted({e.attribution for e in (events if among is None else among) if matches(e, f)})
+    return {w: count(f.but(attribution=w), among) for w in who}
+
+
 def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
     rows = [e for e in events if matches(e, base)]
     present = {run_trace.base_station(e.station) for e in rows}
@@ -57,6 +63,7 @@ def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
             "found_here": count(base.but(kind="finding", found_at=name), rows),
             "escaped": count(late, mine),
             "escaped_found_at": {w: count(late.but(found_at=w), mine) for w in where},
+            "escaped_by_attribution": blame(events, late, count, mine),
             "interventions": count(here.but(kind="intervention"), mine),
             "repairs": count(here.but(kind="repair"), mine),
             "stops": count(here.but(kind="stop,refusal"), mine),
@@ -93,7 +100,7 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
         history.setdefault(group, []).append(e)
         if matches(e, current):
             groups.setdefault(group, []).append(e)
-    of_kind = {kind: count(current.but(kind=kind, distinct="unit"), events) for _, kind, _ in groups}
+    of_kind = {kind: count(current.but(kind=kind, distinct="unit"), events) for kind in {g[1] for g in groups}}
     found, below = [], []
     for group in sorted(groups):
         station, kind, key = group
@@ -109,6 +116,7 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
         times = sorted(e.at for e in history[group] if e.at)
         name = "|".join(group)
         entry = {
+            "attribution": blame(events, mine, count, rows),
             "id": name, "station": station, "kind": kind, "key": key, "units": units,
             "events": count(mine, rows), "share": count.share(units, of_kind[kind]), "previous": earlier,
             "trend": ("new" if not earlier["count"] else "up" if units["count"] > earlier["count"]
@@ -121,14 +129,15 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
     for entries in (found, below):
         entries.sort(key=lambda x: (-x["units"]["count"], -x["events"]["count"], x["id"]))
     return {"window": {"since": start, "until": end}, "previous_window": {"since": before, "until": start},
+            "without_time": count(Filter(kind=",".join(PATTERN_KINDS), undated=True), events),
             "threshold": threshold, "patterns": found, "not_enough_evidence": below}
 
 
-def never_fired(events: list[Event], start: str, end: str, controller_read: bool) -> dict:
+def never_fired(events: list[Event], start: str, end: str, refusals_read: bool) -> dict:
     """Refusal codes of this installation that no record in the window carries."""
     codes = None
     of = 0
-    if controller_read:
+    if refusals_read:
         in_window = Filter(since=start, until=end)
         fired = {e.key for e in events if e.kind != "finding" and matches(e, in_window)}
         defined = run_trace.defined_refusal_codes()
@@ -136,6 +145,6 @@ def never_fired(events: list[Event], start: str, end: str, controller_read: bool
         codes = [c for c in defined if c not in fired]
     return {
         "refusal_codes": {"codes": codes, "defined": of or None,
-                          "note": "" if controller_read else "no controller database was read"},
+                          "note": "" if refusals_read else "no controller database with a refusals table was read"},
         "gates": "gate results are not recorded, so no gate can be called never fired",
     }

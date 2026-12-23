@@ -37,6 +37,8 @@ def index_path(repo: Path) -> Path:
 def fingerprint(readers: Sequence[ev.Reader]) -> str:
     """Name, size and change time of every source file. An empty SQLite WAL counts as none."""
     seen: list[list] = [["schema", ev.SCHEMA_VERSION]]
+    for code in sorted(Path(__file__).parent.glob("*.py")):  # an upgraded reader must not answer from an old index
+        seen.append([code.name, code.stat().st_size, code.stat().st_mtime_ns])
     for reader in readers:
         seen.append([reader.name])
         for path in reader.paths():

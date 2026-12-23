@@ -27,8 +27,11 @@ def _finding(name: str, klass: str) -> dict:
             "disposition": "sent-back", "summary": f"{name}: controls are stale", "evidence": ["app.txt:1"]}
 
 
-def build_feature(tmp_path: Path) -> tuple[Path, str, str]:
-    """Attempt, failed verification, repair of the attempt, review with findings, repair, targeted approval."""
+def build_feature(tmp_path: Path, second: bool = False) -> tuple[Path, str, str]:
+    """Attempt, failed verification, repair of the attempt, review with findings, repair, targeted approval.
+
+    With ``second``, the targeted review first fails with a defect of its own (the reviewer reuses the id F1),
+    a second repair answers it, and the targeted review then passes (#823)."""
     repo = tmp_path / "repo"
     base = _init_git_repo(repo)
     db = tmp_path / "controller.db"
@@ -82,8 +85,23 @@ def build_feature(tmp_path: Path) -> tuple[Path, str, str]:
     verify("verify-3")
     ctrl.process_ci_notification(FID, head_sha=fixed, ci_state="SUCCESS", idempotency_key="ci-3",
                                  **AUTH.simulated_admission(fixed))
-    ctrl.record_targeted_verification(FID, head_sha=fixed, reviewer="qa-judge", original_reviewer="qa-judge",
-                                      passed=True, expected_revision=revision(), idempotency_key="targeted")
+    def targeted(passed: bool, sha: str, key: str, **extra) -> None:
+        ctrl.record_targeted_verification(FID, head_sha=sha, reviewer="qa-judge", original_reviewer="qa-judge",
+                                          passed=passed, expected_revision=revision(), idempotency_key=key, **extra)
+
+    if second:
+        targeted(False, fixed, "targeted-fail", defects=[_finding("F1", "docs-drift")])
+        again = _commit(repo, "app.txt", "fixed again\n")
+        ctrl.record_repair(FID, old_head_sha=fixed, new_head_sha=again, affected_paths=["app.txt"],
+                           cited_defects=["F1"], repair_diff="--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-fixed\n+fixed again\n",
+                           expected_revision=revision(), idempotency_key="repair-2")
+        ctrl.process_ci_notification(FID, head_sha=again, ci_state="SUCCESS", idempotency_key="ci-4",
+                                     **AUTH.simulated_admission(again))
+        verify("verify-4")
+        ctrl.process_ci_notification(FID, head_sha=again, ci_state="SUCCESS", idempotency_key="ci-5",
+                                     **AUTH.simulated_admission(again))
+        fixed = again
+    targeted(True, fixed, "targeted")
     return db, head, fixed
 
 
@@ -124,3 +142,34 @@ def test_stations_and_trace_of_a_real_feature(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "came from" in text and "happened after" in text and "repaired-by" in text
     assert db.read_bytes() == before
+
+
+def test_a_second_repair_is_linked_to_the_defects_of_the_failed_targeted_review(tmp_path, capsys):
+    db, _head, _fixed = build_feature(tmp_path, second=True)
+    where = ["--repo", str(tmp_path), "--db", str(db)]
+
+    def run(*args: str) -> dict:
+        assert analytics_main([*args, *where, "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    findings = {e["key"]: e for e in run("list", "--kind", "finding")["cases"]}
+    assert set(findings) == {"fail-open", "logic-bug", "docs-drift"}
+    assert findings["docs-drift"]["attribution"] == "reviewer"
+    repairs = [e["id"] for e in run("list", "--kind", "repair")["cases"]]
+    assert len(repairs) == 2
+
+    def answered(finding: str) -> list[str]:
+        return [x["id"] for x in run("show", findings[finding]["id"])["links"] if x["type"] == "repaired-by"]
+
+    assert answered("fail-open") == [repairs[0]], "the second repair cites F1 of the targeted review, not this F1"
+    assert answered("docs-drift") == [repairs[1]]
+    assert answered("logic-bug") == [], "no repair cited it"
+
+    back = [(n["event"]["kind"], n["event"]["key"]) for n in run("trace", findings["docs-drift"]["id"])["came_from"]]
+    for step in [("review", "targeted_failed"), ("repair", "repair"), ("review", "defects_found"),
+                 ("approval", "contract")]:
+        assert step in back, f"{step} missing from {back}"
+    after = [n["event"]["id"] for n in run("trace", findings["docs-drift"]["id"])["after"]]
+    assert repairs[1] in after and repairs[0] not in after
+    stations = {s["station"]: s for s in run("stations")["stations"]}
+    assert stations["worker"]["repairs"]["count"] == 2 and stations["qa-review"]["found_here"]["count"] == 3

@@ -68,10 +68,10 @@ def _parser() -> argparse.ArgumentParser:
 
     filters = argparse.ArgumentParser(add_help=False)
     for name in ("station", "kind", "key", "outcome", "found-at", "source", "feature", "commit", "file", "unit",
-                 "timed"):
+                 "timed", "attribution"):
         filters.add_argument(f"--{name}", default="")
     filters.add_argument("--pr", type=int, default=None)
-    for name in ("flow", "late", "with-unit"):
+    for name in ("flow", "late", "with-unit", "undated"):
         filters.add_argument(f"--{name}", action="store_true")
     filters.add_argument("--distinct", default="", choices=("", "item", "unit"))
 
@@ -106,6 +106,8 @@ class Session:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.repo = Path(args.repo)
+        if not self.repo.is_dir():  # a mistyped path would otherwise be created, and answer "no data yet"
+            raise UsageError(f"--repo is not a directory: {args.repo}")
         self.readers = _readers(self.repo, [Path(d) for d in args.db])
         if args.command == "refresh":
             index.refresh(self.repo, self.readers)
@@ -161,6 +163,14 @@ def _line(e: Event) -> str:
     return " ".join(bits) + f"  {e.id}" + (f"  {e.summary[:100]}" if e.summary else "")
 
 
+_BLAME = {"reviewer": "a reviewer (one reading, not checked by a second reader)", "person": "a person",
+          "derived": "nobody: derived from what was recorded"}
+
+
+def _blamed(by: dict) -> str:
+    return "blame placed by: " + ", ".join(f"{who} {value['count']}" for who, value in by.items())
+
+
 def _record(e: Event) -> dict:
     return {**dataclasses.asdict(e), "files": list(e.files)}
 
@@ -186,9 +196,12 @@ def cmd_stations(s: Session) -> int:
             line += (f", time median {row['time']['median_s']}s p90 {row['time']['p90_s']}s "
                      f"n={row['time']['n']['count']}")
         out.append(line)
+        if row["escaped_by_attribution"]:
+            out.append(f"    escaped, {_blamed(row['escaped_by_attribution'])}")
         opened = [(name.replace("_", " "), row[name]) for name in
                   ("entered", "passed", "sent_back", "found_here", "escaped", "repairs", "stops", "interventions")]
         opened += [(f"escaped, found at {where}", value) for where, value in row["escaped_found_at"].items()]
+        opened += [(f"escaped, blamed by {who}", value) for who, value in row["escaped_by_attribution"].items()]
         if row["time"]:
             opened.append(("timed", row["time"]["n"]))
         out += [f"    {name} {value['count']}: {value['list']}" for name, value in opened if value["count"]]
@@ -207,9 +220,9 @@ def cmd_patterns(s: Session) -> int:
     events = s.data.events
     result = metrics.patterns(events, _time(args.since), _time(args.until, end=True), args.days, args.threshold,
                               metrics.Counter(events, s.command), seen)
-    controller = any(x["name"] == "controller" and x["status"] in ("ok", "partial") for x in s.data.sources)
+    refusals_read = any(x["name"] == "controller" and "refusals" in x["read"] for x in s.data.sources)
     result["never_fired"] = metrics.never_fired(events, result["window"]["since"], result["window"]["until"],
-                                                controller)
+                                                refusals_read)
     if args.mark_seen:
         names = {x["id"] for x in result["patterns"]} | (seen or set())
         seen_file.write_text(json.dumps(sorted(names)), encoding="utf-8")
@@ -230,6 +243,7 @@ def cmd_patterns(s: Session) -> int:
                    f"({share['share']:.0%}, n={share['n']['count']}), {p['events']['count']} events, {p['trend']} "
                    f"(before {p['previous']['count']}), seen {p['first_seen'][:10]} to {p['last_seen'][:10]}"
                    + (" NEW" if p["new"] else ""))
+        out.append(f"    {_blamed(p['attribution'])}")
         out.append(f"    units: {p['units']['list']}")
         out.append(f"    events: {p['events']['list']}")
         out += [f"    file {f['file']} {f['count']}: {f['list']}" for f in p["files"]]
@@ -239,6 +253,9 @@ def cmd_patterns(s: Session) -> int:
             f"{p['events']['list']}" for p in below[:10]]
     if len(below) > 10:
         out.append(f"  cut: {len(below) - 10} more; --json shows all")
+    if result["without_time"]["count"]:
+        out.append(f"{result['without_time']['count']} cases have no recorded time and are in no window: "
+                   f"{result['without_time']['list']}")
     never = result["never_fired"]["refusal_codes"]
     if never["codes"] is None:
         out.append(f"never fired: unknown, {never['note']}")
@@ -278,7 +295,10 @@ def cmd_list(s: Session) -> int:
 
 def _unknown(s: Session, what: str) -> int:
     if s.empty:
-        _print(s.header())
+        if s.args.as_json:
+            _dump({**s.envelope(), "found": False})
+        else:
+            _print(s.header())
         return 0
     print(f"apipe analytics: nothing recorded for {what!r}", file=sys.stderr)
     return 2
@@ -293,11 +313,13 @@ def cmd_show(s: Session) -> int:
     links = [{"direction": "out", "type": x.type, "id": x.dst} for x in graph.out.get(found, [])]
     links += [{"direction": "in", "type": x.type, "id": x.src} for x in graph.into.get(found, [])]
     if s.args.as_json:
-        _dump({**s.envelope(), "event": _record(event), "links": links})
+        _dump({**s.envelope(), "found": True, "event": _record(event), "links": links})
         return 0
     out = s.header()
     out += [f"{name}: {', '.join(value) if name == 'files' else value}" for name, value in _record(event).items()
             if value not in ("", None, [])]
+    if event.kind == "finding":
+        out.append(f"blame placed by: {_BLAME.get(event.attribution, event.attribution)}")
     out.append("links:")
     out += [f"  {'->' if x['direction'] == 'out' else '<-'} {x['type']} {_line(graph.events[x['id']])}"
             for x in links] or ["  none recorded"]
@@ -327,7 +349,7 @@ def cmd_trace(s: Session) -> int:
             return [{"depth": d, "link": kind, "event": _record(graph.events[i])} for d, kind, i in rows]
 
         if s.args.as_json:
-            _dump({**s.envelope(), "anchor": {"kind": "event", "value": found}, "event": _record(graph.events[found]),
+            _dump({**s.envelope(), "found": True, "anchor": {"kind": "event", "value": found}, "event": _record(graph.events[found]),
                    "came_from": nodes(back), "after": nodes(forward), "cut": cut_back + cut_forward})
             return 0
         out = [*s.header(), _line(graph.events[found])]
@@ -345,7 +367,7 @@ def cmd_trace(s: Session) -> int:
         return _unknown(s, anchor)
     rows, more = cut(graph.tree(ids))
     if s.args.as_json:
-        _dump({**s.envelope(), "anchor": {"kind": kind, "value": anchor}, "cut": more, "nodes": [
+        _dump({**s.envelope(), "found": True, "anchor": {"kind": kind, "value": anchor}, "cut": more, "nodes": [
             {"depth": d, "event": _record(graph.events[i]),
              "links": [{"type": x.type, "id": x.dst} for x in graph.out.get(i, [])]} for d, i in rows]})
         return 0
@@ -384,7 +406,8 @@ def cmd_export(s: Session) -> int:
         writer.writerows([_cell(getattr(e, name)) for name in _EVENT_FIELDS] for e in found)
         text = buffer.getvalue()
     if args.out:
-        protected = [Path(p) for reader in s.readers for p in reader.paths()]
+        protected = [Path(f"{p}{suffix}") for reader in s.readers for p in reader.paths()
+                     for suffix in ("", "-wal", "-shm")]
         if args.out.exists() and any(p.exists() and args.out.samefile(p) for p in protected):
             raise UsageError(f"--out names a source; analytics never writes one: {args.out}")
         args.out.write_text(text, encoding="utf-8", newline="")

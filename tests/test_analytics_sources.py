@@ -30,6 +30,10 @@ def test_the_committed_dataset_is_read_without_loss(tmp_path):
     assert not [e for e in findings if e.station == "unknown" or e.key == "unlabelled"]
     assert all(e.unit.startswith("pr:") and e.pr for e in findings)
     assert result.status == "ok"
+    who = {e.id.startswith("finding:manual"): set() for e in findings}
+    for e in findings:
+        who[e.id.startswith("finding:manual")].add(e.attribution)
+    assert who == {False: {"reviewer"}, True: {"person"}}, "the labels are a reviewer's, the manual findings a person's"
     assert {p.name: p.read_bytes() for p in copy.iterdir()} == before
 
 
@@ -76,6 +80,9 @@ def test_the_ledger_gives_refusals_spawns_edits_and_misuse_but_no_command_text(t
     assert (found["refusal"].station, found["refusal"].key, found["refusal"].outcome) == ("gate", "G-P", "refused")
     assert (found["spawn"].station, found["spawn"].key) == ("qa-review", "qa-judge")
     assert found["edit"].files == ("src/a.py",) and found["edit"].station == "worker"
+    _jsonl(runs / "s2.jsonl", [{**base, "tool": "Edit", "path": "b.py"}])
+    by_main = [e for e in readers.LedgerReader(tmp_path).read().events if e.run == "s2"]
+    assert [e.station for e in by_main] == ["unknown"], "who edits is recorded; a station for the main session is not"
     assert found["misuse"].key == "poll"
     assert all(not e.unit and e.run == "s1" for e in result.events), "a session is not a PR or a feature"
     assert result.skipped == {"a tool call with nothing to analyse (see `apipe report usage`)": 1,

@@ -31,6 +31,8 @@ class Filter:
     since: str = ""  # inclusive
     until: str = ""  # exclusive
     timed: str = ""
+    attribution: str = ""
+    undated: bool = False
     flow: bool = False
     late: bool = False
     with_unit: bool = False
@@ -47,7 +49,9 @@ class Filter:
             if value is True:
                 out.append(f"--{field.name.replace('_', '-')}")
             elif value not in ("", None, False):
-                out.extend([f"--{field.name.replace('_', '-')}", str(value)])
+                name = f"--{field.name.replace('_', '-')}"
+                # a value from a source may start with "-", which argparse takes as an option unless joined
+                out.extend([f"{name}={value}"] if str(value).startswith("-") else [name, str(value)])
         return out
 
 
@@ -79,7 +83,9 @@ def matches(e: Event, f: Filter) -> bool:
         return False
     if f.kind and e.kind not in f.kind.split(","):
         return False
-    for name in ("key", "outcome", "source", "feature", "unit", "timed"):
+    if f.undated and e.at:
+        return False
+    for name in ("key", "outcome", "source", "feature", "unit", "timed", "attribution"):
         wanted = getattr(f, name)
         if wanted and getattr(e, name) != wanted:
             return False
@@ -141,25 +147,39 @@ class Graph:
         seen = {start}
         found: list[tuple[int, str, str]] = []
 
-        def step(node: str, depth: int) -> None:
-            near = {x.dst: x.type for x in self.out.get(node, []) if x.type in outgoing}
-            near.update({x.src: x.type for x in self.into.get(node, []) if x.type in incoming})
-            for other in self.order(near):
-                if other not in seen:
-                    seen.add(other)
-                    found.append((depth, near[other], other))
-                    step(other, depth + 1)
+        def near(node: str, depth: int) -> list[tuple[int, str, str]]:
+            next_ = {x.dst: x.type for x in self.out.get(node, []) if x.type in outgoing}
+            next_.update({x.src: x.type for x in self.into.get(node, []) if x.type in incoming})
+            return [(depth, next_[other], other) for other in reversed(self.order(next_))]
 
-        step(start, 1)
+        stack = near(start, 1)  # a stack, not recursion: a chain can be longer than Python's limit
+        while stack:
+            depth, kind, node = stack.pop()
+            if node not in seen:
+                seen.add(node)
+                found.append((depth, kind, node))
+                stack.extend(near(node, depth + 1))
         return found
 
     def came_from(self, start: str) -> list[tuple[int, str, str]]:
         return self.walk(start, ("belongs-to", "found-in"), ("followed-by", "repaired-by"))
 
     def after(self, start: str) -> list[tuple[int, str, str]]:
-        """Repairs and what followed; a review or contract also gives what was found or done under it."""
-        down = () if self.events[start].kind == "finding" else ("belongs-to", "found-in")
-        return self.walk(start, ("repaired-by", "followed-by"), down)
+        """Repairs and what followed; a review or contract also gives what was found or done under it.
+
+        A finding also gives what followed the review it was found in: that is recorded, though it need not be
+        about this finding, so it keeps the link type followed-by."""
+        if self.events[start].kind != "finding":
+            return self.walk(start, ("repaired-by", "followed-by"), ("belongs-to", "found-in"))
+        rows = self.walk(start, ("repaired-by", "followed-by"), ())
+        seen = {start, *(r[2] for r in rows)}
+        for link in self.out.get(start, []):
+            if link.type == "found-in":
+                for row in self.walk(link.dst, ("followed-by",), ()):
+                    if row[2] not in seen:
+                        seen.add(row[2])
+                        rows.append(row)
+        return rows
 
     def scope(self, anchor: str) -> tuple[str, list[str]]:
         """(what the anchor is, the ids of its events and of their recorded neighbours)."""
@@ -194,17 +214,13 @@ class Graph:
         out: list[tuple[int, str]] = []
         seen: set[str] = set()
 
-        def step(node: str, depth: int) -> None:
-            if node in seen:
-                return
-            seen.add(node)
-            out.append((depth, node))
-            for child in self.order(children.get(node, [])):
-                step(child, depth + 1)
-
-        for node in ids:
-            if node not in parents:
-                step(node, 0)
-        for node in ids:  # a cycle would have no root
-            step(node, 0)
+        roots = [i for i in ids if i not in parents]
+        for root in [*roots, *ids]:  # the second pass: a cycle would have no root
+            stack = [(0, root)]
+            while stack:
+                depth, node = stack.pop()
+                if node not in seen:
+                    seen.add(node)
+                    out.append((depth, node))
+                    stack.extend((depth + 1, c) for c in reversed(self.order(children.get(node, []))))
         return out

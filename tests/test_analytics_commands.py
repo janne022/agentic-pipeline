@@ -197,3 +197,97 @@ def test_fifty_thousand_events_refresh_and_answer_in_time(tmp_path, capsys):
 def test_the_cli_has_one_entry(tmp_path, capsys):
     assert cli.main(["analytics", "stations", "--repo", str(tmp_path)]) == 0
     assert "no data yet" in capsys.readouterr().out
+
+
+def test_every_place_that_blames_a_station_says_who_placed_the_blame(tmp_path, capsys):
+    dataset(tmp_path, [1, 2, 3])
+    _jsonl(tmp_path / "data" / "review-findings" / "manual.jsonl",
+           [{"id": "manual.1", "pr": 4, "severity": "blocking", "text": "main went red", "refs": []}])
+    labels = tmp_path / "data" / "review-findings" / "labels.jsonl"
+    with labels.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"id": "manual.1", "class": "integration-regression", "escaped_from": "worker",
+                                 "found_at": "ci", "disposition": "sent-back", "rationale": "r"}) + "\n")
+    worker = next(s for s in run(capsys, tmp_path, "stations")["stations"] if s["station"] == "worker")
+    assert {who: c["count"] for who, c in worker["escaped_by_attribution"].items()} == {"person": 1, "reviewer": 3}
+    pattern = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")["patterns"][0]
+    assert {who: c["count"] for who, c in pattern["attribution"].items()} == {"reviewer": 3}
+    for command, expected in (("stations", "blame placed by: person 1, reviewer 3"),
+                              ("patterns", "blame placed by: reviewer 3")):
+        assert analytics_main([command, "--until", "2026-12-20", "--repo", str(tmp_path)]) == 0
+        text = capsys.readouterr().out
+        assert expected in text if command == "patterns" else "blame placed by: " in text
+    assert analytics_main(["show", "finding:1.1.1", "--repo", str(tmp_path)]) == 0
+    assert "blame placed by: a reviewer" in capsys.readouterr().out
+
+
+def test_findings_without_a_time_are_in_no_window_and_are_said_so(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    _jsonl(tmp_path / "data" / "review-findings" / "manual.jsonl",
+           [{"id": "manual.1", "pr": 4, "severity": "blocking", "text": "main went red", "refs": []}])
+    report = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")
+    assert report["without_time"]["count"] == 1
+    words = shlex.split(report["without_time"]["list"])
+    assert analytics_main([*words[2:], "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["cases"][0]["id"] == "finding:manual.1"
+
+
+def test_later_and_recovered_files_are_read_and_share_the_pull_request_as_sample(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    structured = {"id": "F1", "severity": "advisory", "class": "fail-open", "escaped_from": "worker",
+                  "found_at": "qa-review", "disposition": "follow-up", "summary": "recovered", "evidence": ["b.py:2"]}
+    _jsonl(tmp_path / "data" / "review-findings" / "later.jsonl",
+           [{"id": "1.2.1", "pr": 1, "severity": "advisory", "text": "later", "refs": [], "verdict": None, "url": ""}])
+    _jsonl(tmp_path / "data" / "review-findings" / "recovered.jsonl",
+           [{"id": "1.sabc.1", "pr": 1, "head": "c" * 40, "reviewed_on": "2026-12-11", "url": "", "verdict": None,
+             "severity": "advisory", "text": "recovered", "refs": ["b.py:2"], "structured": structured}])
+    _jsonl(tmp_path / "data" / "review-findings" / "recovered-unmapped.jsonl",
+           [{"head": "d" * 40, "reviewed_on": "2026-12-11", "findings": 4}])
+    report = run(capsys, tmp_path, "list", "--kind", "finding")
+    cases = {c["id"]: c for c in report["cases"]}
+    assert set(cases) == {"finding:1.1.1", "finding:1.2.1", "finding:1.sabc.1"}
+    assert {c["unit"] for c in cases.values()} == {"pr:o/r#1"}
+    recovered = cases["finding:1.sabc.1"]
+    assert recovered["commit"] == "c" * 40 and recovered["at"].startswith("2026-12-11")
+    assert recovered["attribution"] == "reviewer"
+    (source,) = [s for s in report["sources"] if s["name"] == "findings"]
+    assert source["skipped"]["findings of reviews that have no pull request (recovered-unmapped.jsonl)"] == 4
+
+
+def test_a_finding_of_the_dataset_shows_what_happened_after_its_review(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    verdicts = tmp_path / "data" / "review-findings" / "verdicts.jsonl"
+    with verdicts.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"id": "1.2", "pr": 1, "ordinal": 2, "head": "fff123def456", "verdict": "APPROVE",
+                                 "url": "", "created_at": "2026-12-11T00:00:00Z"}) + "\n")
+    after = run(capsys, tmp_path, "trace", "finding:1.1.1")["after"]
+    assert [(n["link"], n["event"]["id"]) for n in after] == [("followed-by", "review:1.2")]
+
+
+def test_a_long_chain_of_reviews_is_traced_without_recursion(tmp_path, capsys):
+    directory = tmp_path / "data" / "review-findings"
+    _jsonl(directory / "verdicts.jsonl", [
+        {"id": f"1.{n}", "pr": 1, "ordinal": n, "head": "abc123def456", "verdict": "APPROVE", "url": "",
+         "created_at": f"2026-12-01T{n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}Z"} for n in range(1, 2001)])
+    report = run(capsys, tmp_path, "trace", "review:1.1", "--limit", "5")
+    assert len(report["after"]) == 5 and report["cut"] == 1994
+    assert run(capsys, tmp_path, "trace", "PR#1", "--limit", "5")["cut"] == 1995
+
+
+def test_json_stays_json_when_there_is_nothing_and_a_wrong_repo_is_refused(tmp_path, capsys):
+    for command in (["show", "finding:x"], ["trace", "7"], ["trace", "finding:x"]):
+        report = run(capsys, tmp_path, *command)
+        assert report["found"] is False and report["version"] == 1
+    missing = tmp_path / "typo"
+    assert analytics_main(["stations", "--repo", str(missing)]) == 2
+    assert not missing.exists()
+
+
+def test_a_key_that_starts_with_a_dash_still_opens(tmp_path, capsys):
+    runs = tmp_path / ".apipe" / "runs"
+    _jsonl(runs / "s1.jsonl", [{"ts": "2026-12-01T00:00:00Z", "event": "guard_refusal", "actor": "main",
+                                "rule_id": "--odd rule"}])
+    report = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")
+    (below,) = report["not_enough_evidence"]
+    words = shlex.split(below["events"]["list"])
+    assert analytics_main([*words[2:], "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["total"] == 1

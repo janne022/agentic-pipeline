@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agentic_pipeline import run_trace
 from agentic_pipeline.analytics import events, readers
+from agentic_pipeline.analytics.command import analytics_main
 
 JOURNAL = ("seq INTEGER PRIMARY KEY, event_id TEXT, feature_id TEXT, milestone_id TEXT, event_type TEXT, "
            "occurred_at TEXT, actor_role TEXT, run_id TEXT, lease_id TEXT, source_head_sha TEXT, contract_hash TEXT, "
@@ -130,3 +131,68 @@ def test_durations_come_only_from_recorded_pairs(tmp_path):
     links = {(x.src, x.type, x.dst) for x in result.links}
     assert ("journal:evt-2", "belongs-to", "journal:evt-1") in links
     assert ("journal:evt-3", "belongs-to", "journal:evt-2") in links
+
+
+def test_a_defect_of_a_failed_targeted_review_is_a_finding(tmp_path):
+    finding = {"id": "F1", "severity": "blocking", "class": "docs-drift", "escaped_from": "worker",
+               "found_at": "qa-review", "disposition": "sent-back", "summary": "s", "evidence": []}
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "TARGETED_VERIFICATION_FAILED", "source_head_sha": "a" * 40, "details": {"defects": [finding]}},
+        {"event_type": "REPAIR_RECORDED", "source_head_sha": "b" * 40,
+         "details": {"old_head_sha": "a" * 40, "new_head_sha": "b" * 40, "cited_defects": ["F1"]}},
+    ])
+    result = read(db)
+    (found,) = by_kind(result, "finding")
+    links = {(x.src, x.type, x.dst) for x in result.links}
+    assert (found.id, "repaired-by", "journal:evt-2") in links and (found.id, "found-in", "journal:evt-1") in links
+
+
+def test_an_older_failed_targeted_review_takes_the_defects_from_its_repair(tmp_path):
+    finding = {"id": "F1", "severity": "blocking", "class": "logic-bug", "escaped_from": "worker",
+               "found_at": "qa-review", "disposition": "sent-back", "summary": "s", "evidence": []}
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "TARGETED_VERIFICATION_FAILED", "source_head_sha": "a" * 40},
+        {"event_type": "REPAIR_RECORDED", "source_head_sha": "b" * 40,
+         "details": {"old_head_sha": "a" * 40, "new_head_sha": "b" * 40, "cited_defects": ["F1"],
+                     "defects": [finding]}},
+    ])
+    result = read(db)
+    (found,) = by_kind(result, "finding")
+    assert (found.id, "repaired-by", "journal:evt-2") in {(x.src, x.type, x.dst) for x in result.links}
+
+
+def test_refusals_belong_to_their_feature_and_a_failure_to_the_request_of_its_head(tmp_path):
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "FEATURE_CREATED"},
+        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "source_head_sha": "a" * 40},
+    ])
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE refusals (refusal_id INTEGER PRIMARY KEY, occurred_at TEXT, code TEXT, method TEXT,"
+                 " field_path TEXT, category TEXT, feature_id TEXT)")
+    conn.execute("INSERT INTO refusals VALUES (1, '2026-12-01T00:00:00Z', 'x', 'm', '$', 'c', 'f1')")
+    conn.execute("CREATE TABLE failure_attempts (attempt_id INTEGER PRIMARY KEY, feature_id TEXT, milestone_id TEXT,"
+                 " head_sha TEXT, contract_hash TEXT, created_at TEXT)")
+    conn.execute("INSERT INTO failure_attempts VALUES (1, 'f1', 'M1', ?, 'h', '2026-12-01T01:00:00Z')", ("a" * 40,))
+    conn.commit()
+    conn.close()
+    links = {(x.src, x.type, x.dst) for x in read(db).links}
+    assert ("refusal:1", "belongs-to", "journal:evt-1") in links
+    assert ("attempt:1", "belongs-to", "journal:evt-2") in links
+
+
+def test_ids_and_stations_from_a_source_are_cleaned(tmp_path):
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "RUN_TRACE_NOTE", "event_id": "e\x1b[2J", "feature_id": "f\x00",
+         "details": {"kind": "defect", "station": "worker", "found_at": "\x1bnowhere", "reason": "r"}},
+    ])
+    (event,) = read(db).events
+    assert "\x1b" not in event.id + event.found_at + event.feature and event.found_at == ""
+
+
+def test_without_the_refusals_table_no_rule_is_called_never_fired(tmp_path, capsys):
+    db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
+    db.parent.mkdir(parents=True)
+    old_database(db, [{"event_type": "FEATURE_CREATED"}])
+    assert analytics_main(["patterns", "--repo", str(tmp_path), "--json"]) == 0
+    codes = json.loads(capsys.readouterr().out)["never_fired"]["refusal_codes"]
+    assert codes["codes"] is None and "refusals" in codes["note"]
