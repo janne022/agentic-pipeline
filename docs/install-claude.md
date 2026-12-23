@@ -637,6 +637,20 @@ there are several services). Detection stays in `apipe init --json`. `apipe inst
 installs this skill with the other first-party skills. Runner and package
 install commands are kept in the skill's `references/` files only.
 
+## Running `apipe init` again
+
+A second run does not destroy what the repository changed. CRLF line ends alone
+are not a change.
+
+| File | Second run |
+|---|---|
+| `.apipe/pipeline/*.py` that `init` vendors, and `run_gate.py` | Always replaced: a stale gate copy is worse than a lost edit. Other files there are not touched. Not written in release mode. |
+| `.github/pull_request_template.md` | Replaced when it equals a template that apipe wrote, now or earlier. Otherwise kept. |
+| `.apipe/pipeline.yaml.proposed`, `.apipe/labels.yaml.proposed` | Replaced when untouched: the last line holds the hash of the rest. Otherwise kept. A proposal from before that line, and no longer equal to the new one, is kept. `labels.yaml.proposed` is not written once `.apipe/labels.yaml` exists. |
+| `.gitignore` | Missing entries are appended; the existing bytes stay. |
+
+A kept file is named in the output. `apipe init --force` replaces it.
+
 ## Pinned gates
 
 By default `apipe init` copies the gate code into the target's

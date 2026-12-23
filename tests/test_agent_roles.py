@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
 from agentic_pipeline import agent_roles as ar
+from agentic_pipeline import feature_surfaces
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ROOT / ".claude" / "agents"
@@ -290,3 +292,75 @@ def test_bad_main_session_tool_refused(tmp_path: Path, bad: str) -> None:
     manifest = _mutate(tmp_path, lambda roles: _main(roles)["tools"].append(bad))
     with pytest.raises(ar.RoleError, match="main_session"):
         ar.load_manifest(manifest)
+
+
+# --- apipe commands named in role bodies (#624, #335) ------------------------
+
+_COMMAND_RE = re.compile(
+    r"(?:`|^[ \t]*)(?:uv run )?apipe\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?",
+    re.MULTILINE)
+
+# command -> the one role that names it
+ADVISORY = {
+    "advise": "planner",
+    "conventions": "backend-worker",
+    "deps scan": "backend-worker",
+    "impact": "qa-judge",
+    "probe facts": "planner",
+    "spec lint": "planner",
+    "ux-report": "frontend-worker",
+    "worktrees": "planner",
+}
+
+
+def _unknown_commands(body: str, ids: set[str]) -> list[str]:
+    groups = {i.split()[0] for i in ids if " " in i}
+    bad = []
+    for first, second in _COMMAND_RE.findall(body.replace("\r\n", "\n")):
+        if first in groups and second:
+            command = f"{first} {second}"
+            if command not in ids:
+                bad.append(command)
+        elif first not in ids and first not in groups:
+            bad.append(first)
+    return bad
+
+
+def _command_ids() -> set[str]:
+    return {i.removeprefix("cli:") for i in feature_surfaces.cli_call_ids()}
+
+
+def test_role_files_name_only_existing_apipe_commands() -> None:
+    ids = _command_ids()
+    for path in sorted(ar.DATA.glob("*.md")):
+        assert _unknown_commands(path.read_text(encoding="utf-8"), ids) == [], path.name
+
+
+@pytest.mark.parametrize("body,found", [
+    ("Run `apipe frobnicate --x`.", ["frobnicate"]),
+    ("Run `apipe deps frob`.", ["deps frob"]),
+    ("Run `apipe ticket\n  frob <id>`.", ["ticket frob"]),
+    ("```\nuv run apipe frobnicate\n```", ["frobnicate"]),
+    ("`apipe impact src`, `apipe ticket --help`, the apipe MCP tools", []),
+])
+def test_unknown_apipe_command_is_reported(body: str, found: list[str]) -> None:
+    assert _unknown_commands(body, _command_ids()) == found
+
+
+@pytest.mark.parametrize("command,role", sorted(ADVISORY.items()))
+def test_advisory_command_is_named_once_by_a_role_with_a_shell(command: str, role: str) -> None:
+    pattern = re.compile(rf"`apipe {re.escape(command)}\b")
+    named = {p.stem: len(pattern.findall(p.read_text(encoding="utf-8")))
+             for p in ar.DATA.glob("*.md")}
+    assert {name: n for name, n in named.items() if n} == {role: 1}
+    spec = ar.load_manifest()[role]
+    assert "Bash" in spec["tools"] + spec.get("main_session", {}).get("tools", [])
+
+
+def test_planner_advisory_commands_sit_in_the_main_session_section() -> None:
+    """Only the main session gives the planner a shell."""
+    body = (ar.DATA / "planner.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    main = body[:body.index("When you were spawned as a subagent")]
+    for command, role in ADVISORY.items():
+        if role == "planner":
+            assert f"`apipe {command}" in main, command
