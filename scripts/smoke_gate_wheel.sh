@@ -47,8 +47,10 @@ if [ "$PLANTED_RC" -eq 0 ]; then
   echo "::error::the wheel's secrets gate passed a diff with a planted finding"
   exit 1
 fi
-if [ "$PLANTED_RC" -ne 1 ] || ! printf '%s\n' "$PLANTED_OUT" | grep -q 'FAIL: secrets' \
-   || ! printf '%s\n' "$PLANTED_OUT" | grep -q 'leak\.txt'; then
+# Matched without a pipe: under pipefail, `printf | grep -q` fails on a match when
+# grep exits first and printf dies of SIGPIPE.
+if [ "$PLANTED_RC" -ne 1 ] || [[ $PLANTED_OUT != *'FAIL: secrets'* ]] \
+   || [[ $PLANTED_OUT != *'leak.txt'* ]]; then
   echo "::error::the wheel's secrets gate crashed on the planted run (exit $PLANTED_RC, no finding for leak.txt); output:"
   printf '%s\n' "$PLANTED_OUT"
   exit 1

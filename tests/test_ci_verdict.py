@@ -521,3 +521,25 @@ def test_every_marker_has_a_table_row():
 def test_a_branch_named_like_a_network_word_is_not_an_error_text(base):
     evidence = f"base {base!r} required checks unreadable: gh api repos/o/r: gh: Server said no"
     assert ci_verdict._classify(evidence, "o/r") == "pending"
+
+
+def test_a_failed_receipt_names_the_required_checks_that_ran_to_a_result(monkeypatch):
+    head = "b" * 40
+
+    def check(run_id, name, conclusion, url):
+        return {"id": run_id, "name": name, "head_sha": head, "status": "completed", "conclusion": conclusion,
+                "html_url": url, "app": {"id": 1}}
+
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: head)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: ["unit", "lint", "never-ran"])
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [])
+    monkeypatch.setattr(ci_verdict.mergeauth, "check_runs_for_sha", lambda *a: [
+        check(1, "unit", "failure", "https://ci/unit/1?token=not-a-real-value"),
+        check(2, "lint", "cancelled", "https://ci/lint/2"),
+        check(3, "optional", "failure", "https://ci/optional/3")])
+    result = ci_verdict.verdict("acme/project", 12)
+    assert result["state"] == "failed"
+    assert [(c["name"], c["conclusion"]) for c in result["required_failures"]] == [
+        ("unit", "failure"), ("lint", "cancelled")]  # not the optional check, not the one that never ran
+    assert "not-a-real-value" not in result["required_failures"][0]["url"]

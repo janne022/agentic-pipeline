@@ -65,6 +65,8 @@ class Condition:
     met: bool
     evidence: str = ""
     blocked: bool = False
+    #: #756: the required checks that ran to a result other than success, as ``{name, conclusion, url}``.
+    failures: tuple = ()
 
 
 @dataclass
@@ -273,6 +275,7 @@ def _check_contexts(
         return Condition("a-required-contexts", False,
                          f"malformed or stale check-run for head {head[:12]}", blocked=True)
     failures = []
+    ended: dict[tuple[str, str], str] = {}  # (context, conclusion) -> url, for #756
     for item in required:
         context, app_id = item if isinstance(item, tuple) else (item, None)
         matches = [check for check in checks if check["name"] == context
@@ -280,6 +283,13 @@ def _check_contexts(
         if app_id is None:
             matches += outcomes.get(context, [])
         status_state = latest_status.get(context)
+        for match in matches:
+            conclusion = match.get("conclusion")
+            if match.get("status") == "completed" and conclusion and conclusion != "success":
+                ended.setdefault((context, str(conclusion)), str(match.get("html_url") or ""))
+        if status_state in ("failure", "error"):
+            url = next((s.get("target_url") for s in statuses if s["context"] == context), "")
+            ended.setdefault((context, status_state), str(url or ""))
         if not matches and (status_state is None or app_id is not None):
             failures.append(f"{context}: never run or missing required app")
         elif any(j.get("status") != "completed" or j.get("conclusion") != "success"
@@ -294,6 +304,7 @@ def _check_contexts(
         "a-required-contexts",
         False,
         f"base {base!r} required checks at head {head[:12]}: {'; '.join(failures)}",
+        failures=tuple({"name": n, "conclusion": c, "url": u} for (n, c), u in ended.items()),
     )
 
 
