@@ -1,3 +1,17 @@
+---
+doc_id: model-routing
+kind: feature
+title: "Model routing at dispatch"
+status: current
+covers:
+  - src/agentic_pipeline/model_routing.py
+  - src/agentic_pipeline/routing_cli.py
+file_hashes:
+  - 5905662ebbd8 src/agentic_pipeline/model_routing.py
+  - 93553affc1e8 src/agentic_pipeline/routing_cli.py
+fingerprint: sha256:58e92f307418de403891d8f7c979a92c0b1231a7e9ef052d0cbd77a66050c723
+---
+
 # Model routing at dispatch
 
 Status: offline only. No provider is contacted; nothing here probes a live model (#145).

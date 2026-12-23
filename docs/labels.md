@@ -10,6 +10,13 @@ covers:
   - tests/test_labels_propose.py
   - .github/workflows/labels.yml
   - tests/test_labels_workflow.py
+file_hashes:
+  - e01475418f1f .apipe/labels.yaml
+  - 8fc204fc1a91 .github/workflows/labels.yml
+  - 122ff1e5ab56 src/agentic_pipeline/labels.py
+  - cdef376c76fc tests/test_labels.py
+  - 0c4267d4501b tests/test_labels_propose.py
+  - 2d8bf418ebe8 tests/test_labels_workflow.py
 fingerprint: sha256:414db4d71a849d9f19599eef1f60726c4c2b155a593360129ab776a53d216f04
 ---
 

@@ -1,3 +1,17 @@
+---
+doc_id: rollout
+kind: feature
+title: "Rollout and rollback"
+status: current
+covers:
+  - src/agentic_pipeline/worktrees.py
+  - src/agentic_pipeline/capabilities.py
+file_hashes:
+  - 98a19009802a src/agentic_pipeline/capabilities.py
+  - 92715ba1f853 src/agentic_pipeline/worktrees.py
+fingerprint: sha256:278ab6b0f102eb29a21272a5e806ee143a6eb950e9d5b28067dd33e8ca94dd3a
+---
+
 # Rollout and rollback
 
 Staged rollout of the portable lifecycle across harnesses. Check what each

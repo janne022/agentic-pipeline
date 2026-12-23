@@ -170,19 +170,19 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
-| `abstraction-and-evaluation` | First-party skill abstraction-and-evaluation. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `abstraction-and-evaluation` | First-party skill abstraction-and-evaluation. | default |  |
 | `animate` | Vendored design skill animate. | opt-in (`--design`) |  |
 | `animation-performance` | Vendored design skill animation-performance. | opt-in (`--design`) |  |
 | `animation-vocabulary` | Vendored design skill animation-vocabulary. | opt-in (`--design`) |  |
 | `apple-design` | Vendored design skill apple-design. | opt-in (`--design`) |  |
 | `break-ui` | Vendored design skill break-ui. | opt-in (`--design`) |  |
 | `choreograph` | Vendored design skill choreograph. | opt-in (`--design`) |  |
-| `clean-architecture` | First-party skill clean-architecture. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
-| `doc-index` | First-party skill doc-index. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `clean-architecture` | First-party skill clean-architecture. | default |  |
+| `doc-index` | First-party skill doc-index. | default |  |
 | `emil-design-eng` | Vendored design skill emil-design-eng. | opt-in (`--design`) |  |
 | `find-animation-opportunities` | Vendored design skill find-animation-opportunities. | opt-in (`--design`) |  |
-| `frontend-inspiration-sources` | First-party skill frontend-inspiration-sources. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
-| `frontend-ux` | First-party skill frontend-ux. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `frontend-inspiration-sources` | First-party skill frontend-inspiration-sources. | default |  |
+| `frontend-ux` | First-party skill frontend-ux. | default |  |
 | `gatekeeper` | Kanban-driven skill gatekeeper. | hermes-only |  |
 | `gestures` | Vendored design skill gestures. | opt-in (`--design`) |  |
 | `impeccable` | Vendored design skill impeccable. | opt-in (`--design`) |  |
@@ -194,9 +194,9 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `pipeline-intake` | Kanban-driven skill pipeline-intake. | hermes-only |  |
 | `pipeline-worker` | Kanban-driven skill pipeline-worker. | hermes-only |  |
 | `remove-animations` | Vendored design skill remove-animations. | opt-in (`--design`) |  |
-| `repo-graph` | First-party skill repo-graph. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `repo-graph` | First-party skill repo-graph. | default |  |
 | `review-animations` | Vendored design skill review-animations. | opt-in (`--design`) |  |
-| `systems-under-the-hood` | First-party skill systems-under-the-hood. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `systems-under-the-hood` | First-party skill systems-under-the-hood. | default |  |
 | `testing-accessibility` | First-party skill testing-accessibility. | default |  |
 | `testing-bdd-acceptance` | First-party skill testing-bdd-acceptance. | default |  |
 | `testing-browser-e2e` | First-party skill testing-browser-e2e. | default |  |
@@ -653,6 +653,8 @@ apipe init                 # propose a pipeline.yaml from markers, vendor the ru
                            # and gitignore .apipe/artifacts/ (the ladder's output)
 apipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 apipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
+apipe architecture export  # import-linter or dependency-cruiser config from the manifest
+                           # (docs/architecture-contracts.md: what it does not cover)
 apipe conventions          # declared toolchain defaults vs detected artifacts (exit 0/2; advisory)
 apipe graph build [--full] # build or incrementally refresh .apipe/graph/repo.duckdb
 apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans,

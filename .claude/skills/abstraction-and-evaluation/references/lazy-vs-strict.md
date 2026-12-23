@@ -76,9 +76,6 @@ down to it; everything above that point may stay strict.**
 - **Pipelines** — the classic eager-work trap is a single materialising step at the end of a lazy
   chain (see `streams.md`).
 
-**Boundary:** this reference decides *when* work is performed (deferred value versus eager value).
-How data moves between systems and what consistency it carries is `data-intensive-design`.
-
 ## Receipts
 
 | Claim | Section heading | EPUB member |

@@ -25,11 +25,11 @@ context is the failure mode, not the shortcut.
 ## Procedure
 
 1. **Name the need, not the site.** Write down the one question you need answered — "how do I configure a proxy", "what's the signature of the client constructor". Completion criterion: one sentence naming a question, not a library.
-2. **Try the index.** `terminal(command="curl -sSL -m 20 -o /dev/null -w 'http=%{http_code} type=%{content_type}\\n' <site>/llms.txt")` — follow redirects, always. Completion criterion: you have the status code and the content type, and you know whether the body is a real index or an error page.
+2. **Try the index.** `curl -sSL -m 20 -o /dev/null -w 'http=%{http_code} type=%{content_type}\n' <site>/llms.txt` — follow redirects, always. Completion criterion: you have the status code and the content type, and you know whether the body is a real index or an error page.
 3. **Read the index as a table of contents.** If it returned a real index, pull it and find the one or two sections that answer the question from step 1. Completion criterion: you have named the specific pages you will fetch, before fetching anything.
 4. **Take 1–3 pages.** Fetch only those. An index that lists hundreds of links is telling you where to look, not asking you to read them. Completion criterion: the fetched set is the pages step 3 named, and each one maps to the question from step 1.
 5. **If there is no index, fall back — do not stall.** Use the fallback ladder in the routing table below, in order. Completion criterion: you got the answer from one of the named fallbacks, or you recorded that the docs are unreachable.
-6. **Implement from what you read**, and cite the page you used in the PR body or task comment. Completion criterion: the claim "I checked the docs" is backed by a URL you can point at.
+6. **Implement from what you read**, and cite the page you used in the PR body. Completion criterion: the claim "I checked the docs" is backed by a URL you can point at.
 
 ## Routing
 
@@ -59,9 +59,9 @@ read a site.
 
 ## Pitfalls
 
-- **The obvious tool fails.** The web extraction tool runs on a search-only backend here and
-  hard-fails on a direct URL fetch, with an error that reads like a network problem. Use the
-  fetch path in `references/fetching.md` instead of rediscovering this.
+- **The obvious tool can fail.** A web extraction tool that only searches hard-fails on a
+  direct URL fetch, with an error that reads like a network problem. Use the fetch path in
+  `references/fetching.md`.
 - **A missing index looks like a large HTML page, not a small error.** Trusting the body
   without checking status and content type makes you grep an error page and conclude the
   project has no documentation.

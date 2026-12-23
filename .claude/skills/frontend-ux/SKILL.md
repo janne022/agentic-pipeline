@@ -11,20 +11,15 @@ verification.
 
 Start from what a person is trying to complete, define every state that journey can
 reach, and verify those states from the accessibility tree and computed DOM before
-looking at pixels. This skill owns usability behavior; `pipeline-worker` owns how the
-work ships.
+looking at pixels. This skill owns usability behavior.
 
-Before editing, load the referenced skill that owns the work in hand:
-`impeccable` for visual direction and critique, `frontend-polish` for known-good
-component patterns and contrast tooling, `dogfood` for exploratory QA, and
-`web-ui-screenshots` for capture mechanics. Reuse their procedures; do not copy them
-into this skill.
+If installed (optional), `impeccable` covers visual direction and critique; without it,
+follow the project's own design system.
 
 ## When to Use
 
 Use this skill for any task that creates or changes a user-facing interface. Do not use
-it to select a visual style alone; start with `impeccable` when the task is chiefly
-visual, then return here to prove the behavior is usable.
+it to select a visual style alone.
 
 ## A. Journeys over pages
 
@@ -77,7 +72,7 @@ Validity is checkable:
 **Page-description conversion is mandatory.** Given "build the settings page", do not
 implement first. Enumerate the tasks a person completes there, write their journeys
 including failure and empty states into `.apipe/journeys/`, post the derived journeys
-on the task with "journeys: derived — corrections welcome, implementing against these",
+in the PR or ticket with "journeys: derived — corrections welcome, implementing against these",
 then implement and add `journeys: derived` to the PR checklist. Never convert a page
 description silently into one happy-path screen.
 
@@ -105,7 +100,7 @@ which field failed; the person must retype everything.
 **Deterministic check (V1):** submit invalid input. For each invalid field assert
 `aria-invalid=true`, adjacent error text bound through `aria-describedby`, and a message
 that names the field or reason. Assert every input's `value` still equals what was
-typed, and focus moves to the first invalid field. Use `frontend-polish`'s Zod
+typed, and focus moves to the first invalid field. Use Zod
 `safeParse` and path-targeted messages where the stack already supports them.
 
 ### R3 — Destructive actions require friction
@@ -156,7 +151,7 @@ assert "no matches for X" plus a clear-filters action.
 that lets focus escape with Tab.
 
 **Deterministic check (V1/V2/V3):** assert every status is paired with a text label or
-icon exposed by its accessible name. Run axe `color-contrast` at V3. Walk Tab,
+icon exposed by its accessible name. Check axe `color-contrast` at V3. Walk Tab,
 Shift+Tab, Enter, and Escape: assert order, a visible `:focus-visible` ring with at
 least 3:1 contrast against adjacent colors, and Escape closing the dialog.
 
@@ -176,8 +171,8 @@ passes; escalate because a tier failed or the question is visual.
 V1 uses the same data a screen reader receives, so it cannot mistake an invisible
 control for a usable one. Drive the real served app rather than a Storybook mock.
 
-For V2, run `frontend-polish`'s `scripts/check_contrast.py` on declared token pairs and
-`scripts/contrast_audit_dom.js` in the served DOM; composite translucent ancestors,
+For V2, compute contrast for declared token pairs and audit it
+in the served DOM; composite translucent ancestors,
 and report unmeasured nodes as unmeasured, never as passes. Occlusion checks intersect
 bounding rectangles of interactive elements and account for legitimate ancestor and
 sibling geometry. Measure resolved values on real elements; an inlined Tailwind theme
@@ -185,7 +180,7 @@ variable can render correctly while absent from `:root`.
 
 ### V4 rules of engagement
 
-1. Use `web-ui-screenshots` against the real served build, wait for target-view markers,
+1. Capture the real served build, wait for target-view markers,
    hash outputs, and never capture a transition as a settled state.
 2. **Every vision finding is a hypothesis until DOM-confirmed.** Name the selector or AX
    node and state transition that proves it.
@@ -196,15 +191,13 @@ variable can render correctly while absent from `:root`.
 5. **No fix ships from pixels alone. An unconfirmable finding is dropped, not fixed.**
    Reporting that outcome is correct; fixing a nonexistent defect is not.
 
-Before review, run one `dogfood` pass over the journey surfaces, checking the browser
+Before review, run one exploratory QA pass over the journey surfaces, checking the browser
 console after navigation and every significant interaction. Behavior findings become
 new scenarios in `.apipe/journeys/`: journeys grow instead of the report growing.
 
 ## D. Enforcement
 
-**Task creation.** Intake pins `skills=["pipeline-worker", "frontend-ux"]` for every
-user-facing UI task. Pinning aids dispatch but evaporates on reclaim, so the task body
-must carry the relevant journeys and acceptance criteria; neither is load-bearing alone.
+**Task description.** It must carry the relevant journeys and acceptance criteria.
 
 **V0 is advisory in v1.** The generic `g0-laziness` job carries the V0 static
 scan as **warnings**, not blocking: `run_checks` fails only on a `FAIL` status, so
@@ -239,13 +232,12 @@ array literal, synthetic array, or object-key list silences it.
 **CI-blocking in v1.** When `frontend.journeys_dir` exists, its pre-check runs
 inside the declared `e2e` job: a `*.feature` stem with no `@journey:<stem>` tag
 in the e2e sources FAILs the gate. R1/R2/R3/R5-R7 are asserted there at V1-V3.
-Red journeys mean red CI; a repository `completion_contract` must
-not complete until required checks pass on the exact head, and recovery is fix-forward,
-never red merge or force-completion.
+Red journeys mean red CI; do not merge until required checks pass on the exact head, and
+recovery is fix-forward, never a red merge.
 
 **Advisory/local in v1.** Run the ladder order, V2 DOM contrast and occlusion, the
-computed focus checks, and the `dogfood` pass locally, then report the results. **Token
-contrast (V2) is advisory/local in v1, run through the `frontend-polish` scripts, and
+computed focus checks, and the exploratory QA pass locally, then report the results. **Token
+contrast (V2) is advisory/local in v1 and
 reported by the checklist line `contrast: 0 failures, or waived with reason`. The v1
 `gates` schema keys remain exactly `lint`, `typecheck`, `unit`, `build`,
 `contract_drift`, and `e2e`: there is no `contrast` gate key.** Promoting token
@@ -262,7 +254,7 @@ contrast to a blocking CI gate is a v2 schema change and is explicitly deferred.
 - [ ] contrast: 0 failures, or waived with reason (V2)
 - [ ] vision findings, if any, each carry a DOM confirmation
 
-**Reviewer rule.** `gatekeeper` must cite the affected journey scenario and/or numbered
+**Reviewer rule.** The reviewer must cite the affected journey scenario and/or numbered
 R1-R7 rule for every UI behavior finding, with DOM/AX confirmation. A vision-only
 finding without DOM confirmation is returned as unverified rather than fixed.
 

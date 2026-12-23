@@ -1,3 +1,19 @@
+---
+doc_id: release
+kind: feature
+title: "Releasing agentic-pipeline"
+status: current
+covers:
+  - .github/workflows/release.yml
+  - .github/workflows/cd.yml
+  - scripts/release.py
+file_hashes:
+  - 13bcff4b246b .github/workflows/cd.yml
+  - 132f2de0224a .github/workflows/release.yml
+  - 4542b5599dda scripts/release.py
+fingerprint: sha256:d0e27475d879dcff404291b6a4f1ba84a5d585eda358e4ba0c02c2361a76988b
+---
+
 # Releasing agentic-pipeline
 
 Releases are GitHub releases built by `.github/workflows/release.yml`. That
@@ -26,6 +42,10 @@ gate), so it is not produced by `apipe ci-template`.
 - The `unit` check run on that commit concluded `success`.
 - The wheel installs into a fresh venv, `apipe --help` runs and
   `import agentic_pipeline` works.
+- The installed guard (`python -m agentic_pipeline.guard_hook` and
+  `apipe-guard`) refuses a push to `main` and allows `ls`, with no checkout.
+- `scripts/smoke_gate_wheel.sh` passes on the wheel (the gate entry used by a
+  pinned `gate_source`).
 
 Any failure stops the release before anything is published.
 

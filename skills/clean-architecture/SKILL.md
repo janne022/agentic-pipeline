@@ -16,11 +16,8 @@ metadata:
 Distilled from Robert C. Martin, *Clean Architecture: A Craftsman's Guide to Software
 Structure and Design* (Prentice Hall, 2017). Chapter numbers below are the book's.
 
-This is the **principle** layer, and it carries no mechanics on purpose. How a dependency
-is satisfied at runtime — the wiring, who constructs what — belongs to
-`dependency-injection`; the Python web-service realisation of this same shape, one slice
-per use case with a pure domain module, belongs to `vertical-slice-architecture`. Load
-this one when the question is *where the line goes, and why*.
+This is the **principle** layer, and it carries no mechanics on purpose. Load it when
+the question is *where the line goes, and why*.
 
 The whole book fits in one sentence: **the direction of the source-code dependencies is
 the architecture** — and holding that direction is not more expensive than ignoring it,
@@ -35,8 +32,7 @@ it is cheaper per change.
 - Splitting, merging or re-layering a service, or a cycle has appeared in the import graph.
 - Judging whether a feature is expensive *because of the shape* of the code.
 
-Don't use for: wiring mechanics (`dependency-injection`), slice layout and its pitfalls
-(`vertical-slice-architecture`), UI verification (`frontend-ux`), or an import fix that
+Don't use for: wiring mechanics, slice layout, UI verification, or an import fix that
 raises no direction question.
 
 ## The Rule in Four Lines
@@ -65,7 +61,7 @@ raises no direction question.
    sides have two different reasons to change, stated in one clause each.
 4. **Pick the cheapest boundary form that holds the change** — full, partial, facade or
    none. Completion criterion: the chosen form and the cost it defers are recorded in the
-   PR or the task comment.
+   PR.
 5. **Keep the data crossing simple and inner-shaped.** Replace any entity, row or framework
    request object in a signature with a plain input/output structure. Completion criterion:
    grep the inner module for outer import paths and vendor names and find none.

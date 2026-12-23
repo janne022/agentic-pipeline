@@ -43,6 +43,14 @@ gates:
     timeout_minutes: 90
     runs_on: [self-hosted, Linux, X64, agentic-pipeline, hermes-heavy]
 
+  # Documents against the code they cover (#483): fails when a doc under docs/ is
+  # STALE, UNPINNED, BROKEN or without `covers:`. It uses the `lint` slot; the
+  # job is not a required context of the ruleset. Light runner labels.
+  lint:
+    cmd: "uv run --no-project --python 3.12 python -B scripts/doc-stale.py docs"
+    timeout_minutes: 10
+    runs_on: [self-hosted, Linux, X64, agentic-pipeline]
+
   # Board browser tests (#358): every tests/*.browser.test.cjs, headless
   # Chromium through Playwright. Declared as `e2e` because that is the ladder
   # slot for browser journeys; `setup: node` makes the generated job install

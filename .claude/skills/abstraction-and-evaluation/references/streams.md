@@ -73,10 +73,6 @@ defer a step that must observe every item anyway.**
 - **Event and signal sources** — modelled as sequences without mutable accumulators, exactly the
   §3.5 motivation.
 
-**Boundary:** this reference keeps an endless sequence from materialising. How data flows between
-systems, and what consistency a stream carries across them, is `data-intensive-design`; the
-deferred-versus-eager decision itself is `lazy-vs-strict.md`.
-
 ## Receipts
 
 | Claim | Section heading | EPUB member |
