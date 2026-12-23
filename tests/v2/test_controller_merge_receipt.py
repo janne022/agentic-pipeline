@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import belt, belt_claude, cli, gh_run, mergeauth, mergedecide, mergeprovenance
+from agentic_pipeline import belt, belt_claude, cievidence, cli, gh_run, mergeauth, mergedecide, mergeprovenance
 from test_belt_real_e2e import FID, _QA, _rig
 from test_controller import ATTESTING, TEST_REPO, _controller
 
@@ -463,3 +463,55 @@ def test_submit_release_decides_from_the_receipt(approved, tmp_path, monkeypatch
     else:
         out = ctrl.submit_release(FID, expected_head_sha=head, idempotency_key="rel")
         assert out["merged"] is True and len(github.merges) == 1, out
+
+
+class _CiGitHub(GitHub):
+    """The receipt fake plus the reads of a gate that CI answers (#838): the job of `e2e` ended ``conclusion``."""
+
+    conclusion = "failure"
+
+    def __call__(self, argv):
+        endpoint = argv[2] if argv[1] == "api" else ""
+        if endpoint == f"repos/{TEST_REPO}/pulls/{PR}":
+            return _done({"number": PR, "base": {"ref": "main"},
+                          "head": {"sha": self.head, "ref": "feature", "repo": {"full_name": TEST_REPO}}})
+        if endpoint.startswith(f"repos/{TEST_REPO}/pulls?"):
+            return _done([[{"number": PR, "head": {"sha": self.head}}]])
+        if "/events" in endpoint:
+            return _done([[]])
+        if "head_sha=" in endpoint:
+            return _done([{"total_count": 1, "workflow_runs": [
+                {"id": 700, "run_number": 1, "run_attempt": 1, "name": "pipeline", "head_sha": self.head,
+                 "path": ".github/workflows/pipeline.yml", "event": "pull_request", "head_branch": "feature",
+                 "head_repository": {"full_name": TEST_REPO}, "repository": {"full_name": TEST_REPO},
+                 "status": "completed", "conclusion": "success", "created_at": "2026-12-23T00:00:00Z"}]}])
+        if "/attempts/" in endpoint:
+            return _done([{"total_count": 1, "jobs": [
+                {"id": 2, "run_id": 700, "run_attempt": 1, "head_sha": self.head, "name": "e2e",
+                 "status": "completed", "conclusion": self.conclusion}]}])
+        return super().__call__(argv)
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_submit_release_takes_the_ci_rule_of_the_merge_decision(approved, tmp_path, monkeypatch, conclusion):
+    db, head, _ = approved
+    github = _CiGitHub(monkeypatch, head)
+    github.conclusion = conclusion
+    monkeypatch.setattr(mergedecide.cievidence, "split",
+                        lambda *a: cievidence.Split(("unit", "e2e"), ("e2e",)))
+    monkeypatch.setattr(mergedecide, "check_conflicts", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(mergedecide, "enforcement_diff_paths", lambda *a, **k: {
+        "readable": True, "enforcement_paths": [], "workflow_or_gates": False})
+    monkeypatch.setattr(mergedecide, "_pr_changed_paths", lambda *a, **k: ["a.py"])
+    ctrl = _controller().Controller(db, supervisor=ATTESTING)
+    (tmp_path / "root" / ".apipe").mkdir(parents=True)
+    (tmp_path / "root" / ".apipe" / "pipeline.yaml").write_text("release:\n  enabled: true\n", encoding="utf-8")
+    ctrl.root = tmp_path / "root"
+    if conclusion == "success":
+        out = ctrl.submit_release(FID, expected_head_sha=head, idempotency_key="rel")
+        assert out["merged"] is True and len(github.merges) == 1, out
+    else:
+        with pytest.raises(belt.ControllerError) as refused:
+            ctrl.submit_release(FID, expected_head_sha=head, idempotency_key="rel")
+        assert refused.value.code == "release_merge_refused" and github.merges == []
+

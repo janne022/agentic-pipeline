@@ -197,7 +197,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CI-03 | Portable observation rejects a closed, changed or malformed PR and an empty policy | `tests/test_portable_ci.py` | Stale/unavailable/pending; never green. |
 | TC-CI-04 | CI wait ticks are nonconsuming and duplicate-safe | `tests/test_ci_wait.py` | At most one handoff; no duplicate review. |
 | TC-CI-05 | Merge reads are live and name blocked outcomes | `tests/test_mergeauth.py`, `tests/test_mergedecide.py` | Unreadable evidence is blocked, not silently skipped. |
-| TC-CI-06 | Five merge conditions require exact-head checks, non-author review, clean snapshot, green ladder and PR sections | `tests/test_mergedecide.py` (all cases) | Any unmet condition names the reason. |
+| TC-CI-06 | Five merge conditions require exact-head checks, non-author review, clean snapshot, green gates and PR sections; a command gate is taken from its CI job on the exact head, the diff gates run locally (#838) | `tests/test_mergedecide.py`, `tests/test_ci_evidence.py` (all cases) | Any unmet condition names the reason; a CI job that cannot be shown to count is not met or blocked. |
 | TC-CI-07 | Review markers and short SHAs cannot impersonate an exact-head approval | `tests/test_mergedecide.py` exact-head cases | Short or wrong SHA is stale. |
 | TC-CI-08 | Landing verifies content and deletions on the requested branch | `tests/test_landing.py` | Mismatch or moving branch refuses; intended target authority is not tested. |
 | TC-CI-09 | Merge execution is idempotent and preserves provenance | `tests/test_mergeexec.py`, `tests/test_mergeprovenance.py`, `tests/test_mergerepo.py` | One merge; provenance recorded. |
