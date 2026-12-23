@@ -32,6 +32,7 @@ from .testing_contracts import (
 )
 
 
+from ._controller_approvals import demanding_roots  # noqa: F401  (public: the belt asks before it starts a reviewer, #794)
 from ._controller_ci import _CIMixin
 from ._controller_core import _CoreMixin
 from ._controller_dispatch import _DispatchMixin
@@ -485,6 +486,11 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rtar.add_argument("--metadata-json", default=None)
     p_rtar.add_argument("--expected-revision", type=int, default=None)
     p_rtar.add_argument("--idempotency-key", required=True)
+    p_rtar.add_argument("--signature-file", default=None,
+                        help="ssh-keygen -Y sign signature (namespace apipe-approval); required when "
+                             "approvals.require_signature lists review_verdict")
+    p_rtar.add_argument("--print-payload", action="store_true",
+                        help="print the canonical payload to sign for this verification and exit")
 
     p_eval = sub.add_parser("evaluate-release", help="evaluate release eligibility")
     p_eval.add_argument("--feature", required=True)
@@ -763,8 +769,10 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             if review_report is not None:
                 args.head_sha, args.verdict, defects = review_report
             if args.print_payload:
-                from ._controller_approvals import payload_for
-                _write_stdout_bytes(payload_for(ctrl.root, "review_verdict", feature_id=args.feature,
+                from ._controller_approvals import demanding_roots, payload_for
+                roots = demanding_roots("review_verdict", root=ctrl.root,
+                                        worktree=ctrl.get_feature(args.feature)["canonical_worktree"])
+                _write_stdout_bytes(payload_for((roots or [ctrl.root])[0], "review_verdict", feature_id=args.feature,
                                                 head_sha=args.head_sha, verdict=args.verdict, findings=defects or [],
                                                 signer=args.reviewer.strip()))
                 return 0
@@ -797,6 +805,16 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             )
         elif args.subcommand == "verify-targeted":
             meta = json.loads(args.metadata_json) if args.metadata_json else None
+            if args.print_payload:
+                from ._controller_approvals import demanding_roots, payload_for
+                feature = ctrl.get_feature(args.feature)
+                roots = demanding_roots("targeted_verification", root=ctrl.root,
+                                        worktree=feature["canonical_worktree"])
+                _write_stdout_bytes(payload_for(
+                    (roots or [ctrl.root])[0], "targeted_verification", feature_id=args.feature,
+                    head_sha=args.head_sha, contract_sha256=feature["contract_sha256"],
+                    verdict="APPROVED" if args.passed else "DEFECTS_FOUND", signer=args.reviewer.strip()))
+                return 0
             out = ctrl.record_targeted_verification(
                 args.feature,
                 head_sha=args.head_sha,
@@ -806,6 +824,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 metadata=meta,
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
+                signature=Path(args.signature_file).read_text(encoding="utf-8") if args.signature_file else None,
             )
         elif args.subcommand == "evaluate-release":
             pr_snap = json.loads(args.pr_json) if args.pr_json else None

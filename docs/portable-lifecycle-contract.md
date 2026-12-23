@@ -15,11 +15,11 @@ file_hashes:
   - c158e03e6127 src/agentic_pipeline/_controller_base.py
   - 015aea0e6870 src/agentic_pipeline/_controller_ci.py
   - aacae79b8041 src/agentic_pipeline/_controller_dispatch.py
-  - 8af8c8f118aa src/agentic_pipeline/_controller_release.py
+  - e523ea291777 src/agentic_pipeline/_controller_release.py
   - 5bda572747d0 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 6a14cd5c94f9 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:81f60ab68fd6be6e0d3dae5e5e4f985cc2fc90c8fdd2b89ee107381c63b8fe05
+fingerprint: sha256:a761528fc9a002cb699c0a07a96b15846c1ff74176030b8a506902e2592da105
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -497,7 +497,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   verifier executes a caller-specified command and is not an authenticated
   harness receipt, so this does not establish independent review or release
   authority. Targeted verification checks the reviewer against the recorded
-  defect receipt, but does not authenticate that identity.
+  defect receipt; it authenticates that identity only where `approvals.require_signature` demands a signed
+  verdict (above).
   Repair admission checks the recorded defect references and current head, but
   does not independently verify the claimed diff or changed paths. Adding the
   diff to the idempotency payload makes retries of older repair receipts fail
@@ -567,6 +568,55 @@ run. No automatic reset of review history or inferred successful cleanup.
   board snapshot. `mergedecide.py` separately checks live CI and provenance.
   A portable provenance source must provide equivalent trusted evidence; it
   must not bypass or weaken the existing merge decision.
+- Controller features have their own source for that condition (#794). The caller
+  names it: `apipe run`, `submit_release`, and `merge-decision` / `merge-exec`
+  with `--feature <f> [--db <controller.db>]`. Without a name the kanban path
+  above applies; nothing is guessed. `mergeprovenance.controller_receipt` reads
+  the controller database read-only at the time of the decision and requires: the
+  latest QA event of the feature is an approval (`REVIEW_APPROVED`, or a passed
+  targeted verification); repository, PR, head and contract of that receipt and
+  of the feature equal the ones being decided; `qa_state=APPROVED`,
+  `ci_state=SUCCESS`, `feature_state` `QA_APPROVED` or `MERGE_READY` (`MERGING`
+  only inside `submit_release`); and the reviewer held no worker lease of the
+  feature (a feature with no lease does not qualify). A database that cannot be
+  read blocks. A negative comment naming the head still blocks: here every PR
+  comment counts, the author's own and short head citations included, and
+  comments that cannot be read block. The decision also blocks, with or without
+  `approvals.require_signature`, when git cannot read the feature's worktree.
+  The evidence names feature, revision, reviewer and head. GitHub does not authenticate it: reviewer names are plain
+  strings and whoever runs as the same OS user can write the database or call
+  the controller CLI's review commands.
+  Another feature in the same database that is bound to the same repository, PR
+  and head, and whose latest QA verdict is a defect or a failed verification,
+  blocks too; the evidence names it.
+  That other feature cannot record an approval for the same head: after
+  a defect the only approval left is the targeted verification of a repair, which needs a new head. To clear
+  the block, answer that feature (record its repair, which moves it off this head, then verify it) or push a
+  new commit. A new commit takes the negative verdict off the PR head, but the decision then needs an approval
+  on that new head, and a feature that already holds an approval cannot record another review
+  (`qa_budget_exhausted`).
+  **`submit_release` therefore merges on the controller receipt** when no
+  `merge_exec_fn` is injected: it no longer needs a posted approval comment with
+  kanban provenance. While review verdicts are unsigned (the default), a process
+  with a shell that records a review under a name that held no lease can produce
+  that receipt, and nothing on GitHub has to agree; a negative comment naming the
+  head still blocks.
+- With `approvals.require_signature: [review_verdict]` both QA verdict writes
+  need a signature by an allowed signer named as the reviewer: `record-review`
+  (payload kind `review_verdict`) and `verify-targeted` (payload kind
+  `targeted_verification`, which also names the contract), each with
+  `--print-payload` and `--signature-file`. The receipt verifies the signature of
+  the approval again, so an approval recorded before the setting does not count,
+  and it blocks when a manifest is invalid. The setting and the allowed signers are read from the controller's
+  root and from the main checkout of the feature's worktree (`apipe run` has no
+  `--repo`, so its root is the installation); the candidate worktree's own
+  manifest is not read. A setting kept only in another `--repo` root is not seen
+  by `apipe run`, `merge-decision` or `merge-exec`, and a bare repository has no
+  main checkout to read. For a submodule or a `--separate-git-dir` target git names the git directory
+  instead of the checkout, so a setting kept only in that target is not seen (#811). `apipe run` cannot sign: it stops before it starts a
+  reviewer and prints the command. After a worker ran under `apipe run`, another
+  process is refused with `worktree_writer_unverified` (#168), so the signed
+  verdict of such a feature cannot be recorded yet (#811).
 
 Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,
@@ -687,6 +737,10 @@ rules above.
 | `BLOCKED_EXTERNAL` | `READY`, `ACTIVE`, `CI_WAIT`, `QA_READY`, `CANCELLED` |
 | `CANCELLED` | none (terminal) |
 | `SUPERSEDED` | none (terminal) |
+
+The release operations write the state directly, outside this table: `submit_release` moves `QA_APPROVED`
+or `MERGE_READY` to `MERGING` and back when the merge is refused, and `resolve_unmerged` moves `MERGING`
+to `QA_APPROVED`.
 
 An `INCONCLUSIVE` review verdict keeps the feature in `QA_READY`, sets
 `qa_state` to `INCONCLUSIVE` and spends no substantive QA budget. A further

@@ -3,7 +3,8 @@
 An approver or reviewer name is a free string. When ``approvals.require_signature`` in
 ``.apipe/pipeline.yaml`` lists a kind, the controller instead demands an ``ssh-keygen -Y sign``
 signature over a canonical payload that names exactly what is approved (the diff and contract
-hashes of a test correction; the head, verdict and findings of a review). The verifier checks it
+hashes of a test correction; the head, verdict and findings of a review; the head, contract and verdict
+of a targeted verification, which ``review_verdict`` covers too, #794). The verifier checks it
 against ``approvals.allowed_signers`` (an OpenSSH allowed_signers file the owner controls), so the
 authority is possession of a private key that never enters the agent's environment. A GitHub token
 is not a credential here: agents run with the owner's token.
@@ -102,6 +103,14 @@ def review_verdict_fields(*, repository: str, feature_id: str, head_sha: str, ve
                           signer: str) -> dict[str, Any]:
     return {"version": PAYLOAD_VERSION, "kind": "review_verdict", "repository": repository, "feature_id": feature_id,
             "head_sha": head_sha, "verdict": verdict, "findings_digest": findings_digest(findings), "signer": signer}
+
+
+def targeted_verification_fields(*, repository: str, feature_id: str, head_sha: str, contract_sha256: str,
+                                 verdict: str, signer: str) -> dict[str, Any]:
+    """The targeted review after a repair (#794). Its ``kind`` keeps it apart from a ``review_verdict`` signature."""
+    return {"version": PAYLOAD_VERSION, "kind": "targeted_verification", "repository": repository,
+            "feature_id": feature_id, "head_sha": head_sha, "contract_sha256": contract_sha256, "verdict": verdict,
+            "signer": signer}
 
 
 test_correction_fields.__test__ = False  # not a pytest test despite the name

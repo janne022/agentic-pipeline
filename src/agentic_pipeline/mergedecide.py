@@ -125,12 +125,16 @@ def decide(
     repo_path: Path | None = None,
     base: str = "main",
     sleep: Callable[[float], None] = _fallback_sleep,
+    review_source: mergeprovenance.ControllerReview | None = None,
 ) -> Verdict:
     """Evaluate D-M1's five conditions for one PR, against live evidence.
 
     Every condition reads fresh data; a read failure marks THAT condition
     `blocked` (the decision itself: `blocked`), it never silently lowers
     to not-yet.
+
+    ``review_source`` names a controller feature whose final QA receipt meets (b) (#794). Without it (b) is
+    the posted comment backed by kanban provenance. It is never guessed.
     """
     verdict = Verdict(pr=number, repo=repo)
     conditions: list[Condition] = []
@@ -157,9 +161,10 @@ def decide(
     # (a) required contexts at this exact SHA
     ver_a = _check_contexts(repo, head, base=actual_base, sleep=sleep)
     conditions.append(ver_a)
-    # (b) delegated review comment naming this head, by a non-author
+    # (b) delegated review comment naming this head, by a non-author; or the named controller receipt
     try:
-        ver_b = _check_review(repo, number, head, sleep=sleep)
+        ver_b = (_check_review(repo, number, head, sleep=sleep) if review_source is None else
+                 _check_controller_review(repo, number, head, review_source, sleep=sleep))
     except ReviewGhError as exc:
         ver_b = Condition(
             "b-review-comment", False, f"unreadable: {exc}", blocked=True
@@ -397,6 +402,39 @@ def _check_review(
     )
 
 
+#: A verdict line counts even inside a code fence or span, where ``mergereview`` reads no sign.
+_REQUEST_CHANGES_LINE = re.compile(r"(?im)^[\s>*_`#-]*VERDICT[\s*_`]*:[\s*_`]*REQUEST[ _-]?CHANGES")
+#: ``mergereview.CITATION_RE`` reads no SHA wrapped in underscores (``\b``); a negative comment must not hide so.
+_CITED_SHA = re.compile(r"(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])")
+
+
+def _check_controller_review(
+    repo: str, number: int, head: str, source: mergeprovenance.ControllerReview, *,
+    sleep: Callable[[float], None],
+) -> Condition:
+    """D-M1(b) for a controller feature (#794): no negative comment names the head, and the receipt approves it.
+
+    Stricter than ``_check_review`` about what blocks: every comment counts, the author's too (the pipeline
+    posts as the owner), and a short citation names the head.
+    """
+    blocking = []
+    for comment in mergereview.issue_comments(repo, number, sleep=sleep):
+        body = comment.get("body")
+        if not isinstance(body, str):
+            raise ReviewGhError(f"comment {comment.get('id')} has no readable body")
+        if (mergereview.names_head(_CITED_SHA.findall(body.lower()), head)
+                and (mergereview.verdict_sign(body) == "negative" or _REQUEST_CHANGES_LINE.search(body))):
+            blocking.append((comment.get("user") or {}).get("login") or "unknown")
+    if blocking:
+        return Condition("b-review-comment", False,
+                         f"negative review comment by {', '.join(blocking)} names head {head[:12]}")
+    try:
+        met, evidence = mergeprovenance.controller_receipt(source, repo, number, head)
+    except mergeprovenance.ProvenanceError as exc:
+        return Condition("b-review-comment", False, str(exc), blocked=True)
+    return Condition("b-review-comment", met, evidence)
+
+
 def _check_mergeable(
     repo: str, number: int, *, sleep: Callable[[float], None]
 ) -> Condition:
@@ -539,6 +577,7 @@ def merge_exec(
     workflows_change_approved: bool = False,
     expected_head_sha: str | None = None,
     sleep: Callable[[float], None] = _fallback_sleep,
+    review_source: mergeprovenance.ControllerReview | None = None,
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
 
@@ -560,6 +599,7 @@ def merge_exec(
     live head differs is refused with `head_moved` before anything is merged.
 
     Without `confirm` the command is a verdict-only dry run (safe default).
+    ``review_source`` is passed to both ``decide`` calls (#794).
     """
     out = {"repo": repo, "pr": number, "ok": False, "decision": ""}
     def _moved(live: str) -> dict:
@@ -573,7 +613,8 @@ def merge_exec(
     except SourceError as exc:
         out["refused"] = f"base unreadable: {exc}"
         return out
-    verdict = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep)
+    source = {} if review_source is None else {"review_source": review_source}
+    verdict = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep, **source)
     out["decision"] = verdict.decision
     out["head_sha"] = verdict.head_sha
     out["conditions"] = [
@@ -595,7 +636,7 @@ def merge_exec(
 
     # Re-check immediately before acting (card acceptance: "re-checks the
     # verdict immediately before acting").
-    recheck = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep)
+    recheck = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep, **source)
     if not recheck.mergeable:
         out["refused"] = f"verdict changed during re-check: {recheck.decision}"
         out["decision"] = recheck.decision
