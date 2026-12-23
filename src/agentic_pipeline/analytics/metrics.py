@@ -1,0 +1,141 @@
+"""`stations` and `patterns`: numbers that each carry the `list` command of their cases."""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import statistics
+from typing import Callable
+
+from .. import review_findings, run_trace
+from .events import Event, timestamp
+from .query import Filter, cases, matches
+
+PATTERN_KINDS = ("finding", "refusal", "failure", "stop", "intervention", "ci", "misuse")
+THRESHOLD = 3
+WINDOW_DAYS = 30
+
+
+class Counter:
+    """``count(filter)`` is the number of cases with the command that lists them."""
+
+    def __init__(self, events: list[Event], command: Callable[[Filter], str]):
+        self.events, self.command = events, command
+
+    def __call__(self, f: Filter, events: list[Event] | None = None) -> dict:
+        return {"count": len(cases(self.events if events is None else events, f)), "list": self.command(f)}
+
+    def share(self, part: dict, whole: dict) -> dict:
+        return {"share": round(part["count"] / whole["count"], 3) if whole["count"] else None, "n": whole}
+
+
+def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
+    rows = [e for e in events if matches(e, base)]
+    present = {run_trace.base_station(e.station) for e in rows}
+    present |= {run_trace.base_station(e.found_at) for e in rows if e.found_at and e.found_at != "post-merge"}
+    names = [*review_findings.PIPELINE_ORDER, *sorted(present - set(review_findings.PIPELINE_ORDER))]
+    out = []
+    for name in names:
+        here = base.but(station=name)
+        flow = here.but(flow=True, distinct="item")
+        mine = [e for e in rows if matches(e, here)]
+        entered = count(flow, mine)
+        sent_back = count(flow.but(outcome="sent-back"), mine)
+        late = base.but(station=name, kind="finding", late=True)
+        where = sorted({e.found_at for e in mine if matches(e, late)})
+        timed = base.but(timed=name)
+        durations = sorted(e.seconds for e in rows if matches(e, timed) and e.seconds is not None)
+        time = None
+        if durations:
+            time = {"n": count(timed, rows), "median_s": round(statistics.median(durations), 1),
+                    "p90_s": round(durations[max(0, math.ceil(0.9 * len(durations)) - 1)], 1)}
+        out.append({
+            "station": name,
+            "entered": entered,
+            "passed": count(flow.but(outcome="passed"), mine),
+            "sent_back": sent_back,
+            "sent_back_rate": count.share(sent_back, entered),
+            "found_here": count(base.but(kind="finding", found_at=name), rows),
+            "escaped": count(late, mine),
+            "escaped_found_at": {w: count(late.but(found_at=w), mine) for w in where},
+            "interventions": count(here.but(kind="intervention"), mine),
+            "repairs": count(here.but(kind="repair"), mine),
+            "stops": count(here.but(kind="stop,refusal"), mine),
+            "time": time,
+        })
+    return out
+
+
+def _group_filter(station: str, kind: str, key: str, base: Filter) -> Filter:
+    return base.but(station=station, kind=kind, key=key, outcome="sent-back" if kind == "ci" else "")
+
+
+def window(since: str, until: str, days: int) -> tuple[str, str, str]:
+    """(start of the period before, start, end), end exclusive."""
+    def parse(value: str) -> dt.datetime:
+        return dt.datetime.fromisoformat(value[:-1] + "+00:00")
+
+    end = parse(until) if until else dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)
+    start = parse(since) if since else end - dt.timedelta(days=days)
+    return tuple(timestamp(t.isoformat()) for t in (start - (end - start), start, end))  # type: ignore[return-value]
+
+
+def patterns(events: list[Event], since: str, until: str, days: int, threshold: int, count: Counter,
+             seen: set[str] | None) -> dict:
+    before, start, end = window(since, until, days)
+    current = Filter(since=start, until=end)
+    previous = Filter(since=before, until=start)
+    groups: dict[tuple[str, str, str], list[Event]] = {}
+    history: dict[tuple[str, str, str], list[Event]] = {}
+    for e in events:
+        if e.kind not in PATTERN_KINDS or not e.key or (e.kind == "ci" and e.outcome != "sent-back"):
+            continue
+        group = (run_trace.base_station(e.station), e.kind, e.key)
+        history.setdefault(group, []).append(e)
+        if matches(e, current):
+            groups.setdefault(group, []).append(e)
+    of_kind = {kind: count(current.but(kind=kind, distinct="unit"), events) for _, kind, _ in groups}
+    found, below = [], []
+    for group in sorted(groups):
+        station, kind, key = group
+        rows = groups[group]
+        mine = _group_filter(station, kind, key, current)
+        units = count(mine.but(distinct="unit"), rows)
+        earlier = count(_group_filter(station, kind, key, previous).but(distinct="unit"), history[group])
+        files: dict[str, int] = {}
+        for e in rows:
+            for path in e.files:
+                files[path] = files.get(path, 0) + 1
+        top = sorted(files, key=lambda p: (-files[p], p))[:3]
+        times = sorted(e.at for e in history[group] if e.at)
+        name = "|".join(group)
+        entry = {
+            "id": name, "station": station, "kind": kind, "key": key, "units": units,
+            "events": count(mine, rows), "share": count.share(units, of_kind[kind]), "previous": earlier,
+            "trend": ("new" if not earlier["count"] else "up" if units["count"] > earlier["count"]
+                      else "down" if units["count"] < earlier["count"] else "same"),
+            "first_seen": times[0] if times else "", "last_seen": times[-1] if times else "",
+            "files": [{"file": path, **count(mine.but(file=path), rows)} for path in top],
+            "new": None if seen is None else name not in seen,
+        }
+        (found if units["count"] >= threshold else below).append(entry)
+    for entries in (found, below):
+        entries.sort(key=lambda x: (-x["units"]["count"], -x["events"]["count"], x["id"]))
+    return {"window": {"since": start, "until": end}, "previous_window": {"since": before, "until": start},
+            "threshold": threshold, "patterns": found, "not_enough_evidence": below}
+
+
+def never_fired(events: list[Event], start: str, end: str, controller_read: bool) -> dict:
+    """Refusal codes of this installation that no record in the window carries."""
+    codes = None
+    of = 0
+    if controller_read:
+        in_window = Filter(since=start, until=end)
+        fired = {e.key for e in events if e.kind != "finding" and matches(e, in_window)}
+        defined = run_trace.defined_refusal_codes()
+        of = len(defined)
+        codes = [c for c in defined if c not in fired]
+    return {
+        "refusal_codes": {"codes": codes, "defined": of or None,
+                          "note": "" if controller_read else "no controller database was read"},
+        "gates": "gate results are not recorded, so no gate can be called never fired",
+    }

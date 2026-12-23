@@ -15,6 +15,7 @@ from . import events as ev
 
 INDEX_DIR = Path(".apipe/artifacts/analytics")
 _COLUMNS = [f.name for f in dataclasses.fields(ev.Event)]
+_NAMES = ", ".join(f'"{c}"' for c in _COLUMNS)
 _STALE_TMP_SECONDS = 3600
 _SWAP_SECONDS = 30.0
 
@@ -85,7 +86,7 @@ def _write(path: Path, results: Sequence[ev.ReadResult], mark: str) -> None:
     ordered = sorted(rows.values(), key=lambda e: (e.at, e.id))
     with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
-        conn.execute(f"CREATE TABLE events ({', '.join(f'\"{c}\"' for c in _COLUMNS)})")
+        conn.execute(f"CREATE TABLE events ({_NAMES})")
         conn.execute("CREATE TABLE links (src TEXT, type TEXT, dst TEXT)")
         conn.executemany(f"INSERT INTO events VALUES ({', '.join('?' * len(_COLUMNS))})",
                          ([json.dumps(list(e.files)) if c == "files" else getattr(e, c) for c in _COLUMNS]
@@ -123,9 +124,8 @@ def load(path: Path) -> Loaded:
     """Everything in the index. Raises sqlite3.Error, KeyError or ValueError when it is not one."""
     with contextlib.closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as conn:
         meta = dict(conn.execute("SELECT key, value FROM meta"))
-        names = ", ".join(f'"{c}"' for c in _COLUMNS)
         rows = []
-        for values in conn.execute(f"SELECT {names} FROM events ORDER BY rowid"):
+        for values in conn.execute(f"SELECT {_NAMES} FROM events ORDER BY rowid"):
             record = dict(zip(_COLUMNS, values))
             record["files"] = tuple(json.loads(record["files"]))
             rows.append(ev.Event(**record))
