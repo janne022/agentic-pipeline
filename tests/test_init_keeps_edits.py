@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from agentic_pipeline import guard_hook, install_claude
 from agentic_pipeline.cli import main
 from agentic_pipeline.init import VENDORED_MODULES
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pr_template"
-OLD_TEMPLATES = ("before_469.md",)
+OLD_TEMPLATES = ("v0_1_0.md", "before_469.md")
 
 PROPOSED = ".apipe/pipeline.yaml.proposed"
 LABELS = ".apipe/labels.yaml.proposed"
@@ -257,3 +258,108 @@ def test_apipe_init_is_advised_only_for_files_it_creates(tmp_path, capsys):
     assert "apipe init" in warnings["run_gate.py"]
     assert "apipe init" not in warnings["ownstep.py"]
     assert "commit" in warnings["ownstep.py"]
+
+
+def _install(repo: Path, capsys, *extra: str) -> str:
+    capsys.readouterr()
+    assert main(["install", "claude", "--repo", str(repo), "--no-graph", *extra]) == 0
+    return capsys.readouterr().out
+
+
+@pytest.fixture
+def station(monkeypatch):
+    """What an install needs from this machine."""
+    monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setenv("APIPE_HOME", str(guard_hook.pipeline_root()))
+
+
+def _kept_by_install(out: str) -> bool:
+    return any(line.startswith(f"kept {PROPOSED}:") and "apipe install claude --force" in line
+               for line in out.splitlines())
+
+
+def _grow(repo: Path) -> None:
+    (repo / "package.json").write_text('{"scripts": {"test": "x"}}', encoding="utf-8")
+
+
+@pytest.mark.usefixtures("station")
+class TestInstallAndInitShareTheProposalRule:
+    def test_install_writes_the_bytes_init_writes(self, tmp_path, capsys):
+        one, two = tmp_path / "one", tmp_path / "two"
+        one.mkdir()
+        two.mkdir()
+        _init(one, capsys)
+        _install(two, capsys)
+        assert (two / PROPOSED).read_bytes() == (one / PROPOSED).read_bytes()
+
+    @pytest.mark.parametrize("first", [_init, _install], ids=["init-first", "install-first"])
+    def test_an_edited_proposal_stays(self, tmp_path, capsys, first):
+        first(tmp_path, capsys)
+        path = tmp_path / PROPOSED
+        edited = path.read_bytes() + b"# ours\n"
+        path.write_bytes(edited)
+        _grow(tmp_path)
+        assert _kept_by_install(_install(tmp_path, capsys))
+        assert _kept_line(_init(tmp_path, capsys), PROPOSED)
+        assert path.read_bytes() == edited
+
+    @pytest.mark.parametrize("first, second", [(_init, _install), (_install, _init)],
+                             ids=["init-then-install", "install-then-init"])
+    def test_an_untouched_proposal_is_renewed(self, tmp_path, capsys, first, second):
+        first(tmp_path, capsys)
+        _grow(tmp_path)
+        out = second(tmp_path, capsys)
+        assert b"npm test" in (tmp_path / PROPOSED).read_bytes()
+        assert f"kept {PROPOSED}" not in out
+
+    def test_force_replaces_it(self, tmp_path, capsys):
+        _install(tmp_path, capsys)
+        path = tmp_path / PROPOSED
+        fresh = path.read_bytes()
+        path.write_bytes(b"ours\n")
+        out = _install(tmp_path, capsys, "--force")
+        assert path.read_bytes() == fresh
+        assert f"kept {PROPOSED}" not in out
+
+    def test_a_dry_run_says_what_would_be_kept(self, tmp_path, capsys):
+        path = tmp_path / PROPOSED
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"ours\n")
+        out = _install(tmp_path, capsys, "--dry-run")
+        assert _kept_by_install(out)
+        assert "would propose" not in out
+        assert path.read_bytes() == b"ours\n"
+
+
+@pytest.mark.parametrize("rel", KEPT_WHEN_CHANGED)
+def test_a_kept_file_says_how_to_renew_only_that_one(tmp_path, capsys, rel):
+    """An untouched proposal from before the hash line cannot be told from an edited one."""
+    _init(tmp_path, capsys)
+    path = tmp_path / rel
+    fresh = path.read_bytes()
+    path.write_bytes(b"version: 1\n\n# PROPOSED by an older apipe\n")
+    out = _init(tmp_path, capsys)
+    line = next(ln for ln in out.splitlines() if ln.startswith(f"kept {rel}:"))
+    assert "delete it and run `apipe init`" in line
+    path.unlink()
+    _init(tmp_path, capsys)
+    assert path.read_bytes() == fresh
+
+
+def test_a_kept_proposal_says_the_release_pin_was_not_recorded(tmp_path, capsys):
+    _init(tmp_path, capsys)
+    path = tmp_path / PROPOSED
+    path.write_bytes(path.read_bytes() + b"# ours\n")
+    out = _init(tmp_path, capsys, *RELEASE)
+    assert f"sha256 was not recorded in {PROPOSED}" in out
+    assert "sha256 pinned" not in out
+
+
+@pytest.mark.parametrize("edit", [b"", b"# ours\n"], ids=["written", "kept-with-the-pin"])
+def test_a_proposal_holding_the_release_pin_says_pinned(tmp_path, capsys, edit):
+    _init(tmp_path, capsys, *RELEASE)
+    path = tmp_path / PROPOSED
+    path.write_bytes(path.read_bytes() + edit)
+    out = _init(tmp_path, capsys, *RELEASE)
+    assert "sha256 pinned" in out
+    assert "not recorded" not in out

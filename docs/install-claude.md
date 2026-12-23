@@ -488,6 +488,15 @@ a gate file, an agent role, the generated workflow, the rules block) stops the
 install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
 
+The install also stops with exit 2 before its first write, also with `--force`,
+when a directory it needs is not one or is a link that leads nowhere (dangling,
+a loop, or one Windows cannot follow): `.claude`, its `agents` folder, `.apipe`,
+`.apipe/pipeline` (vendored gates only), `.github`, and `.github/workflows`
+(with a manifest only). The message names the path.
+
+`.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
+again": an edited one is kept and named, `--force` replaces it.
+
 ### Your own skills
 
 A skill file under `.claude/skills/` of a shipped name is written only when it is
@@ -505,9 +514,13 @@ dangling one), a file where a folder belongs or the reverse (a committed symlink
 checked out with `core.symlinks=false` is such a file), a hard-linked or
 read-only file that would need writing, or an unreadable one. The note names the
 path to fix; the rest of the install is done. These rules cover the first-party
-skills only, not the settings, the roles or the `--design` files. A record without
-hashes (written by an older station) keeps every differing file. `--design` and
-the vendored skills follow the rule above this section.
+skills only, not the settings or the roles. A record without hashes (written by an
+older station) keeps every differing file.
+
+The `--design` files (the vendored skills included) follow the rule above this
+section, except behind such a link (also one WSL made), a file where a folder
+belongs or the reverse, or an unreadable file: that path is kept and named, also
+with `--force`, and `install doctor` notes it instead of reporting a finding.
 
 `apipe run` does not read these copies: it takes its `testing-*` skills from the
 target's own `skills/`, then from the station, then from the package.
@@ -649,7 +662,10 @@ are not a change.
 | `.apipe/pipeline.yaml.proposed`, `.apipe/labels.yaml.proposed` | Replaced when untouched: the last line holds the hash of the rest. Otherwise kept. A proposal from before that line, and no longer equal to the new one, is kept. `labels.yaml.proposed` is not written once `.apipe/labels.yaml` exists. |
 | `.gitignore` | Missing entries are appended; the existing bytes stay. |
 
-A kept file is named in the output. `apipe init --force` replaces it.
+A kept file is named in the output. To renew only that file, delete it and run
+`apipe init` again; `apipe init --force` replaces every kept file. With
+`--gate-source release`, a kept proposal does not record the sha256, and the
+output says so.
 
 ## Pinned gates
 

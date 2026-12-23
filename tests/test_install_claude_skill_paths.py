@@ -13,6 +13,8 @@ import pytest
 
 from agentic_pipeline import guard_hook, install_claude
 from agentic_pipeline.cli import main
+from agentic_pipeline.init import propose_manifest_yaml
+from agentic_pipeline.manifest import DEFAULT_GATE_WHEEL_URL, GateSource
 
 SKILLS = ".claude/skills"
 UNIT = f"{SKILLS}/testing-unit"
@@ -357,3 +359,183 @@ def test_a_path_that_lstat_reads_and_stat_cannot_is_kept(target, monkeypatch, ca
     assert f"note: kept {UNIT_MD}, which is not readable" in capsys.readouterr().out
     doctor(target)
     assert f"note: kept {UNIT_MD}, which is not readable" in capsys.readouterr().out
+
+
+# Directories the install needs: it stops before its first write when one cannot be used.
+def snapshot(folder: Path) -> dict[str, object]:
+    """Every entry below `folder`, links and reparse points not followed."""
+    out: dict[str, object] = {}
+    for base, dirs, files in os.walk(folder):
+        for name in (*dirs, *files):
+            path = Path(base) / name
+            rel = path.relative_to(folder).as_posix()
+            try:
+                st = os.lstat(path)
+            except OSError:
+                out[rel] = "unreadable"
+                continue
+            tag = getattr(st, "st_reparse_tag", 0)
+            plain = stat.S_ISREG(st.st_mode) and not tag
+            out[rel] = path.read_bytes() if plain else (stat.S_IFMT(st.st_mode), tag)
+    return out
+
+
+def dangling_junction(path: Path, to: Path) -> None:
+    to.mkdir()
+    junction(path, to)
+    to.rmdir()
+
+
+def wsl_link(path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows reparse points: a symlink WSL created")
+    reparse_point(path, *LX_SYMLINK)
+
+
+DIR_SHAPES = {
+    "file": lambda p, o: file_at(p),
+    "dangling-link": lambda p, o: link(p, o / "gone", folder=True),
+    "link-to-a-file": lambda p, o: (file_at(o / "f"), link(p, o / "f")),
+    "link-loop": lambda p, o: link(p, p, folder=True),
+    "dangling-junction": lambda p, o: dangling_junction(p, o / "gone"),
+    "wsl-symlink": lambda p, o: wsl_link(p),
+}
+AGENTS = install_claude.AGENTS_DIR
+NEEDED = {
+    "claude": os.path.dirname(AGENTS),
+    "agents": AGENTS,
+    "apipe": ".apipe",
+    "ladder": ".apipe/pipeline",
+    "github": ".github",
+    "workflows": ".github/workflows",
+}
+
+
+def commit_a_manifest(target: Path, gate_source=None) -> None:
+    """A workflow is written only for a target that has a manifest."""
+    file_at(target / ".apipe" / "pipeline.yaml",
+            propose_manifest_yaml(target, gate_source).encode("utf-8"))
+
+
+@pytest.mark.parametrize("extra", [(), ("--force",), ("--design",), ("--dry-run",)],
+                         ids=["plain", "force", "design", "dry-run"])
+@pytest.mark.parametrize("shape", DIR_SHAPES)
+@pytest.mark.parametrize("needed", NEEDED)
+def test_an_unusable_needed_directory_stops_the_install_before_any_write(
+        target, outside, capsys, needed, shape, extra):
+    rel = NEEDED[needed]
+    if needed == "workflows":
+        commit_a_manifest(target)
+    (target / rel).parent.mkdir(parents=True, exist_ok=True)
+    DIR_SHAPES[shape](target / rel, outside)
+    before, beyond = snapshot(target), snapshot(outside)
+    assert install(target, *extra) == 2
+    err = capsys.readouterr().err
+    assert f"{target.resolve() / rel} is " in err and "nothing was written" in err
+    assert snapshot(target) == before
+    assert snapshot(outside) == beyond
+
+
+def test_a_directory_the_install_does_not_need_does_not_stop_it(target, capsys):
+    """No manifest means no workflow; release gates mean no vendored ladder."""
+    file_at(target / NEEDED["workflows"])
+    assert install(target) == 0
+    (target / NEEDED["workflows"]).unlink()
+    shutil.rmtree(target / ".apipe")
+    commit_a_manifest(target, GateSource(mode="release", version="1.2.3", sha256="a" * 64,
+                                         url=DEFAULT_GATE_WHEEL_URL.format(version="1.2.3")))
+    file_at(target / NEEDED["ladder"])
+    assert install(target) == 0, capsys.readouterr().err
+
+
+# Design files: the same check as the skills, at the file and at its parents.
+DESIGN_POINTS = {
+    "agent": f"{AGENTS}/designer.md",
+    "vendored": VENDORED_MD,
+    "parent": f"{SKILLS}/impeccable",
+    "skill-md": f"{SKILLS}/impeccable/SKILL.md",
+}
+
+
+def accept_the_manifest(target: Path) -> None:
+    proposed = target / ".apipe" / "pipeline.yaml.proposed"
+    (target / ".apipe" / "pipeline.yaml").write_bytes(proposed.read_bytes())
+
+
+def remove(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def assert_kept_and_clean(target: Path, capsys, named: str, what: str, tag: int) -> None:
+    capsys.readouterr()
+    for extra in ((), ("--force",)):
+        assert install(target, "--design", *extra) == 0
+        assert f"note: kept {named}, which is {what}; design files" in capsys.readouterr().out
+        assert os.lstat(target / named).st_reparse_tag == tag
+    code = doctor(target)
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert f"note: kept {named}, which is {what}; design files" in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse points")
+@pytest.mark.parametrize("point_at", DESIGN_POINTS)
+@pytest.mark.parametrize("point, what", [(LX_SYMLINK, "a link"), (APP_EXEC_LINK, "not readable")],
+                         ids=["wsl-symlink", "unreadable"])
+def test_a_reparse_point_at_a_design_path_is_kept(target, capsys, point, what, point_at):
+    """Before the first design install of a target."""
+    rel = DESIGN_POINTS[point_at]
+    reparse_point(target / rel, *point)
+    if point_at == "parent" and point == APP_EXEC_LINK:
+        what = "not a folder"  # lstat reads it, and as a parent its file mode is the reason
+    assert install(target, "--design") == 0
+    accept_the_manifest(target)
+    assert_kept_and_clean(target, capsys, rel, what, point[0])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse points")
+@pytest.mark.parametrize("point_at", DESIGN_POINTS)
+def test_a_wsl_symlink_over_an_installed_design_file_is_kept(target, capsys, point_at):
+    rel = DESIGN_POINTS[point_at]
+    assert install(target, "--design") == 0
+    accept_the_manifest(target)
+    assert install(target, "--design") == 0
+    remove(target / rel)
+    reparse_point(target / rel, *LX_SYMLINK)
+    assert_kept_and_clean(target, capsys, rel, "a link", LX_SYMLINK[0])
+
+
+@pytest.mark.parametrize("make, rel, what", [
+    (lambda p: p.mkdir(parents=True), VENDORED_MD, "not a file"),
+    (file_at, f"{SKILLS}/impeccable", "not a folder"),
+], ids=["folder-as-file", "file-as-folder"])
+def test_a_design_path_that_cannot_be_written_is_kept(target, capsys, make, rel, what):
+    make(target / rel)
+    assert install(target, "--design") == 0
+    assert f"note: kept {rel}, which is {what}; design files" in capsys.readouterr().out
+
+
+def test_an_unreadable_design_file_is_kept(target, monkeypatch, capsys):
+    """Readable by lstat and stat, refused on read (an ACL, a lock)."""
+    assert install(target, "--design") == 0
+    accept_the_manifest(target)
+    assert install(target, "--design") == 0
+    real = Path.read_bytes
+    refused = (target.resolve() / VENDORED_MD).as_posix()
+
+    def read(self: Path) -> bytes:
+        if self.as_posix() == refused:
+            raise PermissionError("locked")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    capsys.readouterr()
+    assert install(target, "--design") == 0
+    assert f"note: kept {VENDORED_MD}, which is not readable; design" in capsys.readouterr().out
+    code = doctor(target)
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert f"note: kept {VENDORED_MD}, which is not readable; design" in out

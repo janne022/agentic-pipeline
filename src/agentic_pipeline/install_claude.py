@@ -556,6 +556,39 @@ def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     return None
 
 
+def _unusable_dir(path: Path) -> str | None:
+    """What `path` is when it cannot serve as a directory; None when it is one (also
+    through a link) or does not exist yet."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "not readable"
+    try:
+        followed = os.stat(path)
+    except OSError:  # dangling, a loop, or a link Windows cannot follow (made by WSL)
+        return "a link that leads nowhere" if _is_link(st) else "not readable"
+    return None if stat.S_ISDIR(followed.st_mode) else "not a folder"
+
+
+def _blocked_directory(target: Path) -> tuple[str, str] | None:
+    """(path, what it is) of the first directory the install needs and cannot use.
+
+    The skill folders and the design files are not among them: what cannot be
+    written there is kept and named instead (`_obstacle`).
+    """
+    def first(*rels: str) -> tuple[str, str] | None:
+        return next(((r, what) for r in rels if (what := _unusable_dir(target / r))), None)
+
+    if found := first(os.path.dirname(AGENTS_DIR), AGENTS_DIR, ".apipe", ".github"):
+        return found
+    needed = [] if _release_gate_source(target)[0] is not None else [".apipe/pipeline"]
+    if os.path.isfile(target / ".apipe" / "pipeline.yaml"):  # then a workflow is written
+        needed.append(".github/workflows")
+    return first(*needed)
+
+
 def _unwritable(target: Path, rel: str) -> tuple[str, str] | None:
     """(path, why) when `rel`, which has no obstacle, cannot be written in place."""
     path = target / rel
@@ -678,20 +711,37 @@ def design_vendored_dirs(files: dict[str, tuple[bytes, bool]]) -> list[str]:
 
 
 def _design_file_state(target: Path, files: dict[str, tuple[bytes, bool]]
-                       ) -> tuple[list[str], list[str]]:
-    """(missing, differing) design files in the target."""
+                       ) -> tuple[list[str], list[str], list[str]]:
+    """(missing, differing, notes) for the design files in the target.
+
+    A file behind a path that `_obstacle` names, or that cannot be read, is kept:
+    it is neither missing nor differing, and a note names the path.
+    """
     missing, differing = [], []
+    kept: dict[tuple[str, str], int] = {}
     for rel, (want, norm) in files.items():
+        found = _obstacle(target, rel)
         path = target / rel
-        if not path.is_file():
-            missing.append(rel)
+        if not found:
+            if not path.exists():
+                missing.append(rel)
+                continue
+            try:
+                have = path.read_bytes()
+            except OSError:
+                found = (rel, "not readable")
+        if found:
+            kept[found] = kept.get(found, 0) + 1
             continue
-        have = path.read_bytes()
         if norm:
             have, want = have.replace(b"\r\n", b"\n"), want.replace(b"\r\n", b"\n")
         if have != want:
             differing.append(rel)
-    return missing, differing
+    notes = [f"note: kept {path}, which is {what}; design files there are neither written nor "
+             f"compared ({count}); to take the shipped ones, remove or replace {path} and run "
+             f"`apipe install claude --design --repo {target}` again"
+             for (path, what), count in sorted(kept.items())]
+    return missing, differing, notes
 
 
 def _manifest_vendored(text: str) -> list[str] | None:
@@ -869,8 +919,8 @@ def build_snapshot(target: Path) -> None:
 def install(target: Path, *, force: bool = False, dry_run: bool = False,
             root: Path | None = None, design: bool = False, graph: bool = True) -> int:
     from .citemplate import generate_workflow
-    from .init import (ensure_artifacts_gitignored, propose_manifest_yaml,
-                       vendor_pipeline, write_pr_template)
+    from .init import (ensure_artifacts_gitignored, kept_note, vendor_pipeline,
+                       write_manifest_proposal, write_pr_template)
     from .manifest import ManifestError, load_validate
 
     target = target.resolve()
@@ -885,6 +935,10 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 print(f"apipe install: {exe} is missing; reinstall agentic-pipeline "
                       "(`uv tool install <wheel>`)", file=sys.stderr)
                 return 2
+    if blocked := _blocked_directory(target):
+        print(f"apipe install: {target / blocked[0]} is {blocked[1]}; nothing was written. "
+              "Remove or replace it and run the install again.", file=sys.stderr)
+        return 2
     settings_path = target / ".claude" / "settings.json"
     mcp_path = target / ".mcp.json"
     try:
@@ -903,12 +957,13 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         dfiles: dict[str, tuple[bytes, bool]] = {}
         dmissing: list[str] = []
         ddiffering: list[str] = []
+        dnotes: list[str] = []
         c4: list[str] = []
         if design:
             settings, c4a = merge_design_settings(settings, force)
             mcp, c4b = merge_design_mcp(mcp, force)
             dfiles = design_files(root)
-            dmissing, ddiffering = _design_file_state(target, dfiles)
+            dmissing, ddiffering, dnotes = _design_file_state(target, dfiles)
             c4 = c4a + c4b + [f"{r} differs" for r in ddiffering]
     except (InstallError, RenderError) as exc:
         print(f"apipe install: {exc}", file=sys.stderr)
@@ -1017,6 +1072,8 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                         dest.chmod(dest.stat().st_mode | 0o111)
         else:
             print("unchanged design workflow files")
+        for line in dnotes:
+            print(line)
         if manifest_text is None:
             print("note: no .apipe/pipeline.yaml yet; commit the proposed manifest and "
                   "re-run `apipe install claude --design` to list the vendored skill "
@@ -1057,10 +1114,6 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         ensure_artifacts_gitignored(target)
         if not (target / ".github" / "pull_request_template.md").exists():
             write_pr_template(target)
-        if not manifest_path.is_file():
-            proposed = target / ".apipe" / "pipeline.yaml.proposed"
-            proposed.parent.mkdir(parents=True, exist_ok=True)
-            proposed.write_text(propose_manifest_yaml(target), encoding="utf-8")
     if workflow is not None:
         if _read_text(workflow_path) == workflow.replace("\r\n", "\n"):
             print("unchanged .github/workflows/pipeline.yml")
@@ -1070,8 +1123,12 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 workflow_path.parent.mkdir(parents=True, exist_ok=True)
                 workflow_path.write_text(workflow, encoding="utf-8")
     else:
-        print("would propose .apipe/pipeline.yaml.proposed" if dry_run
-              else "proposed manifest: .apipe/pipeline.yaml.proposed")
+        proposed, written = write_manifest_proposal(target, force=force, dry_run=dry_run)
+        if not written:
+            print(kept_note(target, proposed, "apipe install claude"))
+        else:
+            print("would propose .apipe/pipeline.yaml.proposed" if dry_run
+                  else "proposed manifest: .apipe/pipeline.yaml.proposed")
         print("next: review it and commit as .apipe/pipeline.yaml, then run "
               "`apipe ci-template --repo .` (or re-run `apipe install claude`)")
     now = su.station_state(root)
@@ -1145,23 +1202,25 @@ def _skill_findings(target: Path, root: Path | None) -> tuple[list[str], list[st
 
 
 def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
-                     mcp: dict[str, Any]) -> list[str]:
-    """Drift of a design install; nothing at all when `--design` was never used."""
+                     mcp: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(findings, notes) on the drift of a design install; nothing at all when `--design`
+    was never used."""
     servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
     hooks = settings.get("hooks") if isinstance(settings.get("hooks"), dict) else {}
     present = ("penpot" in servers
-               or (target / AGENTS_DIR / "designer.md").is_file()
-               or (target / SKILLS_DIR / "impeccable").is_dir()
+               # os.path answers False, without raising, for what Windows cannot follow
+               or os.path.isfile(target / AGENTS_DIR / "designer.md")
+               or os.path.isdir(target / SKILLS_DIR / "impeccable")
                or any(_hook_is_impeccable(e) for lst in hooks.values()
                       if isinstance(lst, list) for e in lst))
     if not present:
-        return []
+        return [], []
     out: list[str] = []
     try:
         files = design_files(root)
     except InstallError as exc:
-        return [f"design install present but cannot be checked: {exc}"]
-    missing, differing = _design_file_state(target, files)
+        return [f"design install present but cannot be checked: {exc}"], []
+    missing, differing, notes = _design_file_state(target, files)
     out += [f"design file missing: {r}" for r in missing]
     out += [f"design file differs: {r}" for r in differing]
     if "penpot" not in servers:
@@ -1180,7 +1239,7 @@ def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
     attrs = {ln.strip() for ln in (_read_text(target / ".gitattributes") or "").split("\n")}
     out += [f".gitattributes: lacks {d}/** -text"
             for d in design_vendored_dirs(files) if f"{d}/** -text" not in attrs]
-    return out
+    return out, notes
 
 
 def _decision_enforcer_findings(target: Path) -> list[str]:
@@ -1240,8 +1299,11 @@ def _role_mcp_findings(target: Path, servers: dict) -> list[str]:
     known = {"apipe": set(mcp_tools.TOOL_NAMES), "apipe-dev": set(dev_mcp_tools.TOOL_NAMES)}
     agents = target / ".claude" / "agents"
     out: list[str] = []
-    for path in sorted(agents.glob("*.md")) if agents.is_dir() else []:
-        text = _read_text(path) or ""
+    for path in sorted(agents.glob("*.md")) if os.path.isdir(agents) else []:
+        try:
+            text = _read_text(path) or ""
+        except InstallError:  # missing roles and design files are reported by their own checks
+            continue
         lines = text.replace("\r\n", "\n").split("\n")
         if not lines or lines[0].strip() != "---":
             continue
@@ -1409,7 +1471,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     findings += _decision_enforcer_findings(target)
     from .citemplate import decision_step_findings
     findings += decision_step_findings(target)
-    findings += _design_findings(target, root, settings, mcp)
+    design_findings, design_notes = _design_findings(target, root, settings, mcp)
+    findings += design_findings
+    gate_notes += design_notes
     from . import station_update as su
     sfind, snotes = su.doctor_lines(target, root)
     findings += sfind
