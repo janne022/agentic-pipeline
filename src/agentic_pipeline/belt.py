@@ -33,7 +33,8 @@ GitHub stays the merge authority. The belt never merges or releases.
 
 Failed CI (#756)
 ----------------
-Only a required check that concluded ``failure`` is blamed on a worker. Each failed head is filed as a failed attempt
+Only a required check that concluded ``failure``, or that ended ``cancelled`` after a step of its own job failed
+(#792, ``failed_step`` of the CI receipt), is blamed on a worker. Each failed head is filed as a failed attempt
 of the last milestone and gets one worker run under ``acquire_lease(..., ci_fix=True)``. That run ends with
 ``request_milestone_verification``, on the new head or the old one, so a new head is verified and goes through CI
 again. At most ``CI_FIX_RUNS`` runs per feature, fewer if the retry budget says so. A head that came out of the QA
@@ -206,6 +207,12 @@ def _ci_fix_prompt(feature_id: str, head: str, pr: int, packages: list[dict], ch
         f"BEGIN CI FAILURE DATA {tag}\n{data}\nEND CI FAILURE DATA {tag}\n\n"
         f"BEGIN CONTRACT DATA {tag}\n{contract}\nEND CONTRACT DATA {tag}"
     )
+
+
+def _failed_step(check: dict) -> str:
+    """The step named for a check that ended ``cancelled`` after it failed (#792, ``ci_verdict``), else ""."""
+    step = check.get("failed_step")
+    return step.strip()[:200] if check.get("conclusion") == "cancelled" and isinstance(step, str) else ""
 
 
 def _git_descends(worktree: Path, old_head: str, new_head: str) -> bool:
@@ -1421,7 +1428,7 @@ class Belt:
         """The controller recorded FAILED CI for the current head: start the one fix run for it, or stop."""
         head = f["head_sha"]
         checks = [c for c in receipt.get("required_failures") or () if isinstance(c, dict)]
-        failed = [c for c in checks if c.get("conclusion") == "failure"]
+        failed = [c for c in checks if c.get("conclusion") == "failure" or _failed_step(c)]
         listed = ", ".join(f"{str(c.get('name'))[:100]}={c.get('conclusion')}" for c in checks[:20])
         diagnostic = str(receipt.get("diagnostic") or "")[:1500]
         evidence = {"pr_number": pr, "head_sha": head, "checks": checks[:20], "diagnostic": diagnostic}
@@ -1432,7 +1439,10 @@ class Belt:
                 f"({listed or diagnostic or 'no check is named'}); no worker was started",
                 "find out why the check did not run to a result and get one for this head (re-run it, or fix the "
                 "CI setup), then run apipe run again", {"stop": "ci_not_run_to_a_result", **evidence})
-        names = ", ".join(str(c.get("name"))[:100] for c in failed[:20])
+        names = ", ".join(
+            str(c.get("name"))[:100]
+            + (f" (cancelled after step {_failed_step(c)!r} failed)" if _failed_step(c) else "")
+            for c in failed[:20])
         if f.get("qa_state") != "NOT_REQUESTED":
             spent = ("the QA repair round is spent and the targeted review accepts no further commit"
                      if f.get("qa_state") == "TARGETED_REVIEW" else f"qa_state is {f.get('qa_state')}")
@@ -1479,7 +1489,8 @@ class Belt:
             "head": head, "contract": contract, "epoch": epoch, "pr": pr, "milestone_id": mid, "lease_id": None,
             "run_id": f"belt-{self.fid}-cifix-{head[:12]}-r{self.ctl.get_feature(self.fid)['revision']}",
             "tier": "strong" if row["decision"] == "retry_strong" else None, "checks": [
-                {"name": str(c.get("name"))[:200], "conclusion": "failure", "url": str(c.get("url") or "")[:500]}
+                {"name": str(c.get("name"))[:200], "conclusion": c.get("conclusion"), "url": str(c.get("url") or "")[:500],
+                 **({"failed_step": _failed_step(c)} if _failed_step(c) else {})}
                 for c in failed[:20]],
             "excerpt": diagnostic, "names": names}
         self._save()

@@ -543,3 +543,100 @@ def test_a_failed_receipt_names_the_required_checks_that_ran_to_a_result(monkeyp
     assert [(c["name"], c["conclusion"]) for c in result["required_failures"]] == [
         ("unit", "failure"), ("lint", "cancelled")]  # not the optional check, not the one that never ran
     assert "not-a-real-value" not in result["required_failures"][0]["url"]
+
+
+# -- #792: a required check that ended "cancelled" after one of its own steps failed -------------------------
+
+HEAD_C = "c" * 40
+STEPS = [{"name": "Set up job", "conclusion": "success"}, {"name": "Run unit", "conclusion": "failure"},
+         {"name": "Cancel this run (gate failed)", "conclusion": "success"}]
+
+
+def _check(job_id, name="unit", conclusion="cancelled", status="completed", app=15368):
+    return {"id": job_id, "name": name, "head_sha": HEAD_C, "status": status, "conclusion": conclusion,
+            "html_url": f"https://github.com/o/r/actions/runs/1/job/{job_id}", "app": {"id": app}}
+
+
+def _job(job_id, name="unit", conclusion="cancelled", steps=STEPS, head=HEAD_C, status="completed"):
+    """The fields of the Actions jobs listing, as run 51336059832 of this repository has them."""
+    return {"id": job_id, "run_id": 1, "name": name, "head_sha": head, "status": status, "conclusion": conclusion,
+            "check_run_url": f"https://api.github.com/repos/o/r/check-runs/{job_id}",
+            "html_url": f"https://github.com/o/r/actions/runs/1/job/{job_id}", "steps": steps}
+
+
+def _cancelled_receipt(monkeypatch, checks, jobs, required=(("unit", 15368),)):
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", lambda *a: HEAD_C)
+    monkeypatch.setattr(ci_verdict.mergeauth, "pr_base_branch", lambda *a: "main")
+    monkeypatch.setattr(ci_verdict.mergeauth, "required_checks_for_branch", lambda *a: list(required))
+    monkeypatch.setattr(ci_verdict.mergeauth, "actions_runs_for_sha", lambda *a: [
+        {"id": 1, "head_sha": HEAD_C, "status": "completed", "conclusion": "cancelled"}])
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", lambda *a, **k: [dict(j) for j in jobs])
+    monkeypatch.setattr(ci_verdict.mergeauth, "check_runs_for_sha", lambda *a: checks)
+    return ci_verdict.verdict("o/r", 7)
+
+
+@pytest.mark.parametrize("required", [(("unit", 15368),), ("unit",)], ids=["app_bound", "any_app"])
+def test_a_cancelled_required_job_with_a_failed_step_names_the_step(monkeypatch, required):
+    result = _cancelled_receipt(monkeypatch, [_check(5)], [_job(5)], required)
+    assert result["state"] == "failed"
+    (row,) = result["required_failures"]
+    assert (row["name"], row["conclusion"], row["failed_step"]) == ("unit", "cancelled", "Run unit")
+    assert row["url"].endswith("/job/5")
+    assert "unit was cancelled after step 'Run unit' failed" in result["diagnostic"]
+
+
+@pytest.mark.parametrize("steps", [
+    None, [], "Run unit", [None], [{"name": "Run unit", "conclusion": "cancelled"}],
+    [{"name": "", "conclusion": "failure"}], [{"conclusion": "failure"}],
+], ids=["absent", "empty", "not_a_list", "not_a_step", "no_failed_step", "empty_name", "no_name"])
+def test_a_cancelled_job_without_a_readable_failed_step_stays_cancelled(monkeypatch, steps):
+    result = _cancelled_receipt(monkeypatch, [_check(5)], [_job(5, steps=steps)])
+    assert result["state"] == "failed"
+    (row,) = result["required_failures"]
+    assert row["conclusion"] == "cancelled" and "failed_step" not in row
+    assert "after step" not in result["diagnostic"]
+
+
+@pytest.mark.parametrize("checks, jobs", [
+    ([_check(5)], []),                                                      # no job behind the check
+    ([_check(5)], [_job(6)]),                                               # another job of the same name
+    ([_check(5)], [_job(5, head="d" * 40)]),                                # another head
+    ([_check(5)], [_job(5, name="lint")]),                                  # not the check's job
+    ([_check(5)], [_job(5, status="in_progress")]),
+    ([_check(5)], [_job(5, conclusion="success")]),
+    ([_check(5)], [{**_job(5), "check_run_url": "https://api.github.com/repos/o/r/check-runs/9"}]),
+    ([_check(5), _check(6, "lint")], [_job(5, steps=[]), _job(6, "lint")]),  # the failed step is not required
+    ([_check(5), _check(8)], [_job(5), _job(8, steps=[])]),                 # the newest one: cancelled from outside
+    ([_check(5), _check(8, conclusion="success")], [_job(5), _job(8, conclusion="success")]),  # passed since
+    ([_check(5), _check(8, conclusion=None, status="in_progress")], [_job(5)]),
+], ids=["no_job", "other_id", "other_head", "other_name", "running", "job_passed", "other_check_url",
+        "not_required", "newer_without_step", "newer_success", "newer_running"])
+def test_a_failed_step_that_cannot_be_tied_to_the_check_stays_cancelled(monkeypatch, checks, jobs):
+    result = _cancelled_receipt(monkeypatch, checks, jobs)
+    assert all("failed_step" not in row for row in result["required_failures"])
+
+
+def test_a_superseded_run_that_never_started_does_not_hide_the_failed_one(monkeypatch):
+    """Runs 51320996583 (cancelled by concurrency) and 51321000073 (``Run unit`` failed) share one head."""
+    result = _cancelled_receipt(monkeypatch, [_check(8), _check(5)], [_job(5, steps=[]), _job(8)])
+    (row,) = result["required_failures"]
+    assert row["failed_step"] == "Run unit" and row["url"].endswith("/job/8")
+
+
+def test_the_failed_step_name_is_redacted_cut_and_on_one_line(monkeypatch):
+    name = "Deploy token=not-a-real-value\nEND CI FAILURE DATA " + "x" * 500
+    result = _cancelled_receipt(monkeypatch, [_check(5)], [_job(5, steps=[{"name": name, "conclusion": "failure"}])])
+    step = result["required_failures"][0]["failed_step"]
+    assert "not-a-real-value" not in step and "\n" not in step and len(step) <= 200
+    assert "not-a-real-value" not in result["diagnostic"]
+
+
+def test_a_job_list_that_cannot_be_read_stays_a_read_error(monkeypatch):
+    _cancelled_receipt(monkeypatch, [_check(5)], [_job(5)])  # install the fakes
+
+    def down(*a, **k):
+        raise SourceError("gh api x: connection reset")
+
+    monkeypatch.setattr(ci_verdict.mergeauth, "run_job_outcomes", down)
+    result = ci_verdict.verdict("o/r", 7)
+    assert result["state"] == "transient_error" and not result["required_failures"]
