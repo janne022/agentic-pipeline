@@ -1,0 +1,15 @@
+version: 1
+architecture:
+  layers:
+    - {name: app, paths: ["app/**"]}
+    - {name: components, paths: ["components/**"]}
+    - {name: lib, paths: ["lib/**"]}
+  forbidden:
+    - name: server-only-db
+      from: ["components/**", "app/**/*.tsx"]
+      to: ["lib/db/**"]
+      reason: the database client runs on the server
+  independent:
+    - name: features-apart
+      groups: [["features/billing/**"], ["features/search/**"]]
+      reason: a feature must not know another feature
