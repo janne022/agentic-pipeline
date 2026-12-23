@@ -102,9 +102,8 @@ Core rules are in the "Pipeline rules" block below. Additions:
 <!-- apipe:claude-rules begin (managed by `apipe install claude`) -->
 ## Pipeline rules (Claude Code mode)
 
-The guard hook and the gates enforce the rules. The rest is expected too:
-nothing checks the guidance, so follow it yourself. The enforcement applies where
-the guard hook is active and where CI runs the gates.
+The guard hook (where active) and the gates (in CI) enforce the rules.
+Nothing checks the guidance; follow it yourself.
 
 ### Rules
 

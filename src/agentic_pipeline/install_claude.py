@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
-from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
-from .agent_render import RenderError
+from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block, find_block
+from .agent_render import RenderError, atomic_write
 
 HOOK_MODULE = "agentic_pipeline.guard_hook"
 RELEASE_EXE = "apipe-guard"
@@ -105,9 +105,8 @@ _NAME_SURROGATE = 0x20000000
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
 
-The guard hook and the gates enforce the rules. The rest is expected too:
-nothing checks the guidance, so follow it yourself. The enforcement applies where
-the guard hook is active and where CI runs the gates.
+The guard hook (where active) and the gates (in CI) enforce the rules.
+Nothing checks the guidance; follow it yourself.
 
 ### Rules
 
@@ -925,7 +924,8 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force.
 
     `text` keeps its own line endings: every byte outside the block stays, and the block is
-    written with the line ending of its begin marker (appended: of the last line).
+    written with the line ending of its begin marker (appended: of the last line). A problem
+    ending in "fix by hand" is one that force does not pass.
     """
     text = text or ""
     flat = text.replace("\r\n", "\n")
@@ -935,14 +935,13 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
         PROBLEM_DIFFERS: "AGENTS.md: managed rules block differs",
     }
     if problems or new == flat:
-        return text, [wording[p] for p in problems]
-    start = text.find(BLOCK_BEGIN)
-    if start == -1:
+        return text, [wording.get(p, f"AGENTS.md: {p}; fix by hand") for p in problems]
+    span = find_block(text, BLOCK_BEGIN, BLOCK_END)[0]
+    if span is None:
         eol = _eol(text, len(text))
         sep = "" if not text else eol if text.endswith("\n") else eol * 2
         return text + sep + rules_block().replace("\n", eol), []
-    stop = text.find(BLOCK_END, start + 1) + len(BLOCK_END)
-    stop += next((len(n) for n in ("\r\n", "\n") if text.startswith(n, stop)), 0)
+    start, stop = span
     return text[:start] + rules_block().replace("\n", _eol(text, start)) + text[stop:], []
 
 
@@ -951,12 +950,9 @@ def _norm_md(text: str) -> str:
 
 
 def _strip_block(text: str) -> str:
-    """`text` without a balanced managed rules block (unchanged when absent or unbalanced)."""
-    start = text.find(BLOCK_BEGIN)
-    stop = text.find(BLOCK_END, start + 1) if start != -1 else -1
-    if start == -1 or stop == -1:
-        return text
-    return text[:start] + text[stop + len(BLOCK_END):]
+    """`text` without its managed rules block (unchanged when there is none)."""
+    span = find_block(text, BLOCK_BEGIN, BLOCK_END)[0]
+    return text if span is None else text[:span[0]] + text[span[1]:]
 
 
 def plan_docs(agents: str | None, claude: str | None, force: bool
@@ -969,6 +965,8 @@ def plan_docs(agents: str | None, claude: str | None, force: bool
         return agents_new, CLAUDE_MD, conflicts
     if _norm_md(claude) == _norm_md(CLAUDE_MD):
         return agents_new, claude, conflicts
+    if problem := find_block(claude, BLOCK_BEGIN, BLOCK_END)[1]:  # nothing to move safely
+        return agents_new, claude, conflicts + [f"CLAUDE.md: {problem}; fix by hand"]
     lines = _strip_block(claude).replace("\r\n", "\n").split("\n")
     residual = "\n".join(ln for ln in lines if ln.strip() != "@AGENTS.md").strip()
     if not residual:
@@ -976,15 +974,18 @@ def plan_docs(agents: str | None, claude: str | None, force: bool
     if not force:
         return agents_new, claude, conflicts + ["CLAUDE.md: holds content; --force moves it "
                                                 "into AGENTS.md"]
-    idx = agents_new.find(BLOCK_BEGIN)
-    if idx == -1:
-        before, rest = agents_new, ""
-    else:
-        before, rest = agents_new[:idx], agents_new[idx:]
-    eol = _eol(agents_new, max(idx, 0))
+    span = find_block(agents_new, BLOCK_BEGIN, BLOCK_END)[0]
+    idx = len(agents_new) if span is None else span[0]
+    before, rest = agents_new[:idx], agents_new[idx:]
+    eol = _eol(agents_new, idx)
     head = before.rstrip("\r\n") + eol * 2 if before.strip() else ""
     tail = eol * 2 + rest if rest else eol
     return head + residual.replace("\n", eol) + tail, CLAUDE_MD, conflicts
+
+
+def _native(text: str) -> bytes:
+    """The bytes `Path.write_text` would write: this platform's line endings."""
+    return text.replace("\n", os.linesep).encode("utf-8")
 
 
 def _lf(data: bytes) -> bytes:
@@ -1063,7 +1064,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         else:
             state = f"already written: {', '.join(writes.done) or 'no whole file'}"
             if writes.now is not None:
-                state += f"; {writes.now} may be partly written"
+                state += f"; {writes.now} may be incomplete"
         print(f"apipe install: {where}: {exc.strerror or exc}; {state}. Fix that and run the "
               "install again.", file=sys.stderr)
         return 2
@@ -1194,6 +1195,10 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         planned += [f".apipe/pipeline/{n}" for n in vendored_stale(target)]
     if blocked := _preflight(target, planned):
         return refuse(blocked)
+    if broken := [c for c in c3 if c.endswith("fix by hand")]:  # --force cannot tell what to take
+        for c in broken:
+            print(f"apipe install: {c}; nothing was written", file=sys.stderr)
+        return 1
     if conflicts and not force:
         print("refusing to overwrite (use --force):", file=sys.stderr)
         for c in conflicts:
@@ -1217,8 +1222,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         print(f"{verb} {label}")
         if not dry_run:
             with writes(path.relative_to(target).as_posix()):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(_dump(data), encoding="utf-8")
+                atomic_write(path, _native(_dump(data)))
     for before_md, new_md, label, name in (
             (agents_before, agents_md, "AGENTS.md rules block", "AGENTS.md"),
             (md_before, claude_md, "CLAUDE.md (@AGENTS.md)", "CLAUDE.md")):
@@ -1228,7 +1232,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
             print(f"{verb} {label}")
             if not dry_run:
                 with writes(name):
-                    (target / name).write_bytes(new_md.encode("utf-8"))
+                    atomic_write(target / name, new_md.encode("utf-8"))
     changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
@@ -1245,8 +1249,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         if not dry_run:
             for rel in changed_skills:
                 try:
-                    (target / rel).parent.mkdir(parents=True, exist_ok=True)
-                    (target / rel).write_bytes(sfiles[rel][0])
+                    atomic_write(target / rel, sfiles[rel][0])
                     writes.done.append(rel)
                 except OSError as exc:  # what planning cannot see (a lock, an ACL, a full disk)
                     unwritten.add(rel)
@@ -1269,8 +1272,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
                 for rel in changed:
                     with writes(rel):
                         dest = target / rel
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_bytes(dfiles[rel][0])
+                        atomic_write(dest, dfiles[rel][0])
                         src = _design_source(root, rel)
                         if src.is_file() and (os.access(src, os.X_OK)
                                               or dfiles[rel][0].startswith(b"#!")):
@@ -1293,7 +1295,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
                     raw = manifest_path.read_bytes()
                     out = (vendored_new.replace("\n", "\r\n") if b"\r\n" in raw
                            else vendored_new)
-                    manifest_path.write_bytes(out.encode("utf-8"))
+                    atomic_write(manifest_path, out.encode("utf-8"))
         else:
             print("unchanged .apipe/pipeline.yaml vendored list")
         if attrs_new != attrs_raw:
@@ -1301,7 +1303,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
             if not dry_run:
                 # the original bytes stay an unchanged prefix of the new text
                 with writes(".gitattributes"):
-                    attrs_path.write_bytes(attrs_new.encode("utf-8"))
+                    atomic_write(attrs_path, attrs_new.encode("utf-8"))
         else:
             print("unchanged .gitattributes")
     if pinned_gates:
@@ -1328,8 +1330,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
             print(f"{verb} .github/workflows/pipeline.yml")
             if not dry_run:
                 with writes(".github/workflows/pipeline.yml"):
-                    workflow_path.parent.mkdir(parents=True, exist_ok=True)
-                    workflow_path.write_text(workflow, encoding="utf-8")
+                    atomic_write(workflow_path, _native(workflow))
     else:
         if not dry_run and proposal_would_write(target, force=force):
             with writes(".apipe/pipeline.yaml.proposed"):
@@ -1350,9 +1351,8 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         print(f"{verb} .apipe/station.json (station {now['version']})")
         if not dry_run:
             with writes(su.STATION_FILE.as_posix()):
-                (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
-                (target / su.STATION_FILE).write_text(su.record_text(root, skills=skills),
-                                                      encoding="utf-8")
+                atomic_write(target / su.STATION_FILE,
+                             _native(su.record_text(root, skills=skills)))
     if not dry_run:
         if root is not None:
             print(f"next: set {HOME_VAR} to this agentic-pipeline checkout in the shell profile "
@@ -1704,7 +1704,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"gate ladder file differs: .apipe/pipeline/{n}")
     if not (target / ".apipe" / "pipeline.yaml").is_file():
         findings.append(".apipe/pipeline.yaml missing (review .apipe/pipeline.yaml.proposed)")
-    if agents_md is None or BLOCK_BEGIN not in agents_md or BLOCK_END not in agents_md:
+    if agents_md is None or find_block(agents_md, BLOCK_BEGIN, BLOCK_END)[0] is None:
         findings.append("AGENTS.md rules block missing")
     elif rules_block() not in agents_md:
         findings.append("AGENTS.md rules block differs from this version")

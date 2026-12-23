@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from agentic_pipeline import guard_hook, install_claude
+from agentic_pipeline.agent_render import atomic_write
 from agentic_pipeline.cli import main
 from agentic_pipeline.init import propose_manifest_yaml
 
@@ -18,6 +19,7 @@ AGENTS = install_claude.AGENTS_DIR
 SCRIPT = install_claude.IMPECCABLE_SCRIPT
 WORKFLOW = ".github/workflows/pipeline.yml"
 BEGIN, END = install_claude.BLOCK_BEGIN, install_claude.BLOCK_END
+OLD_BLOCK = f"{BEGIN}\nold rules\n{END}\n"
 ROOT = os.name != "nt" and os.geteuid() == 0
 
 needs_permissions = pytest.mark.skipif(ROOT, reason="root reads and writes everything")
@@ -272,20 +274,123 @@ def test_an_installed_target_with_every_file_read_only_installs_again(target, ca
 # --- requirement 2: a write that fails halfway ------------------------------------------
 
 
+def fail_replace(monkeypatch, name: str) -> None:
+    """The last step of every write fails for files called `name`."""
+    real = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == name:
+            raise PermissionError(13, "Permission denied", str(src))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.parametrize("rel", ["AGENTS.md", ".apipe/pipeline/run_gate.py",
+                                 f"{AGENTS}/planner.md"])
+def test_a_failed_write_leaves_the_old_bytes(target, capsys, monkeypatch, rel):
+    assert install(target) == 0
+    path = target / rel
+    path.write_bytes(b"# mine\n")
+    fail_replace(monkeypatch, path.name)
+    capsys.readouterr()
+    assert install(target, "--force") == 2
+    assert f"{target.resolve() / rel}: Permission denied" in capsys.readouterr().err
+    assert path.read_bytes() == b"# mine\n" and not list(target.rglob("*.tmp"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to replace a file held open")
+def test_a_file_held_open_is_a_clean_refusal(target, capsys):
+    path = target / "AGENTS.md"
+    path.write_bytes(b"# mine\n")
+    with path.open("rb"):
+        assert install(target) == 2
+    err = capsys.readouterr().err
+    assert str(path.resolve()) in err and "Traceback" not in err
+    assert path.read_bytes() == b"# mine\n" and not list(target.rglob("*.tmp"))
+    assert install(target) == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX modes and symlinks")
+def test_a_replaced_file_keeps_its_mode_and_a_link_stays_a_link(target):
+    real = target / "docs-agents.md"
+    real.write_bytes(b"# mine\n")
+    real.chmod(0o640)
+    (target / "AGENTS.md").symlink_to(real.name)
+    assert install(target) == 0
+    assert (target / "AGENTS.md").is_symlink()
+    assert real.stat().st_mode & 0o777 == 0o640
+    assert BEGIN.encode() in real.read_bytes()
+
+
+@needs_permissions
+def test_the_writer_refuses_a_read_only_file(tmp_path):
+    path = tmp_path / "f"
+    path.write_bytes(b"old")
+    path.chmod(0o444)
+    try:
+        with pytest.raises(PermissionError) as raised:
+            atomic_write(path, b"new")
+    finally:
+        path.chmod(0o644)
+    assert raised.value.filename == str(path)
+    assert path.read_bytes() == b"old" and list(tmp_path.iterdir()) == [path]
+
+
+# --- the block markers count only as whole lines ----------------------------------------
+
+QUOTED = {
+    "in-prose": f"The block starts with `{BEGIN}` and ends with {END} here.\nkeep\n\n",
+    "in-a-sentence-start": f"{BEGIN} is the marker.\nkeep\n\n",
+    "in-a-fence": f"```md\n{BEGIN}\nexample\n{END}\n```\nkeep\n\n",
+    "in-a-long-fence": f"~~~~\n~~~\n{BEGIN}\n~~~~\nkeep\n\n",
+    "after-a-stray-fence": "```\nkeep\n\n",
+}
+
+
+@pytest.mark.parametrize("head", QUOTED.values(), ids=QUOTED)
+def test_force_keeps_a_quoted_marker_and_the_text_after_it(target, head):
+    path = target / "AGENTS.md"
+    path.write_bytes((head + OLD_BLOCK + "tail\n").encode("utf-8"))
+    assert install(target, "--force") == 0
+    assert path.read_bytes() == head.encode("utf-8") + block("\n") + b"tail\n"
+    assert install(target) == 0
+
+
+@pytest.mark.parametrize("name", ["in-prose", "in-a-fence"])
+def test_a_quoted_marker_alone_is_not_a_block(target, name):
+    path = target / "AGENTS.md"
+    path.write_bytes(QUOTED[name].encode("utf-8"))
+    assert install(target, "--force") == 0
+    assert path.read_bytes().startswith(QUOTED[name].encode("utf-8"))
+    assert path.read_bytes().endswith(block("\n"))
+
+
+@pytest.mark.parametrize("text,says", [
+    (OLD_BLOCK + "mine\n" + OLD_BLOCK, "repeated on lines 1, 3, 5, 7"),
+    (f"mine\n{END}\n", "unbalanced"),
+    (f"{BEGIN}\nmine\n", "unbalanced"),
+    (f"{END}\nmine\n{BEGIN}\n", "unbalanced"),
+], ids=["two-blocks", "end-without-begin", "begin-without-end", "reversed"])
+@pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
+@pytest.mark.parametrize("extra", [(), ("--force",)], ids=["plain", "force"])
+def test_untrustworthy_markers_stop_the_install(target, capsys, name, text, says, extra):
+    (target / name).write_bytes(text.encode("utf-8"))
+    before = tree(target)
+    assert install(target, *extra) == 1
+    err = capsys.readouterr().err
+    assert f"{name}: " in err and says in err and "fix by hand" in err, err
+    assert tree(target) == before
+
+
 @pytest.mark.parametrize("fails,done,not_done", [
     ("CLAUDE.md", [".claude/settings.json", ".mcp.json", "AGENTS.md"], ".apipe/station.json"),
     ("run_gate.py", ["AGENTS.md", "CLAUDE.md", ".claude/agents/"], ".apipe/station.json"),
 ], ids=["a-single-file", "in-the-gate-ladder"])
 def test_a_write_that_fails_halfway_names_the_path_and_what_was_written(
         target, capsys, monkeypatch, fails, done, not_done):
-    real = Path.write_bytes
-
-    def write_bytes(self, data):
-        if self.name == fails and target.resolve() in self.parents:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self, data)
-
-    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    real = os.replace
+    fail_replace(monkeypatch, fails)
     assert install(target) == 2
     err = capsys.readouterr().err
     assert f"{fails}: Permission denied" in err and "Traceback" not in err
@@ -294,20 +399,16 @@ def test_a_write_that_fails_halfway_names_the_path_and_what_was_written(
         assert rel in written
     assert not_done not in written
     assert not (target / not_done).exists()
+    assert not list(target.rglob("*.tmp"))
+    monkeypatch.setattr(os, "replace", real)
+    assert install(target) == 0, capsys.readouterr().err  # no partial file is in the way
 
 
 def test_the_failure_message_does_not_name_a_file_that_was_kept(target, capsys, monkeypatch):
     proposal = target / ".apipe" / "pipeline.yaml.proposed"
     proposal.parent.mkdir()
     proposal.write_bytes(b"mine\n")
-    real = Path.write_text
-
-    def write_text(self, *args, **kwargs):
-        if self.name == "station.json":
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "write_text", write_text)
+    fail_replace(monkeypatch, "station.json")
     assert install(target) == 2
     written = capsys.readouterr().err.split("already written: ", 1)[1]
     assert "AGENTS.md" in written and "pipeline.yaml.proposed" not in written
@@ -315,9 +416,6 @@ def test_the_failure_message_does_not_name_a_file_that_was_kept(target, capsys, 
 
 
 # --- requirement 3: line endings --------------------------------------------------------
-
-OLD_BLOCK = f"{BEGIN}\nold rules\n{END}\n"
-
 
 def block(eol: str) -> bytes:
     return install_claude.rules_block().replace("\n", eol).encode("utf-8")
@@ -479,8 +577,7 @@ def test_an_invalid_manifest_stops_the_doctor_before_the_workflow_comparison(tar
 
 # --- upgrade and the shipped sentence ---------------------------------------------------
 
-ENFORCEMENT = ("The enforcement applies where the guard hook is active and where CI runs "
-               "the gates.")
+ENFORCEMENT = "The guard hook (where active) and the gates (in CI) enforce the rules."
 
 
 def test_the_rules_block_says_where_the_rules_are_enforced():

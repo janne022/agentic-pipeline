@@ -12,8 +12,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 5e8991ba356d src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 3a94bab068ed src/agentic_pipeline/install_claude.py
-fingerprint: sha256:ef8ea1d82c15f0a8dcf03f6c3fd9b2da23caeca881ad7830512b6faa2bc33c92
+  - ec3e995924ae src/agentic_pipeline/install_claude.py
+fingerprint: sha256:f12515222606f9c932be1443d4693f343aa82a2a6a19b9c3680ca59fcafbeeff
 ---
 
 # Install the Claude Code mode on another repo
@@ -541,7 +541,14 @@ and `--dry-run`, when a target cannot be used. The message names the path.
 
 A write can still fail after that (a lock, an ACL Python cannot read, a full
 disk). The install then exits 2 and names the path, what was already written and
-what may be partly written; run it again once the cause is fixed.
+what may be incomplete; run it again once the cause is fixed. Each file is
+replaced through a temporary file beside it, so it holds its old or its new
+bytes, never a part; its mode and a symlink to it stay (a hard link does not).
+
+The markers of the rules block count only as whole lines outside a code fence, so
+a marker quoted in your text is left alone. Two blocks, or a begin or end marker
+without the other, stop the install with exit 1, also with `--force`; fix the
+file by hand.
 
 `.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
 again": an edited one is kept and named, `--force` replaces it.
@@ -619,7 +626,15 @@ or forces.
 Re-installing writes guard-protected files, so run it yourself, outside the
 Claude session: `apipe install claude --force --repo <repo>`. Without `--force`
 a rules block or workflow that the new version renders differently is a conflict
-and nothing is written. `--apply` runs
+and nothing is written.
+
+`--force` does not tell an old version from a change you made on purpose: it also
+replaces your own edits to the generated workflow, the role files and the gate
+files (and the rest under "Overwrite rules"). To see them first, run the same
+command with `--dry-run` without `--force`, which lists each conflict; or commit
+before you run it and read `git diff` afterwards.
+
+`--apply` runs
 it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
 (exit 3, command printed instead).
 

@@ -15,6 +15,7 @@ import unicodedata
 from pathlib import Path, PurePath
 from typing import Callable
 
+from .agent_render import atomic_write
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
 from .init_skips import vendored_dirs, walk
 from .manifest import DEFAULT_GATE_WHEEL_URL, GateSource, ManifestError, load_validate
@@ -549,7 +550,7 @@ def vendor_pipeline(target_root: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     files = vendored_files()
     for name in vendored_stale(target_root):
-        (out_dir / name).write_bytes(files[name])
+        atomic_write(out_dir / name, files[name])
     return [out_dir / name for name in files]
 
 
@@ -582,7 +583,7 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     path = Path(repo_root) / ".gitignore"
     data = gitignore_update(repo_root)
     if data is not None:
-        path.write_bytes(data)
+        atomic_write(path, data)
     return path
 
 
@@ -645,7 +646,7 @@ def _replace_unchanged(path: Path, new: bytes, is_station: Callable[[bytes], boo
         if not force and not is_station(old):
             return False
     if not dry_run:
-        path.write_bytes(new)
+        atomic_write(path, new)
     return True
 
 
@@ -718,8 +719,7 @@ def _pr_template_path(repo_root: Path) -> Path:
 def write_pr_template(repo_root: Path) -> Path:
     """Write the current template, over whatever is there."""
     out = _pr_template_path(repo_root)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(_pr_template_text(), encoding="utf-8", newline="\n")
+    atomic_write(out, _pr_template_text().encode("utf-8"))
     return out
 
 

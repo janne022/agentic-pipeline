@@ -20,6 +20,7 @@ holds non-canonical agents such as `designer`.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -250,26 +251,33 @@ def _new_file_mode(directory: Path) -> int:
         os.unlink(probe)
 
 
-def _atomic_write(target: Path, text: str) -> None:
-    """Replace `target` through a temp file in its directory; a symlink stays one."""
-    real = Path(os.path.realpath(target))
-    real.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
+def atomic_write(target: Path, data: bytes) -> None:
+    """Replace `target` through a temp file in its directory, so it holds the old bytes or
+    the new ones, never a part. A symlink stays one, the mode stays, a read-only file is
+    refused. An OSError names `target`, not the temp file."""
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(text.encode("utf-8"))
+        real = Path(os.path.realpath(target))
+        real.parent.mkdir(parents=True, exist_ok=True)
         try:
             mode = os.stat(real).st_mode & 0o7777
         except FileNotFoundError:
-            mode = _new_file_mode(real.parent)
-        os.chmod(tmp, mode)
-        os.replace(tmp, real)
-    except BaseException:
+            mode = None
+        if mode is not None and not os.access(real, os.W_OK):  # a replace would pass it
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
         try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.chmod(tmp, _new_file_mode(real.parent) if mode is None else mode)
+            os.replace(tmp, real)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror, str(target)) from exc
 
 
 def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str], list[str]]:
@@ -300,7 +308,7 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
             return [], conflicts
         target.mkdir(parents=True, exist_ok=True)
         for n, t in changes.items():
-            (target / n).write_bytes(t.encode("utf-8"))
+            atomic_write(target / n, t.encode("utf-8"))
         for n in deletions:
             (target / n).unlink()
         return [str(target / n) for n in changes] + [f"{target / n} (removed)" for n in deletions], []
@@ -324,7 +332,7 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
             del agents[n]
         data["agent"] = agents
         data.setdefault("$schema", "https://opencode.ai/config.json")
-        _atomic_write(target, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        atomic_write(target, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
         return [f"{target}: agent.{n}" for n in changes_o + drops], []
     text = _read(target) or ""
     before, block, after = _codex_split(text)
