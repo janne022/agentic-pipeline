@@ -13,6 +13,18 @@ from . import ci_admission
 from ._controller_base import CI_STATES, ControllerError, _now_iso
 
 
+MAX_RECORDED_CHECKS = 100
+
+
+def _recorded_checks(checks: Any) -> dict[str, Any]:
+    """The check runs of a receipt as the journal keeps them: name, status and conclusion, bounded and redacted."""
+    from .ci_verdict import _NAME_TOKEN
+
+    rows = [{k: _NAME_TOKEN.sub("[redacted]", str(row[k]))[:200] for k in ("name", "status", "conclusion")
+             if row.get(k) is not None} for row in checks if isinstance(row, dict)]
+    return {"checks": rows[:MAX_RECORDED_CHECKS], "checks_total": len(rows)}
+
+
 class _CIMixin:
     """CI admission, CI observation and CI notification methods."""
 
@@ -68,16 +80,21 @@ class _CIMixin:
                     "diagnostic": _safe_error(Exception(str(found.get("diagnostic") or ""))),
                     "unrecognised_error": found.get("unrecognised_error") is True}
         key = f"observe-ci:{feature_id}:{head}:{state}:{feature['revision']}"
+        details: dict[str, Any] = {"observer_receipt_state": state}
+        # #747: what the reviewer is shown. Only for the feature's head: an ignored stale-head notification keeps
+        # its revision and therefore its key, so its payload must not change with the check runs.
+        if head == feature["head_sha"] and isinstance(receipt.get("checks"), (list, tuple)):
+            details |= _recorded_checks(receipt["checks"])
         if state == "failed":
             res = self.process_ci_notification(feature_id, head_sha=head, ci_state="FAILED", idempotency_key=key,
-                                               details={"observer_receipt_state": state})
+                                               details=details)
             return {"admitted": False, "observed_state": state, "result": res}
         if self.ci_admission_authority is None:
             self.ci_admission_authority = ci_admission.CIAdmissionAuthority()
         run_id = f"observe-{uuid.uuid4().hex}"
         res = self.process_ci_notification(
             feature_id, head_sha=head, ci_state="SUCCESS", idempotency_key=key,
-            details={"observer_receipt_state": state}, ci_receipt=receipt, ci_run_id=run_id,
+            details=details, ci_receipt=receipt, ci_run_id=run_id,
             ci_credential=self.ci_admission_authority.issue(run_id, head))
         return {"admitted": not res.get("ignored", False), "observed_state": state, "result": res}
 

@@ -87,7 +87,7 @@ def _comment(body: str, login: str = "janne022", ident: int = 1) -> dict:
 
 
 class _NoVerdictQA:
-    def review(self, feature_id, *, head_sha, pr_number):
+    def review(self, feature_id, *, head_sha, pr_number, prompt=None):
         return {"verdict": "DEFECTS_FOUND", "no_verdict": "reviewer did not complete"}
 
 

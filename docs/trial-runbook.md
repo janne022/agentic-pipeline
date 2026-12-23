@@ -114,6 +114,23 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   otherwise. Run the belt from a station outside the feature's worktree, or the reviewer is refused. Workers
   still load the worktree's settings, hooks, agents, skills and `CLAUDE.md`, so what one worker writes there
   reaches the next. Details: `docs/portable-lifecycle-contract.md`.
+- **What the reviewer gets and cannot do (#747).** For the exact head the belt puts
+  into its prompt: the approved contract; each milestone's current verification
+  evidence (layer, environment, case ids, exit code); the last CI result the
+  controller recorded for the head (state, and up to 100 check runs; commit
+  statuses are not listed); the changed files and `git diff <base>...<head>`
+  against the feature's base commit; and for a targeted review the defects the
+  repair answers. All of it comes from the controller and git, not from the
+  worker's report or the pull request text, and is marked as data. A part that is
+  missing, unreadable or of another head or contract is named as missing. The
+  reviewer can only read files in the worktree (`Read`, `Grep`, `Glob`): no shell,
+  no tests, no gates, no `gh`, so it verifies nothing by running it, and green CI
+  in the prompt says only what those checks ran. The prompt is one command-line
+  argument of at most 131071 UTF-8 bytes. File diffs that do not fit are left out
+  whole, the smallest being kept first, and each is named with its size for the
+  reviewer to read in the worktree (it then sees the file, not the change). The
+  rest is never cut: when it does not fit, the run stops with `owner_decision`
+  (`prompt_too_large`) before a reviewer starts and without counting a try.
 - **Repair after QA defects (#746).** When final QA records defects, the run starts
   one repair worker under a repair lease, records the pushed new head with
   `record_repair`, verifies every milestone again, waits for CI on the new head and

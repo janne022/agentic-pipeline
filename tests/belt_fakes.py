@@ -138,6 +138,11 @@ class FakeController:
         return self._leave("get_product_direction",
                            {"feature_id": feature_id, "required": required, "state": self.product_direction})
 
+    def review_evidence(self, feature_id: str, *, head_sha: str) -> dict[str, Any]:
+        self._enter("review_evidence", {"head_sha": head_sha}, feature_id)
+        return self._leave("review_evidence", {"base_sha": HEAD_1, "contract": dict(self.feature["contract"]),
+                                               "milestones": [], "ci": None, "targeted": False, "repair": None})
+
     def list_events(self, feature_id: str) -> list[dict[str, Any]]:
         self._enter("list_events", {}, feature_id)
         return self._leave("list_events", list(self.journal))
@@ -561,7 +566,8 @@ class FakeQA:
         self.verdicts = list(verdicts or ["APPROVED"])
         self.reviews = 0
 
-    def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
+    def review(self, feature_id: str, *, head_sha: str, pr_number: int,
+               prompt: str | None = None) -> dict[str, Any]:
         self.reviews += 1
         verdict = self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
         defects = [] if verdict == "APPROVED" else [{"defect_id": "D1", "description": "missing case"}]

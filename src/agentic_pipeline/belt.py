@@ -119,7 +119,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from . import agent_render, ci_events, testing_contracts, verify_sequence
-from .belt_prompt import worker_prompt
+from .belt_prompt import ReviewPromptTooLarge, review_prompt, worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
 from .controller import Controller, ControllerError, demanding_roots
 from .mergeprovenance import ControllerReview
@@ -168,6 +168,29 @@ def git_changed_paths(worktree: Path, old_head: str, new_head: str) -> list[str]
          "--ignore-submodules=none", "--name-only", "-z", old_head, new_head, "--"],  # g0:allow:secrets git flag, not a credential
         cwd=worktree, capture_output=True, check=True, timeout=120)
     return sorted({os.fsdecode(p) for p in out.stdout.split(b"\0") if p})
+
+
+def git_review_diff(worktree: Path, base: str, head: str) -> list[dict] | None:
+    """The reviewer's diff (#747): ``{path, diff, binary}`` per file of ``base...head``; None when it cannot be read."""
+    if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+        return None
+    diff = ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-renames", "--no-ext-diff",
+            "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none"]
+
+    def read(*tail: str) -> bytes:
+        return subprocess.run(["git", "--no-replace-objects", *diff, *tail], cwd=worktree, capture_output=True,
+                              check=True, timeout=120).stdout
+
+    spec = f"{base}...{head}"
+    try:
+        out = []
+        for raw in filter(None, read("--name-only", "-z", spec, "--").split(b"\0")):
+            patch = read(spec, "--", os.fsdecode(raw))
+            out.append({"path": raw.decode("utf-8", "replace"), "diff": patch.decode("utf-8", "replace"),
+                        "binary": b"\nBinary files " in patch})
+        return out
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _defect_refs(defects: list) -> list[str]:
@@ -1722,11 +1745,20 @@ class Belt:
         tries = tried["tries"] if tried.get("head") == head else 0
         if tries >= REVIEW_TRIES:
             return self._no_verdict_stop(head, tries, tried["why"])
+        try:  # before the try is counted: a prompt that cannot fit starts no reviewer
+            prompt = self._review_prompt(head, pr)
+        except ReviewPromptTooLarge as exc:
+            return self._stop(
+                "owner_decision", None,
+                f"review prompt too large: {exc.size} bytes without any file diff; a command-line argument is "
+                f"limited to {PROMPT_LIMIT_BYTES} bytes",
+                "review and merge this PR outside the belt, or approve a shorter contract",
+                {"stop": "prompt_too_large", "bytes": exc.size, "limit": PROMPT_LIMIT_BYTES})
         # counted before the reviewer starts: a belt killed while it runs has used a try
         self.st["no_verdict"] = {"head": head, "tries": tries + 1,
                                  "why": "a reviewer run was started and did not report back"}
         self._save()
-        r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
+        r = self.qa.review(self.fid, head_sha=head, pr_number=pr, prompt=prompt)
         self._record_usage(r.get("usage"), f"review:{r.get('run_id') or head}", FINAL_QA_KEY)
         if r.get("harness_limit"):  # #684: a refusing harness is not a review and does not use up a try
             limit = str(r["harness_limit"])
@@ -1746,6 +1778,17 @@ class Belt:
             defects=r.get("defects") or None, review_content=r.get("review_content", ""),
             expected_revision=f["revision"], idempotency_key=self._key("review", head, f["revision"]))
         return None
+
+    def _review_prompt(self, head: str, pr: int) -> str:
+        """#747: the controller's evidence and git's diff for `head`, never the worker's report or the PR text."""
+        evidence = self.ctl.review_evidence(self.fid, head_sha=head)
+        try:
+            at_head = self.at_head(self.project, head)
+        except (OSError, subprocess.SubprocessError):
+            at_head = None
+        evidence = {**evidence, "diff": git_review_diff(self.project, evidence.get("base_sha"), head),
+                    "worktree_at_head": at_head}
+        return review_prompt(self.fid, head_sha=head, pr_number=pr, evidence=evidence, limit=PROMPT_LIMIT_BYTES)
 
     def _signature_stop(self, f: dict) -> RunResult | None:
         """#794: the belt cannot sign. Where a signed verdict is demanded it stops before a reviewer starts."""
