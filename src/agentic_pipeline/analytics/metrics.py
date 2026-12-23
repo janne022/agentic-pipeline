@@ -11,6 +11,8 @@ from .events import Event, timestamp
 from .query import Filter, cases, matches
 
 PATTERN_KINDS = ("finding", "refusal", "failure", "stop", "intervention", "ci", "misuse")
+# findings that nobody labelled have neither a station nor a class: they are counted apart, not as a pattern
+UNLABELLED = ("unlabelled", "unclassified")
 THRESHOLD = 3
 WINDOW_DAYS = 30
 
@@ -34,7 +36,19 @@ def blame(events: list[Event], f: Filter, count: Counter, among: list[Event] | N
     return {w: count(f.but(attribution=w), among) for w in who}
 
 
-def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
+def not_recorded(events: list[Event], name: str, controller_read: bool) -> list[str]:
+    """The columns of a station whose 0 means that nothing records it, not that it did not happen."""
+    out: list[str] = []
+    if not any(matches(e, Filter(station=name, flow=True)) for e in events):
+        out += ["entered", "passed", "sent_back", "time"]
+    if not controller_read:
+        out += ["repairs", "interventions"]
+        if not any(matches(e, Filter(station=name, kind="stop,refusal")) for e in events):
+            out.append("stops")
+    return out
+
+
+def stations(events: list[Event], base: Filter, count: Counter, controller_read: bool) -> list[dict]:
     rows = [e for e in events if matches(e, base)]
     present = {run_trace.base_station(e.station) for e in rows}
     present |= {run_trace.base_station(e.found_at) for e in rows if e.found_at and e.found_at != "post-merge"}
@@ -62,6 +76,7 @@ def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
             "sent_back_rate": count.share(sent_back, entered),
             "found_here": count(base.but(kind="finding", found_at=name), rows),
             "blamed": count(here.but(kind="finding"), mine),
+            "blamed_by_attribution": blame(events, here.but(kind="finding"), count, mine),
             "escaped": count(late, mine),
             "escaped_found_at": {w: count(late.but(found_at=w), mine) for w in where},
             "escaped_by_attribution": blame(events, late, count, mine),
@@ -69,6 +84,7 @@ def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
             "repairs": count(here.but(kind="repair"), mine),
             "stops": count(here.but(kind="stop,refusal"), mine),
             "time": time,
+            "not_recorded": not_recorded(events, name, controller_read),
         })
     return out
 
@@ -98,6 +114,8 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
         if e.kind not in PATTERN_KINDS or not e.key or (e.kind == "ci" and e.outcome != "sent-back"):
             continue
         group = (run_trace.base_station(e.station), e.kind, e.key)
+        if e.kind == "finding" and e.station == run_trace.UNKNOWN_STATION and e.key in UNLABELLED:
+            continue
         history.setdefault(group, []).append(e)
         if matches(e, current):
             groups.setdefault(group, []).append(e)
@@ -129,7 +147,10 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
         (found if units["count"] >= threshold else below).append(entry)
     for entries in (found, below):
         entries.sort(key=lambda x: (-x["units"]["count"], -x["events"]["count"], x["id"]))
+    unlabelled = {key: count(current.but(station=run_trace.UNKNOWN_STATION, kind="finding", key=key), events)
+                  for key in UNLABELLED}
     return {"window": {"since": start, "until": end}, "previous_window": {"since": before, "until": start},
+            "without_label": unlabelled,
             "without_time": count(Filter(kind=",".join(PATTERN_KINDS), undated=True), events),
             "threshold": threshold, "patterns": found, "not_enough_evidence": below}
 

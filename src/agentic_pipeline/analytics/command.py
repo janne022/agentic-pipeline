@@ -112,6 +112,7 @@ class Session:
         if args.command == "refresh":
             index.refresh(self.repo, self.readers)
         self.data = index.ensure(self.repo, self.readers)
+        self.data.refreshed = self.data.refreshed or args.command == "refresh"
 
     def command(self, f: query.Filter) -> str:
         words = ["apipe", "analytics", "list", *f.flags()]
@@ -177,7 +178,8 @@ def _record(e: Event) -> dict:
 
 def cmd_stations(s: Session) -> int:
     base = query.Filter(since=_time(s.args.since), until=_time(s.args.until, end=True))
-    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command))
+    controller_read = any(x["name"] == "controller" and x["status"] in ("ok", "partial") for x in s.data.sources)
+    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), controller_read)
     if s.args.as_json:
         _dump({**s.envelope(), "stations": rows})
         return 0
@@ -187,24 +189,35 @@ def cmd_stations(s: Session) -> int:
         return 0
     for row in rows:
         rate = row["sent_back_rate"]
+        absent = row["not_recorded"]
+
+        def number(name: str) -> str:
+            value = row[name]["count"]
+            return "-" if name in absent and not value else str(value)
+
         share = "-" if rate["share"] is None else f"{rate['share']:.0%}"
-        line = (f"{row['station']}: entered {row['entered']['count']}, passed {row['passed']['count']}, sent back "
-                f"{row['sent_back']['count']} ({share}, n={rate['n']['count']}), found here "
-                f"{row['found_here']['count']}, blamed {row['blamed']['count']}, escaped {row['escaped']['count']}, repairs {row['repairs']['count']}, "
-                f"stops {row['stops']['count']}, interventions {row['interventions']['count']}")
+        line = (f"{row['station']}: entered {number('entered')}, passed {number('passed')}, sent back "
+                f"{number('sent_back')} ({share}, n={rate['n']['count']}), found here {number('found_here')}, "
+                f"blamed {number('blamed')}, escaped {number('escaped')}, repairs {number('repairs')}, "
+                f"stops {number('stops')}, interventions {number('interventions')}")
         if row["time"]:
             line += (f", time median {row['time']['median_s']}s p90 {row['time']['p90_s']}s "
                      f"n={row['time']['n']['count']}")
         out.append(line)
+        if row["blamed_by_attribution"]:
+            out.append(f"    blamed, {_blamed(row['blamed_by_attribution'])}")
         if row["escaped_by_attribution"]:
             out.append(f"    escaped, {_blamed(row['escaped_by_attribution'])}")
         opened = [(name.replace("_", " "), row[name]) for name in
                   ("entered", "passed", "sent_back", "found_here", "blamed", "escaped", "repairs", "stops", "interventions")]
         opened += [(f"escaped, found at {where}", value) for where, value in row["escaped_found_at"].items()]
+        opened += [(f"blamed, placed by {who}", value) for who, value in row["blamed_by_attribution"].items()]
         opened += [(f"escaped, blamed by {who}", value) for who, value in row["escaped_by_attribution"].items()]
         if row["time"]:
             opened.append(("timed", row["time"]["n"]))
         out += [f"    {name} {value['count']}: {value['list']}" for name, value in opened if value["count"]]
+    if any(row["not_recorded"] for row in rows):
+        out.append("- means that no source that was read records it; it is not a zero")
     _print(out)
     return 0
 
@@ -264,6 +277,9 @@ def cmd_patterns(s: Session) -> int:
     if result["without_time"]["count"]:
         out.append(f"{result['without_time']['count']} cases have no recorded time and are in no window: "
                    f"{result['without_time']['list']}")
+    for key, value in result["without_label"].items():
+        if value["count"]:
+            out.append(f"{value['count']} findings in the window are {key} and in no pattern: {value['list']}")
     never = result["never_fired"]["refusal_codes"]
     if never["codes"] is None:
         out.append(f"never fired: unknown, {never['note']}")
@@ -290,7 +306,10 @@ def cmd_list(s: Session) -> int:
     for case in shown:
         if f.distinct:
             out.append(f"{case[0]} ({len(case[1])} events)")
-            out += [f"    {_line(e)}" for e in case[1]]
+            for e in case[1]:
+                out.append(f"    {_line(e)}")
+                if e.evidence:
+                    out.append(f"        evidence: {e.evidence}")
         else:
             out.append(_line(case))
             if case.evidence:

@@ -10,17 +10,20 @@ covers:
   - tests/test_report_usage.py
   - src/agentic_pipeline/feature_surfaces.py
 file_hashes:
-  - 81b827c867ab src/agentic_pipeline/activity_ledger.py
-  - c7f1691fd92c src/agentic_pipeline/feature_surfaces.py
+  - 98f4d86fc3c7 src/agentic_pipeline/activity_ledger.py
+  - 325311c1509d src/agentic_pipeline/feature_surfaces.py
   - 034f7827e1ac src/agentic_pipeline/usage_report.py
   - 4027016d1bb8 tests/test_activity_ledger.py
   - 573eb13ab005 tests/test_report_usage.py
-fingerprint: sha256:774a92b1b2aa5d426b905d99e77531d13fc2809d9c5a276c2f206ee6369a85dc
+fingerprint: sha256:d535ce83ed516e6c98a2f2f4774ef9c742da7581be7fbde79fccdc31833b0e78
 ---
 
 Records which agent (main session or a named subagent) made each tool call in a Claude Code session, and reports it per session.
 
 # Activity ledger and delegation report
+
+`apipe analytics` reads these files next to the controller database and the review
+findings: [analytics](analytics.md).
 
 ## What it does
 

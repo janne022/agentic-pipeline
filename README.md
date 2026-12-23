@@ -29,6 +29,13 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `advise` | Read-only evidence bundle for a migration or architecture decision. | default |  |
 | `agent doctor` | Check the role config against the manifest. | default |  |
 | `agent init` | Write the rendered role config for a harness. | default |  |
+| `analytics export` | The analytics events as CSV or JSON. | default |  |
+| `analytics list` | The cases behind an analytics number. | default |  |
+| `analytics patterns` | What keeps going wrong, counted by distinct PR or feature. | default |  |
+| `analytics refresh` | Rebuild the derived analytics index from its sources. | default |  |
+| `analytics show` | One recorded case with its links and evidence. | default |  |
+| `analytics stations` | How each station is doing: entered, sent back, defects, repairs, time. | default |  |
+| `analytics trace` | Where a case came from and what happened after. | default |  |
 | `architecture export` | Export the manifest architecture contracts for a target. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `board` | Experimental local controller board. | hermes-only |  |
 | `capabilities` | Report per-harness capabilities from the lifecycle contract table. | internal |  |

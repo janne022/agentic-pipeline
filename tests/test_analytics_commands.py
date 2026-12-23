@@ -227,7 +227,7 @@ def test_an_unlabelled_finding_is_not_lost_from_stations(tmp_path, capsys):
     unknown = next(s for s in run(capsys, tmp_path, "stations")["stations"] if s["station"] == "unknown")
     assert unknown["blamed"]["count"] == 1 and unknown["escaped"]["count"] == 0
     assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
-    assert "unknown: entered 0, passed 0, sent back 0 (-, n=0), found here 0, blamed 1" in capsys.readouterr().out
+    assert "unknown: entered -, passed -, sent back - (-, n=0), found here 0, blamed 1" in capsys.readouterr().out
 
 
 def test_findings_without_a_time_are_in_no_window_and_are_said_so(tmp_path, capsys):
@@ -317,3 +317,34 @@ def test_the_text_of_patterns_prints_the_command_of_every_number(tmp_path, capsy
     text = capsys.readouterr().out
     for number in (pattern["units"], pattern["events"], pattern["previous"], pattern["share"]["n"]):
         assert number["list"] in text
+
+
+def test_unlabelled_findings_are_counted_apart_and_are_no_pattern(tmp_path, capsys):
+    dataset(tmp_path, [1, 2, 3])
+    (tmp_path / "data" / "review-findings" / "labels.jsonl").write_text("", encoding="utf-8")
+    report = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")
+    assert report["patterns"] == [] == report["not_enough_evidence"]
+    assert report["without_label"]["unlabelled"]["count"] == 3
+    for count in counts(report["without_label"]):
+        assert analytics_main([*shlex.split(count["list"])[2:], "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["total"] == count["count"]
+    assert analytics_main(["patterns", "--until", "2026-12-20", "--repo", str(tmp_path)]) == 0
+    assert "3 findings in the window are unlabelled and in no pattern: apipe analytics list" in capsys.readouterr().out
+
+
+def test_what_no_source_records_is_not_shown_as_zero(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    rows = {s["station"]: s for s in run(capsys, tmp_path, "stations")["stations"]}
+    assert {"entered", "repairs", "stops", "interventions"} <= set(rows["worker"]["not_recorded"])
+    assert "entered" not in rows["qa-review"]["not_recorded"], "the dataset records the reviews"
+    assert rows["worker"]["blamed_by_attribution"]["reviewer"]["count"] == 1
+    assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "worker: entered -, passed -, sent back -" in text and "it is not a zero" in text
+    assert "blamed, blame placed by: reviewer 1" in text
+
+
+def test_a_grouped_list_shows_the_evidence_of_each_case(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    assert analytics_main(["list", "--kind", "finding", "--distinct", "unit", "--repo", str(tmp_path)]) == 0
+    assert "evidence: https://github.com/o/r/pull/1" in capsys.readouterr().out
