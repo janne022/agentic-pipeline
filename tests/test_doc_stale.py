@@ -193,16 +193,16 @@ class TestStampLeavesTheTemplateAlone:
         assert p.returncode == 0, p.stdout
         assert "STALE" not in p.stdout
 
-    def test_a_fresh_copy_of_the_template_is_not_broken(self, tmp_path):
+    def test_an_unedited_copy_of_the_template_fails_and_is_not_stamped(self, tmp_path):
+        """Only the template's own path makes a template: a copy is a doc with no code."""
         _template_tree(tmp_path)
         copy = tmp_path / "docs" / "my-feature.md"
         shutil.copy(tmp_path / "docs" / "_template.md", copy)
         p = _run(["docs/my-feature.md", "--stamp"], tmp_path)
-        assert p.returncode == 0, p.stdout
+        assert p.returncode == 1, p.stdout
         assert copy.read_bytes() == (tmp_path / "docs" / "_template.md").read_bytes()
         p = _run(["docs/my-feature.md"], tmp_path)
-        assert p.returncode == 0, p.stdout
-        assert "BROKEN" not in p.stdout
+        assert p.returncode == 1 and "BROKEN" in p.stdout, p.stdout
 
 
 def test_a_crlf_checkout_is_not_stale(tmp_path):
@@ -318,3 +318,38 @@ def test_restamp_replaces_the_file_hashes(tmp_path):
 def test_a_path_that_does_not_exist_fails_the_gate(tmp_path):
     p = _run(["no-such-dir"], tmp_path)
     assert p.returncode != 0
+
+
+def test_a_placeholder_in_covers_does_not_make_a_document_a_template(tmp_path):
+    d = _write(tmp_path)
+    d.write_text(DOC.replace("  - src/demo.py\n", "  - src/demo.py\n  - <path/to/module.py>\n"))
+    assert ds.check_doc(d, str(tmp_path))["state"] == "BROKEN"
+    assert _run(["docs"], tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("args", [["docs"], ["docs", "--stamp"]])
+def test_a_directory_without_documents_fails(tmp_path, args):
+    (tmp_path / "docs" / "sub").mkdir(parents=True)
+    (tmp_path / "docs" / "sub" / "notes.txt").write_text("x")
+    p = _run(args, tmp_path)
+    assert p.returncode != 0
+    assert "no .md file" in p.stderr
+
+
+def test_stamp_over_a_tree_skips_exempt_records(tmp_path):
+    _write(tmp_path)
+    record = tmp_path / "docs" / "releases" / "v1.md"
+    record.parent.mkdir()
+    record.write_text("# v1\n")
+    p = _run(["docs", "--stamp"], tmp_path)
+    assert p.returncode == 0, p.stdout
+    assert "SKIPPED docs" in p.stdout and "record of the past" in p.stdout
+    assert record.read_text() == "# v1\n"
+
+
+def test_stamp_refuses_a_missing_covered_file(tmp_path):
+    d = _write(tmp_path)
+    (tmp_path / "src" / "demo.py").unlink()
+    p = _run(["docs", "--stamp"], tmp_path)
+    assert p.returncode == 1 and "src/demo.py" in p.stdout, p.stdout
+    assert d.read_text() == DOC

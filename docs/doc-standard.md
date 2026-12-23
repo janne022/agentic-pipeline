@@ -31,10 +31,9 @@ a schema:
 cp docs/_template.md docs/my-feature.md    # then edit every heading
 ```
 
-The copy is not a doc yet: while its `covers:` are the placeholder `<path/to/module.py>`
-the tool reports `template` and skips it, so an unedited copy is never `BROKEN` and
-`--stamp` never rewrites it. Replace the placeholders with the files the doc describes
-and it becomes an ordinary doc.
+Only `_template.md` itself is the template. A copy is an ordinary doc from the start:
+while its `covers:` are the placeholder `<path/to/module.py>` it reports `BROKEN` and
+`--stamp` refuses it. Replace the placeholders with the files the doc describes.
 
 Its sections, and why each exists:
 
@@ -75,13 +74,15 @@ fingerprint: sha256:dda39c5e7dcffb1d34c6c522def1636ab7f281abec520bf92dd3827f12a2
 
 ```bash
 scripts/doc-stale.py docs                 # check: ok / STALE / UNPINNED / BROKEN / NOFILES / template
-scripts/doc-stale.py docs --stamp         # re-fingerprint after a deliberate update
+scripts/doc-stale.py docs/<name>.md --stamp  # re-fingerprint a doc you just read
 scripts/doc-stale.py docs --json          # for tooling
 ```
 
 Exit code is 1 if anything is not `ok`, `template` or `exempt`, so it runs as a gate.
 A failure names the document, the changed files and the command that stamps it after
-review. A path that is neither a directory nor a `.md` file is an error.
+review. A path that is neither a directory nor a `.md` file is an error, and so is a
+directory with no `.md` file under it. `--stamp` skips the template and the exempt
+records, and refuses a doc with no `covers:` or with a covered file that does not exist.
 
 | state | meaning |
 |---|---|
@@ -91,7 +92,7 @@ review. A path that is neither a directory nor a `.md` file is an error.
 | `BROKEN` | a covered file does not exist (renamed or deleted) |
 | `NOFILES` | declares no `covers:` — a doc that cannot be checked |
 | `exempt` | a record of the past with no `covers:`: `docs/decisions/`, `docs/releases/`, and the `docs/pipeline-v2/` phase test (`p<n>-testing.md`) and progress records; not checked |
-| `template` | not a doc: `docs/_template.md`, or a doc whose `covers:` are still placeholders. Never checked, never stamped |
+| `template` | not a doc: a file named `_template.md`. Never checked, never stamped |
 
 Four properties, each covered by a test in `tests/test_doc_stale.py`:
 

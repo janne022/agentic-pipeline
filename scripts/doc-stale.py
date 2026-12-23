@@ -33,8 +33,7 @@ Statuses:
     exempt   a record of the past (docs/decisions/*.md, docs/releases/*.md and the
              docs/pipeline-v2 phase test and progress records) with no `covers:`: it
              says what was chosen or measured then, so no later change makes it stale.
-    template not a doc: the template itself, or a doc whose `covers:` are still
-             placeholders. Never checked, never stamped -- see _is_template.
+    template not a doc: the file named `_template.md`. Never checked, never stamped.
 
 Exit 1 if anything is not `ok`, so it is a gate. --json for machines.
 """
@@ -140,27 +139,10 @@ def _covers(fm):
     return [c for c in covers if c]
 
 
-def _is_template(path, fm):
-    """Is this file a template rather than a doc?
-
-    A template is not a doc: its `covers:` name nothing, so it reports BROKEN forever
-    and makes the gate permanently red -- and a check that always fails gets ignored.
-    Measured 2026-09-27.
-
-    Two ways a file says so, and BOTH paths (check_doc and --stamp) must ask:
-      - it is the template by name;
-      - its `covers:` are still placeholders (`<path/to/module.py>`), which is what a
-        copy of the template carries before its headings are edited.
-    Exempting on a `_` prefix silently exempted any real doc whose name began with one
-    (docs/_hidden.md covering a nonexistent file reported `template`, exit 0), and the
-    name alone left `cp docs/_template.md docs/my-feature.md` BROKEN forever.
-
-    ponytail: "<" in a path is the placeholder heuristic; a filename containing "<" is
-    legal but absurd here. Confine with a real key if covers ever names such a file.
-    """
-    if os.path.basename(path) == "_template.md":
-        return True
-    return any("<" in c for c in _covers(fm))
+def _is_template(path):
+    """The template is not a doc: its `covers:` name nothing. By file name only, so a
+    doc cannot exempt itself; a copy with placeholders is a BROKEN doc."""
+    return os.path.basename(path) == "_template.md"
 
 
 # Below docs/. By path, not by a front-matter key: a document cannot exempt itself.
@@ -183,7 +165,7 @@ def check_doc(path, root="."):
     fm, _body = _read(path)
     rel = os.path.relpath(path, root).replace("\\", "/")
 
-    if _is_template(path, fm):
+    if _is_template(path):
         return {"doc": rel, "state": "template", "why": "template, not a doc"}
 
     if _is_record(path, root) and not _covers(fm):
@@ -219,11 +201,14 @@ def stamp(path, root="."):
     with open(path, encoding="utf-8", newline="") as fh:
         text = fh.read()
     fm, _ = split_frontmatter(text)
-    if _is_template(path, fm):
+    if _is_template(path):
         return None, None
     covers = _covers(fm)
     if not covers:
         return None, "no `covers:` in frontmatter"
+    missing = [c for c in covers if not os.path.isfile(os.path.join(root, c))]
+    if missing:
+        return None, f"covered file(s) do not exist: {', '.join(missing)}"
     value = fingerprint(covers, root)
     # Replace ONLY the key inside the frontmatter block. A bare `count=1` over the whole
     # file hits the first literal `fingerprint:` anywhere -- and docs/doc-standard.md
@@ -260,8 +245,11 @@ def main():
     docs = []
     for raw in a.paths:
         if os.path.isdir(raw):
-            for dirpath, _d, files in os.walk(raw):
-                docs += [os.path.join(dirpath, f) for f in files if f.endswith(".md")]
+            found = [os.path.join(dirpath, f) for dirpath, _d, files in os.walk(raw)
+                     for f in files if f.endswith(".md")]
+            if not found:
+                ap.error(f"no .md file under: {raw}")
+            docs += found
         elif raw.endswith(".md") and os.path.isfile(raw):
             docs.append(raw)
         else:
@@ -275,8 +263,11 @@ def main():
             # Skip templates here too, or the documented `--stamp` writes to a file the
             # check then refuses to read as a doc -- and rewriting the template moves
             # doc-standard.md's fingerprint, because it covers the template.
-            if _is_template(d, _read(d)[0]):
-                results.append({"doc": d, "template": True})
+            skip = ("template, not a doc" if _is_template(d) else
+                    "record of the past, no `covers:`"
+                    if _is_record(d, a.root) and not _covers(_read(d)[0]) else "")
+            if skip:
+                results.append({"doc": d, "skipped": skip})
                 continue
             val, err = stamp(d, a.root)
             results.append({"doc": d, "stamped": val, "error": err})
@@ -296,8 +287,8 @@ def main():
     else:
         for r in results:
             if a.stamp:
-                if r.get("template"):
-                    print(f"SKIPPED {r['doc']} template, not a doc")
+                if r.get("skipped"):
+                    print(f"SKIPPED {r['doc']} {r['skipped']}")
                 else:
                     print(f"{'STAMPED' if r['stamped'] else 'ERROR  '} {r['doc']} "
                           f"{r['stamped'] or r['error']}")
