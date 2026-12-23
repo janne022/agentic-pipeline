@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from agentic_pipeline import archexport, archgate, cli
-from agentic_pipeline.manifest import load_validate
+from agentic_pipeline.manifest import ManifestError, load_validate
 
 GOLDEN = Path(__file__).parent / "golden_archexport"
 TOOL_OF = {"python": ("import-linter", "toml"), "typescript": ("dependency-cruiser", "cjs")}
@@ -91,14 +91,45 @@ def _config(text: str) -> dict:
     return json.loads(re.sub(r"  // [^\n]*", "", body))
 
 
-def _tool_forbids(language: str, text: str, src: str, dst: str) -> bool:
+#: import-linter's two behaviours for overlapping source and forbidden modules.
+VERSIONS = ("2.12-2.17", "2.18")
+
+
+def _linter_forbids(version: str, contract: dict, modules: set[str], a: str, b: str) -> bool:
+    """Whether one `forbidden` contract breaks on the direct import of ``b`` by ``a``."""
+    as_packages = contract.get("as_packages", True)
+
+    def inside(parent: str) -> set[str]:
+        return {m for m in modules if _under(m, parent)} if as_packages else {parent}
+
+    for source in contract["source_modules"]:
+        for target in contract["forbidden_modules"]:
+            if source == target:
+                continue
+            sources, targets = inside(source), inside(target)
+            if version == "2.18":
+                # The shared modules are taken out of the outer package.
+                shared = sources & targets
+                if len(sources) >= len(targets):
+                    sources -= shared
+                else:
+                    targets -= shared
+            elif as_packages and (_under(source, target) or _under(target, source)):
+                continue  # before 2.18 an overlapping pair is skipped, and reported kept
+            if a in sources and b in targets:
+                return True
+    return False
+
+
+def _tool_forbids(language: str, text: str, src: str, dst: str, files=None,
+                  version: str = "2.18") -> bool:
     if language == "python":
         contracts = tomllib.loads(text)["tool"]["importlinter"]["contracts"]
         assert all(c["type"] == "forbidden" and c["allow_indirect_imports"] is True
                    for c in contracts), "any other contract follows indirect chains"
-        a, b = _module(src), _module(dst)
-        return any(any(_under(a, s) for s in c["source_modules"])
-                   and any(_under(b, f) for f in c["forbidden_modules"]) for c in contracts)
+        modules = {_module(f) for f in files or FILES["python"]}
+        return any(_linter_forbids(version, c, modules, _module(src), _module(dst))
+                   for c in contracts)
     config = _config(text)
 
     def hit(side: dict, path: str) -> bool:
@@ -113,7 +144,9 @@ def _assert_agrees(spec, language: str, files: list[str]) -> None:
     verdicts = set()
     for src, dst in itertools.permutations(files, 2):
         gate = bool(archgate.breaches_of(spec, {(src, dst): 1}))
-        assert _tool_forbids(language, text, src, dst) == gate, (src, dst)
+        for version in VERSIONS:
+            tool = _tool_forbids(language, text, src, dst, files, version)
+            assert tool == gate, (version, src, dst)
         verdicts.add(gate)
     assert verdicts == {True, False}
 
@@ -194,12 +227,98 @@ def test_no_contract_in_the_tools_language_is_refused():
     assert "no contract" in exc.value.errors[-1]
 
 
-def test_overlapping_modules_are_listed(tmp_path):
-    spec = _manifest(tmp_path, """  forbidden:
+# -- overlapping modules ------------------------------------------------------
+
+OVERLAP_FILES = [
+    "pkg/__init__.py", "pkg/a.py", "pkg/db.py",
+    "pkg/sub/__init__.py", "pkg/sub/c.py", "pkg/sub/d.py",
+    "top/__init__.py", "top/t.py",
+]
+NOBODY_IMPORTS_DB = """  forbidden:
     - {name: nobody-imports-db, from: ["pkg/**"], to: ["pkg/db.py"], reason: r}
+"""
+OVERLAPS = {
+    "the docs' example": NOBODY_IMPORTS_DB,
+    "source inside forbidden": """  forbidden:
+    - {name: n, from: ["pkg/sub/**"], to: ["pkg/**"], reason: r}
+""",
+    "the same package": """  forbidden:
+    - {name: n, from: ["pkg/sub/**"], to: ["pkg/sub/**"], reason: r}
+""",
+    "a package's own __init__": """  forbidden:
+    - {name: n, from: ["pkg/__init__.py"], to: ["pkg/db.py"], reason: r}
+""",
+    "a later layer inside an earlier one": """  layers:
+    - {name: top, paths: ["top/**"]}
+    - {name: all, paths: ["pkg/**"]}
+    - {name: nested, paths: ["pkg/sub/**"]}
+""",
+    "an earlier layer inside a later one": """  layers:
+    - {name: sub, paths: ["pkg/sub/**"]}
+    - {name: rest, paths: ["pkg/**"]}
+""",
+    "independent groups": """  independent:
+    - {name: i, groups: [["pkg/**"], ["pkg/sub/**"]], reason: r}
+""",
+}
+
+
+@pytest.mark.parametrize("body", OVERLAPS.values(), ids=OVERLAPS)
+def test_overlapping_modules_are_checked_by_every_version(tmp_path, body):
+    _assert_agrees(_manifest(tmp_path, body), "python", OVERLAP_FILES)
+
+
+def test_overlapping_modules_are_listed_one_by_one_and_noted(tmp_path):
+    config = archexport.generate(_manifest(tmp_path, NOBODY_IMPORTS_DB), "import-linter",
+                                 OVERLAP_FILES)
+    (contract,) = tomllib.loads(config.text)["tool"]["importlinter"]["contracts"]
+    assert contract["as_packages"] is False
+    assert contract["source_modules"] == ["pkg", "pkg.a", "pkg.db", "pkg.sub", "pkg.sub.c",
+                                          "pkg.sub.d"]
+    assert contract["forbidden_modules"] == ["pkg.db"]
+    (note,) = [n for n in config.notes if "'nobody-imports-db'" in n]
+    assert "before 2.18" in note and "added later" in note and "2.3" in note
+    assert f"# - {note}\n" in config.text
+
+
+def test_modules_that_do_not_overlap_stay_packages():
+    # A package covers the modules added to it later; a list of modules does not.
+    assert "as_packages" not in _generate(_spec("python"), "python").text
+
+
+def test_a_nested_later_layer_with_no_file_of_its_own_is_noted(tmp_path):
+    spec = _manifest(tmp_path, OVERLAPS["a later layer inside an earlier one"])
+    config = archexport.generate(spec, "import-linter", OVERLAP_FILES)
+    names = [c["name"] for c in tomllib.loads(config.text)["tool"]["importlinter"]["contracts"]]
+    assert names == ["all"]
+    assert any("'nested'" in n and "not in this file" in n for n in config.notes)
+
+
+@pytest.mark.parametrize(("files", "why"), [
+    (None, "tracked files"),
+    # `pkg/plain` has no __init__.py: the tool cannot be given its modules.
+    (["pkg/__init__.py", "pkg/plain/x.py"], "__init__.py"),
+])
+def test_an_overlap_that_cannot_be_listed_is_refused(tmp_path, files, why):
+    spec = _manifest(tmp_path, """  forbidden:
+    - {name: n, from: ["pkg/plain/**"], to: ["pkg/**"], reason: r}
 """)
-    notes = archexport.generate(spec, "import-linter", ["pkg/a.py", "pkg/db.py"]).notes
-    assert any("'nobody-imports-db'" in n and "pkg.db" in n and "overlap" in n for n in notes)
+    with pytest.raises(archexport.ExportError) as exc:
+        archexport.generate(spec, "import-linter", files)
+    assert "'n'" in exc.value.errors[0] and why in exc.value.errors[0]
+
+
+@pytest.mark.parametrize("name", ['"a\\n"', '"a\\nb"'])
+def test_contract_name_with_a_newline_is_refused(tmp_path, name):
+    with pytest.raises(ManifestError):
+        _manifest(tmp_path, f"""  forbidden:
+    - {{name: {name}, from: ["a/**"], to: ["b/**"], reason: r}}
+""")
+
+
+def test_glob_segment_with_a_trailing_newline_is_no_module():
+    with pytest.raises(ValueError, match="identifier"):
+        archexport.glob_to_module("pkg/sub\n/**")
 
 
 @pytest.mark.parametrize(("files", "tool"), [
@@ -274,6 +393,40 @@ def test_cli_replaces_its_own_output_after_a_manifest_change(tmp_path):
         " to: ['src/shop/db.py'], reason: r}\n", encoding="utf-8")
     assert _export(repo, "--output", "c.toml") == 0
     assert (repo / "c.toml").read_bytes() != first
+
+
+@pytest.mark.parametrize("language", ["python", "typescript"])
+def test_cli_keeps_an_edited_generated_file_unless_forced(tmp_path, capsys, language):
+    repo = _repo(tmp_path, language)
+    out = repo / "out.cfg"
+    assert _export(repo, "--output", "out.cfg") == 0
+    generated = out.read_bytes()
+    for edited in (generated + b"# mine\n",
+                   generated.replace(b"adds", b"mine", 1),
+                   # No hash line: nothing says the file is as apipe wrote it.
+                   b"\n".join(line for line in generated.split(b"\n")
+                              if b"apipe-sha256" not in line)):
+        out.write_bytes(edited)
+        assert _export(repo, "--output", "out.cfg") == 2
+        assert out.read_bytes() == edited
+        assert "--force" in capsys.readouterr().err
+    assert _export(repo, "--output", "out.cfg", "--force") == 0
+    assert out.read_bytes() == generated
+
+
+def test_cli_takes_a_crlf_checkout_of_its_output_as_unedited(tmp_path):
+    repo = _repo(tmp_path, "python")
+    assert _export(repo, "--output", "c.toml") == 0
+    out = repo / "c.toml"
+    out.write_bytes(out.read_bytes().replace(b"\n", b"\r\n"))
+    assert _export(repo, "--output", "c.toml") == 0
+
+
+def test_cli_force_does_not_replace_a_config_the_user_wrote(tmp_path):
+    repo = _repo(tmp_path, "python")
+    (repo / "mine.toml").write_bytes(b"[tool.importlinter]\n")
+    assert _export(repo, "--output", "mine.toml", "--force") == 2
+    assert (repo / "mine.toml").read_bytes() == b"[tool.importlinter]\n"
 
 
 def test_cli_refuses_an_output_it_cannot_read(tmp_path, capsys):
