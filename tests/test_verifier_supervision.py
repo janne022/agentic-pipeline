@@ -193,7 +193,8 @@ def test_t4_run_isolated_timeout_kills_group(tmp_path):
     with ProcessSupervisor() as sup:
         started = time.monotonic()
         with pytest.raises(subprocess.TimeoutExpired):
-            sup.run_isolated([sys.executable, "-c", code], cwd=tmp_path, env={}, timeout=1)
+            # The timeout always elapses, and the child must have written its pid by then.
+            sup.run_isolated([sys.executable, "-c", code], cwd=tmp_path, env={}, timeout=10)
     assert time.monotonic() - started < 20
     assert not _alive(int(pidfile.read_text()))
 
@@ -244,8 +245,9 @@ def test_run_isolated_timeout_kills_escapee(tmp_path, template):
     code = template.format(pidfile=str(pidfile), tail="import time; time.sleep(60)\n")
     with ProcessSupervisor() as sup:
         with pytest.raises(subprocess.TimeoutExpired):
+            # The timeout always elapses, and the escapee must be started and recorded by then.
             sup.run_isolated([sys.executable, "-c", code], cwd=tmp_path, env={"PATH": os.environ["PATH"]},
-                             timeout=2)
+                             timeout=10)
     assert not _alive(_wait_pid(pidfile))
 
 

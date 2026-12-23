@@ -57,19 +57,40 @@ apipe worktrees [--repo PATH] [--base main] [--no-fetch] [--prune] [--json]
 ```
 
 Lists every non-main worktree of the repo (also when run from inside one) with
-branch, head and a status: `merged` (head is a proper ancestor of `origin/<base>`, or
-`gh pr view` says the PR is merged; a missing `gh` counts as unknown),
+branch, head and a status: `merged`, `no commits yet`,
 `dirty` (uncommitted or untracked changes; wins over merged), `prunable` (git
-reports the directory gone) or `active`. `--prune` removes only `merged` and
+reports the directory gone), `unreadable` or `active`. `--prune` removes only `merged` and
 `prunable` ones with `git worktree remove` (never `--force`), then
 `git branch -d`; a refused branch delete is reported and the branch kept. The
 main checkout, dirty or active worktrees and the current working directory are
 never touched. Worktrees nested inside another worktree are reported as warnings.
 
+A worktree stopped in the middle of a rebase, `git am`, bisect, merge,
+cherry-pick or revert is kept (`active`, or `dirty`), and its line names the
+operation. When something about a worktree cannot be read (for example a broken
+index, or a path that is not UTF-8), it is listed as `unreadable` with the
+reason and kept, and the other worktrees are listed as usual.
+
 Without `--prune`, the one side effect is `git fetch origin <base>`; `--no-fetch`
-skips it. A branch whose head equals the `origin/<base>` tip (for example a
-fresh branch) counts as merged only when `gh` reports its PR MERGED; with no
-`gh` it stays `active`. For a prunable entry whose directory is gone, if
+skips it.
+
+A fresh branch and a fast-forwarded one both have their head in `origin/<base>`,
+so the branch's reflog decides. The branch is `merged` when its head is in
+`origin/<base>` and holds a commit made on this branch (commit, cherry-pick,
+revert, am, merge commit or a rebase that replayed commits) since the branch was
+last created or reset. It is also `merged` when `gh pr view` says the PR is
+merged, the local head is the PR's head or an ancestor of it, and the branch has
+such a commit, sits on the PR's head, or has a head that is not in
+`origin/<base>` (a squash merge); a missing `gh` counts as unknown. A merged PR
+that does not hold the local head is an older one with the same branch name: the
+state is what the branch itself shows, and the listing says so. This also keeps
+a branch that is behind a PR head which was never fetched. Otherwise a head in `origin/<base>` is `no commits yet`: it is kept,
+and the listing says why. That includes a merged branch whose reflog is off or
+expired, or whose commits were made elsewhere, when `gh` cannot confirm it;
+remove such a worktree yourself with `git worktree remove`. A detached worktree
+is `merged` when its head is a proper ancestor of `origin/<base>`.
+
+For a prunable entry whose directory is gone, if
 `git worktree remove` fails, `--prune` falls back to `git worktree prune`,
 which drops every worktree entry whose directory is missing, not only the
 listed ones.

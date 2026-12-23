@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -156,3 +157,136 @@ def test_generated_workflow_reruns_on_edit_and_ready_for_review(tmp_path):
     for workflow in (generated, committed):
         triggers = workflow.get("on") or workflow.get(True)
         assert {"edited", "ready_for_review"} <= set(triggers["pull_request"]["types"])
+
+
+# #764: (what GitHub shows as an open item, the look-alike that GitHub shows as code)
+_FORMS = {
+    "fence in indented code": (
+        "    ```\n\n- [ ] open\n\n```",
+        "```\n    ```\n- [ ] code\n```"),
+    "comment in indented code": (
+        "    <!--\n- [ ] open\n-->",
+        "<!--\n    - [ ] code\n-->"),
+    "fence in a quote": (
+        "> ```\n\n- [ ] open\n\n```",
+        "> ```\n> - [ ] code\n> ```"),
+    "comment in a quote": (
+        "> <!--\n\n- [ ] open\n-->",
+        "> <!--\n> - [ ] code\n> -->"),
+    "fence in a list item": (
+        "- ```\n- [ ] open\n```",
+        "- ```\n  - [ ] code\n  ```"),
+    "comment in a list item": (
+        "- a\n\n  <!--\n- [ ] open\n-->",
+        "- a\n\n  <!--\n  - [ ] code\n  -->"),
+    "fence in a nested list item": (
+        "- a\n  - b\n    ```\n- [ ] open\n```",
+        "- a\n  - b\n    ```\n    - [ ] code\n    ```"),
+    "fence in an item with a lazy line": (
+        "- a\nlazy\n  ```\n- [ ] open\n  ```",
+        "- a\nlazy\n  ```\n  - [ ] code\n  ```"),
+    "fence after an empty item": (
+        "-\n\n     ```\n  - [ ] open\n     ```",
+        "-\n  ```\n  - [ ] code\n  ```"),
+    "fence after a number that starts no list": (
+        "text\n2. a\n\n      ```\n   - [ ] open\n      ```",
+        "text\n\n2. a\n\n   ```\n   - [ ] code\n   ```"),
+    "heading in pre": (
+        "<pre>\n# x\n</pre>\n- [ ] open",
+        "<pre>\n# x\n</pre>\n\n```\n- [ ] code\n```"),
+    "heading in a pre with a blank line": (
+        "<pre>\n\n## x\n</pre>\n- [ ] open",
+        "<pre>x</pre>\n```\n- [ ] code\n```"),
+    "fence in pre": (
+        "<pre>\n```\n</pre>\n\n- [ ] open\n\n```",
+        "<pre>\n</pre>\n```\n- [ ] code\n```"),
+    "fence in an html block": (
+        "<div>\n```\n\n- [ ] open\n\n```",
+        "<div>\n\n```\n- [ ] code\n```"),
+    "form feed before a fence marker": (
+        "x\x0c```\n\n- [ ] open\n```",
+        "x\n```\n- [ ] code\n```"),
+    "comment after a lone dash": (
+        "-\n   <!--\n- [ ] open\n  -->",
+        "-\n   <!--\n  - [ ] code\n  -->"),
+    "nested bullet": ("- - [ ] open", "```\n- - [ ] code\n```"),
+    "bullet in a numbered item": ("1. - [ ] open", "```\n1. - [ ] code\n```"),
+    "quote in an item": ("- > - [ ] open", "```\n- > - [ ] code\n```"),
+    "box after its marker": ("-\n  [ ] open", "```\n-\n  [ ] code\n```"),
+    "box after its marker in a quote": ("> 1.\n>    [ ] open", "> ```\n> 1.\n>    [ ] code\n> ```"),
+}
+
+
+@pytest.mark.parametrize("acceptance", [f[0] for f in _FORMS.values()], ids=_FORMS)
+def test_shown_as_open_is_found(acceptance):
+    assert "open" in failing(body(acceptance))
+
+
+@pytest.mark.parametrize("acceptance", [f[1] for f in _FORMS.values()], ids=_FORMS)
+def test_shown_as_code_passes(acceptance):
+    assert not check_pr_body(body("- [x] done\n\n" + acceptance)).violations
+
+
+def test_the_message_names_the_line():
+    result = check_pr_body(body("- [x] a\n> ```\n- [ ] open\n- - [ ] too"))
+    violation = result.violations[0]
+    assert violation.line == 7
+    assert "open (line 7)" in violation.evidence and "too (line 8)" in violation.evidence
+
+
+@pytest.mark.parametrize("acceptance", [
+    "```\n\n# x\n- [ ] open",  # never closed: nothing after it is hidden or ends the section
+    "> ```\n\n- [ ] open\n\n> ```",
+    "<!--\n## Other\n- [ ] open",
+])
+def test_unclear_structure_counts_as_open(acceptance):
+    assert "open" in failing(body(acceptance))
+
+
+# Review of #772: a body is at most 65,536 characters, and none may stall the gate.
+_SLOW = {
+    "stacked stars": "* " * 32000 + "a",
+    "stacked dashes": "- " * 32000 + "a",
+    "stacked dashes, then blank lines": "- " * 16000 + "a\n" + "\n" * 33000,
+    "nested items, then blank lines": "- " * 100 + "a\n" + "\n" * 65000,
+    "unclosed fences": "```x\n" * 13000,
+    "unclosed comments": "<!--\n" * 13000,
+    "spaces after a heading marker": "## " + " " * 65000 + "x",
+}
+
+
+@pytest.mark.parametrize("text", _SLOW.values(), ids=_SLOW)
+def test_a_large_body_is_read_in_time(text):
+    start = time.perf_counter()
+    check_pr_body(body(text))
+    check_pr_body(text)
+    assert time.perf_counter() - start < 10  # generous; quadratic reading took far longer
+
+
+_DEEP = 150  # past the nesting the second reading follows
+
+
+@pytest.mark.parametrize("acceptance", [
+    ">" * _DEEP + " ```\n\n- [ ] open\n\n```",
+    "- " * _DEEP + "a\n\n> ```\n\n- [ ] open\n\n```",
+    "- " * _DEEP + "a\n\n```\n- [ ] open\n```",  # shown as code, but no longer followed
+    "- " * _DEEP + "[ ] open",
+])
+def test_too_deep_counts_as_open(acceptance):
+    assert "open" in failing(body("- [x] done\n" + acceptance))
+
+
+def test_too_deep_does_not_end_the_section():
+    failing(body(">" * _DEEP + " a\n\n## Other\n- [ ] open"))
+
+
+def test_ordinary_nesting_is_still_followed():
+    assert not check_pr_body(body("- " * 30 + "a\n\n```\n- [ ] code\n```")).violations
+
+
+@pytest.mark.parametrize("acceptance", [
+    "- [a]: /u\n  [ ] open",
+    "> - [a]: /u\n>   [ ] open",
+])
+def test_box_after_a_link_definition(acceptance):
+    assert "open" in failing(body(acceptance))

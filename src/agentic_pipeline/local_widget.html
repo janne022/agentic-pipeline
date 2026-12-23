@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pipeline widget</title>
+<style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;font-size:16px;
+--ink:#1c3029;--muted:#4f6759;--canvas:#f4f5ec;--panel:#fff;--line:#c8d8c9;--head:#183e32;--head-ink:#f8f7e9;--link:#1f5c43;
+--moving:#2e6b4a;--moving-bg:#e2f0e5;--waiting:#305b72;--waiting-bg:#e3eef4;--stalled:#8b3a23;--stalled-bg:#f8e3da;--owner:#7a4c0c;--owner-bg:#f9ecd2;--finished:#4f6759;--finished-bg:#e7eee4;--focus:#b87524}
+@media(prefers-color-scheme:dark){:root{--ink:#e6efe6;--muted:#a9bfb0;--canvas:#101a16;--panel:#18251f;--line:#31473b;--head:#0b2a20;--head-ink:#f0f2e4;--link:#9bd6b4;
+--moving:#9bd6b4;--moving-bg:#173526;--waiting:#a9d2e8;--waiting-bg:#16303d;--stalled:#ffb49b;--stalled-bg:#431d12;--owner:#f6cd82;--owner-bg:#3c2b0c;--finished:#b9cdbf;--finished-bg:#22312a;--focus:#e0a458}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);line-height:1.4;overflow-wrap:anywhere}
+header{background:var(--head);color:var(--head-ink);padding:.5rem .75rem;display:flex;justify-content:space-between;gap:.5rem;align-items:baseline;flex-wrap:wrap}
+h1{font-size:1rem;margin:0}h2{font-size:1.05rem;margin:0}h3{font-size:.85rem;margin:0 0 .25rem;color:var(--muted)}
+#updated{font-size:.8rem}
+main{padding:.75rem;max-width:34rem;margin:auto}
+section{margin-bottom:.75rem}
+[hidden]{display:none!important}
+.stale{border:2px dashed var(--stalled);background:var(--stalled-bg);border-radius:6px;padding:.5rem .65rem;margin:0 0 .75rem;font-weight:600}
+.verdict{border:2px solid currentColor;border-radius:9px;padding:.65rem .75rem;margin-bottom:.75rem}
+.verdict[data-verdict=moving]{color:var(--moving);background:var(--moving-bg)}
+.verdict[data-verdict=waiting]{color:var(--waiting);background:var(--waiting-bg)}
+.verdict[data-verdict=stalled]{color:var(--stalled);background:var(--stalled-bg);border-width:4px}
+.verdict[data-verdict=owner]{color:var(--owner);background:var(--owner-bg);border-style:double;border-width:6px}
+.verdict[data-verdict=finished]{color:var(--finished);background:var(--finished-bg)}
+.headline{font-size:1.45rem;font-weight:700;margin:0;display:flex;gap:.5rem;align-items:baseline}
+.verdict p.reason{margin:.3rem 0 0;color:var(--ink);font-size:.9rem}
+a{color:var(--link)}
+a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.meta{margin:.15rem 0 0;color:var(--muted);font-size:.85rem}
+ol,ul{list-style:none;margin:0;padding:0}
+.steps,.events,.others{background:var(--panel);border:1px solid var(--line);border-radius:9px}
+li{display:flex;gap:.5rem;align-items:baseline;padding:.3rem .65rem;border-top:1px solid var(--line);font-size:.9rem}
+li:first-child{border-top:0}
+li .name{flex:1;min-width:0}
+li .when{color:var(--muted);font-size:.8rem;white-space:nowrap}
+.mark{display:inline-block;width:1.1rem;text-align:center;font-weight:700}
+.steps li[data-state=done]{color:var(--muted)}
+.steps li[data-state=current]{background:var(--moving-bg);font-weight:700}
+.steps li[data-state=problem]{background:var(--stalled-bg);color:var(--stalled);font-weight:700}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.2rem .75rem;font-size:.85rem;margin:0}
+dt{color:var(--muted)}dd{margin:0;min-width:0}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+</style></head><body>
+<header><h1>Pipeline</h1><span id="updated">Loading</span></header>
+<main>
+<p id="stale" class="stale" hidden></p>
+<p id="announce" class="sr-only" role="status" aria-live="polite"></p>
+<section id="empty" hidden><h2>No features yet</h2><p>Start a run and it shows up here. Create a feature on the <a href="/">board</a>, or with <code>apipe controller create</code>, then start it with <code>apipe run</code>.</p></section>
+<div id="content" hidden>
+<div id="main" hidden>
+<div id="verdict" class="verdict"><p class="headline"><span id="symbol" aria-hidden="true"></span><span id="headline"></span></p><p id="reason" class="reason"></p></div>
+<section aria-labelledby="title"><h2 id="title"></h2><p class="meta"><span id="feature-id"></span> <a id="pr" hidden target="_blank" rel="noopener noreferrer"></a></p></section>
+<section aria-label="Steps"><ol id="steps" class="steps"></ol></section>
+<section aria-label="Recorded facts"><dl><dt>Last progress</dt><dd id="age"></dd><dt>Worker</dt><dd id="worker"></dd><dt>Milestones</dt><dd id="milestones"></dd><dt>CI (controller record)</dt><dd id="ci"></dd><dt>Review (controller record)</dt><dd id="qa"></dd></dl></section>
+<section aria-labelledby="events-heading"><h3 id="events-heading">Latest events</h3><ul id="events" class="events"></ul></section>
+</div>
+<section id="others-section" aria-labelledby="others-heading" hidden><h3 id="others-heading">Other features</h3><ul id="others" class="others"></ul><p id="more" class="meta" hidden></p></section>
+</div>
+</main>
+<script>
+const REFRESH_MS=5000, TIMEOUT_MS=8000;
+const SYMBOLS={moving:'\u25B6',waiting:'\u2026',stalled:'!',owner:'\u25C6',finished:'\u2713'};
+const STEP_MARKS={done:['\u2713','done'],current:['\u25B6','now'],problem:['!','problem'],todo:['\u25CB','not yet']};
+const WORDS={moving:'moving',waiting:'waiting',stalled:'stalled',owner:'waiting for you',finished:'finished'};
+const byId=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n};
+const set=(id,text)=>{const n=byId(id);if(n.textContent!==text)n.textContent=text};
+let data=null, fetchedAt=0, failed=false, timer=null, busy=false, announced='';
+const signatures={};
+const changed=(key,value)=>{const next=JSON.stringify(value);if(signatures[key]===next)return false;signatures[key]=next;return true};
+const clock=ms=>new Date(ms).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+function ago(seconds){const m=Math.floor(seconds/60);if(m<1)return 'less than a minute';if(m<60)return m+' min';const h=Math.floor(m/60);return h<48?h+' h '+(m%60)+' min':Math.floor(h/24)+' days'}
+function eventTime(value){const t=Date.parse(value);if(Number.isNaN(t))return value;const day=new Date(t);return day.toDateString()===new Date().toDateString()?clock(t):day.toLocaleDateString([], {day:'numeric',month:'short'})+' '+clock(t)}
+function announce(text){if(text!==announced){announced=text;set('announce',text)}}
+function row(mark,name,tail){const item=el('li');if(mark!==null){const m=el('span',mark,'mark');m.setAttribute('aria-hidden','true');item.append(m)}item.append(el('span',name,'name'),el('span',tail,'when'));return item}
+function render(){
+  const main=data.main;
+  const any=Boolean(main)||data.others.length>0;
+  byId('empty').hidden=any;byId('content').hidden=!any;byId('main').hidden=!main;
+  byId('others-section').hidden=!data.others.length;
+  if(changed('others',data.others))byId('others').replaceChildren(...data.others.map(o=>row(SYMBOLS[o.verdict]||'?',o.title,o.headline)));
+  byId('more').hidden=!data.more;set('more',data.more+' more not shown');
+  if(!main){document.title='Pipeline widget';return}
+  byId('verdict').setAttribute('data-verdict',main.verdict);
+  set('symbol',SYMBOLS[main.verdict]||'?');set('headline',main.headline);set('reason',main.reason);
+  set('title',main.title);set('feature-id',main.feature_id);
+  const pr=byId('pr');pr.hidden=!main.pr_url;if(main.pr_url){pr.href=main.pr_url;set('pr','Pull request #'+main.pr_number)}
+  if(changed('steps',main.steps))byId('steps').replaceChildren(...main.steps.map(s=>{const [mark,word]=STEP_MARKS[s.state];const item=row(mark,s.label,word);item.setAttribute('data-state',s.state);if(s.state==='current'||s.state==='problem')item.setAttribute('aria-current','step');return item}));
+  set('worker',main.worker_active?'Lease recorded for '+main.workers.join(', '):'No active lease recorded');
+  set('milestones',main.milestones_total?main.milestones_verified+' of '+main.milestones_total+' verified':'None recorded');
+  set('ci',main.ci_state.replaceAll('_',' ').toLowerCase());set('qa',main.qa_state.replaceAll('_',' ').toLowerCase());
+  if(changed('events',main.events))byId('events').replaceChildren(...main.events.map(e=>row(null,e.text+(e.count>1?' \u00D7'+e.count:''),eventTime(e.occurred_at))));
+  document.title=main.headline+' \u00B7 '+main.title;
+}
+function renderAge(){
+  if(data===null){set('updated',failed?'No data':'Loading')}
+  else{set('updated',(failed?'Old data from ':'Updated ')+clock(fetchedAt));
+    const main=data.main;if(main)set('age',main.age_seconds===null?'Unknown':ago(main.age_seconds+(Date.now()-fetchedAt)/1000)+' ago')}
+  byId('stale').hidden=!failed;
+  if(failed)set('stale',data===null?'Cannot reach the board server. Check that apipe board is running.':'Cannot reach the board server. This is old data from '+clock(fetchedAt)+', '+ago((Date.now()-fetchedAt)/1000)+' ago.');
+}
+async function refresh(){
+  if(busy)return;busy=true;clearTimeout(timer);
+  const abort=new AbortController(), limit=setTimeout(()=>abort.abort(),TIMEOUT_MS);
+  try{
+    const res=await fetch('/api/widget',{signal:abort.signal,cache:'no-store'});
+    if(!res.ok)throw Error('HTTP '+res.status);
+    data=await res.json();fetchedAt=Date.now();failed=false;render();
+    announce(data.main?data.main.title+': '+data.main.headline+' ('+WORDS[data.main.verdict]+')':data.others.length?'No feature can be read':'No features yet');
+  }catch{failed=true;announce('Cannot reach the board server. The data shown is old.');document.title='No connection \u00B7 Pipeline widget'}
+  finally{clearTimeout(limit);busy=false;renderAge();if(!document.hidden)timer=setTimeout(refresh,REFRESH_MS)}
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(timer);else refresh()});
+refresh();
+</script></body></html>

@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from agentic_pipeline import ci_verdict, mergeauth
+from agentic_pipeline import gh_run, ci_verdict, mergeauth
 from agentic_pipeline.mergeauth import SourceError
 
 
@@ -25,6 +25,7 @@ class Result:
 def test_permission_403_is_not_retried_as_rate_limit(monkeypatch):
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (calls.append(a) or Result()))
+    monkeypatch.setattr(gh_run, "run", lambda *a, **k: (calls.append(a) or Result()))
     sleeps = []
     with pytest.raises(SourceError, match="403"):
         endpoint = "/".join(("repos", "acme", "project", "actions", "runs"))
@@ -347,3 +348,176 @@ def test_token_shaped_check_name_is_scrubbed():
     name = "ghp_" + "a" * 30
     text = f"{name}, unit: completed/success at head {HEAD12}"
     assert name not in ci_verdict._safe_evidence(text, [name, "unit"])
+
+
+# #765: texts as the named source prints them; `gh ...:` is the prefix mergeauth/mergerepo add.
+# The last column says what each text was checked against. The prefix and wrapping are from memory in every row.
+GH = "substring found in the gh 2.107.0 Windows binary (Go and gh strings)"
+WINDOWS = "Windows FormatMessage for the error code"
+LINUX = "glibc strerror/gai_strerror in the hermes-runner WSL distro"
+MEMORY = "from memory, not checked"
+_GET = 'gh api repos/o/r/actions/runs?head_sha=abc: Get "https://api.github.com/repos/o/r/actions/runs": '
+_POST = 'gh pr view 7 --repo o/r --json headRefOid: Post "https://api.github.com/graphql": '
+_DIAL = _POST + "dial tcp 140.82.121.6:443: "
+_READ = _GET + "read tcp 10.0.0.2:51544->140.82.121.6:443: "
+
+TRANSIENT = [
+    ("Go io.ErrUnexpectedEOF", _GET + "unexpected EOF", GH),
+    ("Go io.EOF in net/url.Error", _POST + "EOF", MEMORY),
+    ("Go syscall ECONNRESET", _READ + "read: connection reset by peer", LINUX),
+    ("Go syscall ECONNREFUSED", _DIAL + "connect: connection refused", LINUX),
+    ("Go syscall EHOSTUNREACH", _DIAL + "connect: no route to host", LINUX),
+    ("Go syscall ENETUNREACH", _DIAL + "connect: network is unreachable", LINUX),
+    ("Go syscall ETIMEDOUT", _DIAL + "connect: connection timed out", LINUX),
+    ("Go syscall EPIPE", _READ + "write: broken pipe", LINUX),
+    ("Go net/http tlsHandshakeTimeoutError", _GET + "net/http: TLS handshake timeout", GH),
+    ("Go internal/poll ErrDeadlineExceeded", _DIAL + "i/o timeout", GH),
+    ("Go net/http Client.Timeout",
+     _GET + "net/http: request canceled (Client.Timeout exceeded while awaiting headers)", GH),
+    ("Go net/http response header timeout", _GET + "net/http: timeout awaiting response headers", GH),
+    ("Go context.DeadlineExceeded", _GET + "context deadline exceeded", GH),
+    ("Go net/http h2 ping failure", _GET + "http2: client connection lost", GH),
+    ("Go net/http h2 GOAWAY",
+     _GET + 'http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=""', GH),
+    ("Go net/http h2 StreamError", _GET + "stream error: stream ID 1; CANCEL; received from peer", GH),
+    ("Go net/http errServerClosedIdle", _GET + "http: server closed idle connection", GH),
+    ("Go net.ErrClosed", _READ + "use of closed network connection", GH),
+    ("gh internal/ghcmd printError on *net.DNSError",
+     "gh pr view 7: error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", GH),
+    ("Go net DNSError, resolver failure", _POST + "dial tcp: lookup api.github.com on 10.0.0.1:53: server misbehaving", GH),
+    ("glibc EAI_AGAIN via Go cgo resolver",
+     _POST + "dial tcp: lookup api.github.com: Temporary failure in name resolution", LINUX),
+    ("Go net/http proxyconnect OpError", _GET + "proxyconnect tcp: dial tcp 10.0.0.9:3128: connect: connection refused", LINUX),
+    ("Go net/http CONNECT status, 502", _GET + "Bad Gateway", GH),
+    ("Go net/http CONNECT status, 503", _GET + "Service Unavailable", GH),
+    ("Go net/http CONNECT status, 504", _GET + "Gateway Timeout", GH),
+    ("gh api HTTPError 500", "gh api repos/o/r: gh: Server Error (HTTP 500)", MEMORY),
+    ("gh go-gh HTTPError 502", "gh pr view 7: HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)", MEMORY),
+    ("GitHub GraphQL timeout message",
+     "gh pr view 7: GraphQL: Something went wrong while executing your query. This may be the result of a timeout", MEMORY),
+    ("Windows WSAECONNRESET", _READ + "wsarecv: An existing connection was forcibly closed by the remote host.", WINDOWS),
+    ("Windows WSAECONNREFUSED",
+     _DIAL + "connectex: No connection could be made because the target machine actively refused it.", WINDOWS),
+    ("Windows WSAETIMEDOUT", _DIAL + "connectex: A connection attempt failed because the connected party did not "
+     "properly respond after a period of time.", WINDOWS),
+    ("Windows WSAENETUNREACH", _DIAL + "connectex: A socket operation was attempted to an unreachable network.", WINDOWS),
+    ("Windows WSAEHOSTUNREACH", _DIAL + "connectex: A socket operation was attempted to an unreachable host.", WINDOWS),
+    ("Windows WSAECONNABORTED (10053)", _READ + "wsarecv: An established connection was aborted by the software in "
+     "your host machine.", WINDOWS),
+    ("Windows WSAENETRESET (10052)", _READ + "wsarecv: The connection has been broken due to keep-alive activity "
+     "detecting a failure while the operation was in progress.", WINDOWS),
+    ("Windows ERROR_SEM_TIMEOUT (121)", _READ + "wsarecv: The semaphore timeout period has expired.", WINDOWS),
+    ("Windows ERROR_CONNECTION_ABORTED (1236)",
+     _READ + "wsarecv: The network connection was aborted by the local system.", WINDOWS),
+    ("Linux ECONNABORTED", _READ + "read: software caused connection abort", LINUX),
+    ("Go net/http h2 ConnectionError", _GET + "connection error: PROTOCOL_ERROR", GH),
+    ("Go net/http transportReadFromServerError",
+     _GET + "net/http: HTTP/1.x transport connection broken: malformed HTTP response", GH),
+    ("Go net/http h2 errClientConnGotGoAway", _GET + "http2: Transport: cannot retry err [http2: Transport received "
+     "Server's graceful shutdown GOAWAY] after Request.Body was written; define Request.GetBody to avoid this error",
+     GH),
+    ("Go net/http h2 errClientConnClosed", _GET + "http2: client conn is closed", GH),
+    ("gh api HTTPError 408", "gh api repos/o/r: gh: Request Timeout (HTTP 408)", GH),
+    ("HTTP 408 without a reason phrase", "gh api repos/o/r: gh: HTTP 408", MEMORY),
+    ("Python subprocess.TimeoutExpired",
+     "Command '['gh', 'api', 'repos/o/r']' timed out after 60 seconds", MEMORY),
+    ("GitHub primary rate limit", "gh api repos/o/r: gh: API rate limit exceeded for user ID 1. (HTTP 403)", MEMORY),
+    ("GitHub GraphQL rate limit",
+     "gh pr view 7: GraphQL: API rate limit already exceeded for user ID 1.", MEMORY),
+    ("GitHub secondary rate limit",
+     "gh api repos/o/r: gh: You have exceeded a secondary rate limit. (HTTP 403)", MEMORY),
+    ("GitHub 429", "gh api repos/o/r: gh: Too Many Requests (HTTP 429)", MEMORY),
+    ("GitHub unavailable", "gh api repos/o/r: gh: Repository is temporarily unavailable.", MEMORY),
+    ("gh api HTTPError 503", "gh api repos/o/r: gh: HTTP 503", MEMORY),
+    ("gh api HTTPError 504", "gh api repos/o/r: gh: HTTP 504", MEMORY),
+]
+
+NOT_TRANSIENT = [
+    ("cobra unknown flag", "gh api repos/o/r --paginate --slurp: unknown flag: --slurp\n\n"
+     "Usage:  gh api <endpoint> [flags]", "pending"),
+    ("gh not logged in", "gh pr view 7: To get started with GitHub CLI, please run:  gh auth login", "pending"),
+    ("gh api 401", "gh api repos/o/r: gh: Bad credentials (HTTP 401)", "auth_error"),
+    ("gh api 403", "gh api repos/o/r: gh: Resource not accessible by integration (HTTP 403)", "auth_error"),
+    ("Go net/http CONNECT status, 407", _GET + "Proxy Authentication Required", "pending"),
+    ("gh GraphQL missing repository",
+     "gh pr view 7: GraphQL: Could not resolve to a Repository with the name 'o/r'. (repository)", "pending"),
+    ("gh GraphQL missing PR", "gh pr view 999: GraphQL: Could not resolve to a PullRequest with the number of 999. "
+     "(repository.pullRequest)", "pending"),
+    ("gh api 404", "gh api repos/o/r: gh: Not Found (HTTP 404)", "pending"),
+    ("unreadable output", "invalid JSON from gh: Expecting value: line 1 column 1 (char 0)", "pending"),
+    ("gh no stderr", "gh api repos/o/r: gh exited non-zero with no stderr", "pending"),
+    ("names that look like network words",
+     "gh api repos/o/connection-timeout/rules/branches/eof: gh: Not Found (HTTP 404)", "pending"),
+    ("Go crypto/x509 unknown authority",
+     _GET + "tls: failed to verify certificate: x509: certificate signed by unknown authority", "pending"),
+    ("Go crypto/x509 expired",
+     _GET + "x509: certificate has expired or is not yet valid: current time is after notAfter", "pending"),
+    ("Go crypto/x509 wrong host", _GET + "x509: certificate is valid for proxy.local, not api.github.com", "pending"),
+    ("certificate error from a proxy",
+     _GET + "proxyconnect tcp: tls: failed to verify certificate: x509: certificate signed by unknown authority",
+     "pending"),
+    ("Go crypto/tls alert", _GET + "remote error: tls: bad certificate", "pending"),
+    ("Go net/http proxy is not TLS", _GET + "proxyconnect tcp: tls: first record does not look like a TLS handshake",
+     "pending"),
+    ("GraphQL error for a repository named like a timeout",
+     "gh pr view 7 --repo o/connection-timeout --json headRefOid: GraphQL: Something odd (repository)", "pending"),
+    ("endpoint named like a timeout", "truncated array page from repos/o/connection-timeout/rules/branches/eof",
+     "pending"),
+    ("URL named like a timeout", "gh pr view 7: HTTP 422: Validation Failed "
+     "(https://api.github.com/repos/o/connection-timeout)", "pending"),
+    ("repository slug in the error text", "gh pr view 7: GraphQL: o/connection-timeout is disabled", "pending"),
+    ("command in a TimeoutExpired-like text", "Command '['gh', 'api', 'repos/o/timeout']' returned 2", "pending"),
+    ("404 wins over a broad word", "gh api repos/o/r: gh: no connection found (HTTP 404)", "pending"),
+    ("missing repository wins over a broad word",
+     "gh pr view 7: GraphQL: Could not resolve to a Repository with the name 'x/timeout'.", "pending"),
+    ("unreadable JSON wins over a broad word", "invalid JSON from gh: connection", "pending"),
+    ("malformed page wins over a broad word", "invalid paginated JSON from connection: malformed page", "pending"),
+    ("unknown flag wins over a broad word", "gh api repos/o/r: unknown flag: --timeout", "pending"),
+]
+
+
+@pytest.mark.parametrize("message", [m for _, m, _ in TRANSIENT], ids=[s for s, _, _ in TRANSIENT])
+def test_network_errors_are_transient(monkeypatch, message):
+    def fail(*_args):
+        raise SourceError(message)
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", fail)
+    receipt = ci_verdict.verdict("o/r", 7)
+    assert (receipt["state"], receipt["unrecognised_error"], receipt["retry_after"]) == ("transient_error", False, 60)
+
+
+@pytest.mark.parametrize("message, state", [(m, s) for _, m, s in NOT_TRANSIENT], ids=[s for s, _, _ in NOT_TRANSIENT])
+def test_lasting_errors_are_not_transient(monkeypatch, message, state):
+    def fail(*_args):
+        raise SourceError(message)
+    monkeypatch.setattr(ci_verdict.mergerepo, "pr_oid", fail)
+    receipt = ci_verdict.verdict("o/connection-timeout", 7)
+    assert (receipt["state"], receipt["unrecognised_error"]) == (state, state == "pending")
+
+
+# A frozen copy of the words main called transient (ci_verdict._classify and mergeauth._RETRY_MARKERS).
+MAIN_WORDS = ("api rate limit exceeded", "secondary rate limit", "http 429", "http 502", "http 503", "http 504",
+              "temporarily unavailable", "timed out", "timeout", "connection", "http 5")
+
+
+@pytest.mark.parametrize("word", MAIN_WORDS)
+def test_every_word_main_called_transient_in_an_error_text_still_is(word):
+    assert ci_verdict._classify(f"gh api repos/o/r: gh: {word}", "o/r") == "transient_error"
+
+
+def test_table_texts_main_called_transient_still_are():
+    called = [m for _, m, _ in TRANSIENT if any(word in m.lower() for word in MAIN_WORDS)]
+    assert len(called) > 20
+    assert [m for m in called if ci_verdict._classify(m, "o/r") != "transient_error"] == []
+
+
+def test_every_marker_has_a_table_row():
+    texts = [m.lower() for _, m, _ in TRANSIENT] + [m.lower() for _, m, _ in NOT_TRANSIENT]
+    markers = (ci_verdict._NETWORK_ERRORS + ci_verdict._RATE_LIMITS + ci_verdict._CERTIFICATE_ERRORS
+               + ci_verdict._LASTING_ERRORS + mergeauth._RETRY_MARKERS)
+    assert [marker for marker in markers if not any(marker in text for text in texts)] == []
+
+
+@pytest.mark.parametrize("base", ["timeout", "release/connection"])
+def test_a_branch_named_like_a_network_word_is_not_an_error_text(base):
+    evidence = f"base {base!r} required checks unreadable: gh api repos/o/r: gh: Server said no"
+    assert ci_verdict._classify(evidence, "o/r") == "pending"

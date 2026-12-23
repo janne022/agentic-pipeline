@@ -70,6 +70,60 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
 - **Reviewer.** The `qa-judge` run holds no lease, so it is started as a plain child
   of the belt in the belt's session, with a process group of its own, and leaves no
   worktree hold.
+- **What the reviewer loads (#781).** Nothing from the worktree or your user settings: managed settings, the
+  station's guard hook, the role instructions and the belt's prompt. No project hooks, agents, skills, MCP
+  servers or `CLAUDE.md`; it reads the worktree's files only as the code under review. It needs Claude Code
+  2.1.248 or later (`claude --restricted`); `apipe run` stops with `claude_unsuitable` before any worker
+  otherwise. Run the belt from a station outside the feature's worktree, or the reviewer is refused. Workers
+  still load the worktree's settings, hooks, agents, skills and `CLAUDE.md`, so what one worker writes there
+  reaches the next. Details: `docs/portable-lifecycle-contract.md`.
+- **Repair after QA defects (#746).** When final QA records defects, the run starts
+  one repair worker under a repair lease, records the pushed new head with
+  `record_repair`, verifies every milestone again, waits for CI on the new head and
+  asks the reviewer for the targeted review. A feature left in `QA_DEFECTS` by an
+  earlier run continues the same way with the same `apipe run` command. The run
+  stops (with `needed:` and `resume:`) when the repair worker twice ends without a
+  pushed new commit, when the repaired head fails verification or CI, or when the
+  targeted review finds defects: the controller allows one repair round. A repair
+  lease needs the worktree at the recorded head; a `stale_dependency_worktree` stop
+  means an earlier repair run left commits or edits there that were never recorded.
+  A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
+  `apipe run` again. It releases the hold once it can prove the repair worker
+  ended (#735); the pushed head is kept
+  and no second repair worker starts for it. `apipe controller expire-leases` in
+  its own process cannot prove that, and frees only a lapsed lease with no
+  recorded worker process. On the repaired head only an
+  infrastructure failure (a controller wait included) is verified again by the next
+  run, without a worker; the same one twice, or any other failure, stops for good.
+- **Reviewer run that did not complete (#746).** Every completed reviewer run is
+  recorded: without a usable approval (also a malformed, too long, cut or empty
+  report) it is a defect. A run that did not complete (timeout, crash, usage
+  limit, not started, end not established) never approves. It is not recorded and
+  the next `apipe run` starts a new reviewer, for the first review and the
+  targeted one; if what it wrote contains `REQUEST_CHANGES` (any case), it is
+  recorded as a defect instead. A run is counted before it starts; after three on
+  one head without a completed one the run stops with `budget_exhausted` and
+  starts no further reviewer. A usage limit gives the count back.
+- **Station upgraded during a feature (#776).** You can upgrade the station and run
+  `apipe run` again; do not upgrade the feature's worktree. A role file there is
+  accepted when it equals the station's rendering, or when the working file, the
+  index and `HEAD` all equal the same path at the base commit the controller
+  recorded for the feature (line endings aside, a symbolic link never). The run
+  then goes on with one `note:` naming those roles and the base commit; the note is
+  printed with the run's result. The worker keeps the base commit's role file
+  (`claude --agent` reads the worktree); the reviewer's verdict format comes from
+  the station's prompt. The run stops with `agent_role_preflight_failed` for a role
+  changed after the base, a missing role, a base commit that is unknown or cannot
+  be read, or a base that is not an ancestor of `HEAD`; restore the file as the
+  message says, or render this station's roles with `apipe agent init --force` and
+  commit them. A role that a newer station adds is reported missing. `apipe agent
+  doctor` still reports older roles as misconfigured.
+  The upgrade can also stop a feature elsewhere, and the belt does not migrate
+  these: a newer contract `schema_version` (no migration; re-plan), new required
+  sections in a testing skill the target keeps in its own `skills/`
+  (`INVALID_SKILL`), and a change to which files the frozen harness covers
+  (`frozen_oracle_modified`). The guard that the worktree's hooks call is always
+  the installed station's.
 - **Testing skills.** The `testing-*` skills come from the target's `skills/`, else
   from the pipeline's source checkout, else from the installed wheel. If none has
   them the run exits 2 with `testing_skills_missing` and the paths it looked at,
@@ -87,6 +141,8 @@ Work through this once before the first feature. Tick every line.
   `~/src/andaluz-casa-nextjs`), not under `/mnt/c`.
 - [ ] `uv --version` works (the guard hook needs `uv` on `PATH`; without it the
   hook errors and does not block).
+- [ ] `claude --version` is 2.1.248 or later. `apipe run` refuses to start otherwise
+  (`claude_unsuitable`).
 - [ ] `gh api --help` lists `--slurp`. `apipe run` refuses to start without it
   (`gh_unsuitable`). Ubuntu 26.04's packaged gh 2.46.0 lacks it; the official
   release (https://github.com/cli/cli/releases) has it.

@@ -28,6 +28,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
+from . import gh_run
+
 
 def _noop_sleep(seconds: float) -> None:
     return None
@@ -46,9 +48,10 @@ def _git(repo: Path | str, *args: str) -> subprocess.CompletedProcess:
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
-    )
+    try:
+        return gh_run.run(["gh", *args])
+    except subprocess.TimeoutExpired as exc:  # both callers only read
+        return subprocess.CompletedProcess(args, 124, "", gh_run.timeout_message(exc))
 
 
 class PullNumberError(Exception):

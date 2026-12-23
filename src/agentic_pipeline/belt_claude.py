@@ -34,11 +34,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 from urllib.parse import quote
 
-from . import ci_verdict, mergedecide, testing_contracts, verify_sequence
+from . import ci_verdict, gh_run, mergedecide, testing_contracts, verify_sequence
 from .belt import ADAPTERS, HOLD_LIMIT, Ports
 from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, MAX_REPORT_CHARS, REVIEWER_ROLE, ClaudeAdapter,
                              ClaudeAdapterError, RoleTransport)
@@ -51,6 +52,9 @@ QA_MAX_POLLS = 120
 QA_POLL_SECONDS = 5.0
 MAX_DEFECT_REPORT_CHARS = 16_000  # #745: chars of the review report one defect carries to the repair worker
 GIT_TIMEOUT_SECONDS = 60
+GH_TIMEOUT_CODE = 124  # the exit code a Runner reports for a gh that timed out (#771)
+GH_READS = 3  # reads of one gh value that may time out before the port gives up
+GH_RETRY_SECONDS = 5.0
 DEFAULT_STATE_DIR = Path(".apipe/artifacts/pipeline-v2/belt")  # the parent of the default --db, plus "belt"
 
 _VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
@@ -75,13 +79,40 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def default_run(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
-    """Run an argv (never a shell) and return ``(exit code, stdout)``; a failure to run is code 127."""
+    """Run an argv (never a shell) and return ``(exit code, stdout)``; a failure to run is code 127.
+
+    ``gh`` runs with the shared ``gh`` timeout and reports ``GH_TIMEOUT_CODE`` when it expires.
+    """
+    if list(argv[:1]) == ["gh"]:
+        try:
+            done = gh_run.run(list(argv), cwd=cwd, errors="replace")
+        except subprocess.TimeoutExpired:
+            return GH_TIMEOUT_CODE, ""
+        except OSError:
+            return 127, ""
+        return done.returncode, done.stdout
     try:
         done = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return 127, ""
     return done.returncode, done.stdout or ""
+
+
+def _read_gh(run: Runner, argv: list[str], cwd: Path, sleep: Callable[[float], None]) -> tuple[int, str]:
+    """A read-only ``gh`` call: after a timeout wait and read again, at most ``GH_READS`` times."""
+    code, out = run(argv, cwd)
+    for _ in range(GH_READS - 1):
+        if code != GH_TIMEOUT_CODE:
+            break
+        sleep(GH_RETRY_SECONDS)
+        code, out = run(argv, cwd)
+    return code, out
+
+
+def _timed_out(verdict: dict) -> bool:
+    return verdict.get("decision") == mergedecide.BLOCKED and any(
+        c.get("blocked") and gh_run.TIMED_OUT in str(c.get("evidence")) for c in verdict.get("conditions") or ())
 
 
 def _failed(output: str, *, infrastructure: bool, head_sha: str | None = None) -> dict[str, Any]:
@@ -456,6 +487,9 @@ class ClaudeImplementer:
             return _failed(f"{output}\nworker completed on a detached HEAD; no branch to find a PR for",
                            infrastructure=True, head_sha=head)
         pr = self._pr_for(branch)
+        if pr == "timeout":
+            return _failed(f"{output}\nworker completed but `gh pr list` for branch {branch!r} timed out "
+                           f"{GH_READS} times", infrastructure=True, head_sha=head)
         if pr is None:
             return _failed(f"{output}\nworker completed but no open PR was found for branch {branch!r}",
                            infrastructure=True, head_sha=head)
@@ -466,9 +500,12 @@ class ClaudeImplementer:
         return {"state": "completed", "head_sha": head, "pr_number": number, "output": output,
                 "changed_paths": [], "tests_run": [], "failing_ids": [], "infrastructure_error": False}
 
-    def _pr_for(self, branch: str) -> tuple[int, str] | None:
-        code, out = self.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
-                              "number,headRefOid", "--limit", "5"], self.project)
+    def _pr_for(self, branch: str) -> tuple[int, str] | str | None:
+        """The open PR of ``branch`` as (number, head), None if there is none, "timeout" if it was not read."""
+        code, out = _read_gh(self.run, ["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
+                                        "number,headRefOid", "--limit", "5"], self.project, self.sleep)
+        if code == GH_TIMEOUT_CODE:
+            return "timeout"
         if code != 0:
             return None
         try:
@@ -513,6 +550,19 @@ def parse_review(text: str, head_sha: str) -> dict[str, Any]:
     return result("APPROVED", None)
 
 
+def _refused(why: str, content: str = "") -> dict[str, Any]:
+    """A non-approval the belt records."""
+    return {"verdict": "DEFECTS_FOUND", "reviewer": REVIEWER_ROLE, "review_content": content, "defects": [why]}
+
+
+def _clipped(body: str) -> str:
+    """Up to ``MAX_DEFECT_REPORT_CHARS`` of a text: its start, its end and how much is left out."""
+    if len(body) <= MAX_DEFECT_REPORT_CHARS:
+        return body
+    half = MAX_DEFECT_REPORT_CHARS // 2
+    return f"{body[:half]}\n[... {len(body) - 2 * half} characters omitted ...]\n{body[-half:]}"
+
+
 def _with_report(review: dict[str, Any], report: str) -> dict[str, Any]:
     """#745: put the report's findings where a repair worker reads them.
 
@@ -520,17 +570,20 @@ def _with_report(review: dict[str, Any], report: str) -> dict[str, Any]:
     of ``parse_review``'s 600-character excerpt; a longer report keeps its start and its end and says how much
     is left out. The verdict is already decided, from the whole report.
     """
-    body = report.strip()
-    if len(body) > MAX_DEFECT_REPORT_CHARS:
-        half = MAX_DEFECT_REPORT_CHARS // 2
-        body = f"{body[:half]}\n[... {len(body) - 2 * half} characters omitted ...]\n{body[-half:]}"
+    body = _clipped(report.strip())
     short = " ".join(report.split())[:600]  # the excerpt parse_review appends
     defects = [f"{d.removesuffix(short).rstrip()} {body}" for d in review["defects"]]
     return {**review, "review_content": report, "defects": defects}
 
 
 class ClaudeQA:
-    """Belt ``qa`` port: one read-only ``qa-judge`` run per review."""
+    """Belt ``qa`` port: one read-only ``qa-judge`` run per review.
+
+    Every completed run is a review result: an approval or ``DEFECTS_FOUND``. A run that did not complete (timeout,
+    crash, usage limit, not started, end not established), as the adapter's run state says, never approves and is
+    marked ``no_verdict``, so the belt asks a new reviewer instead of recording it (#746). If such a run wrote
+    ``REQUEST_CHANGES`` anywhere, it is recorded as defects.
+    """
 
     def __init__(self, adapter: ClaudeAdapter, *, sleep: Callable[[float], None], max_polls: int = QA_MAX_POLLS,
                  poll_seconds: float = QA_POLL_SECONDS) -> None:
@@ -539,7 +592,8 @@ class ClaudeQA:
 
     def review(self, feature_id: str, *, head_sha: str, pr_number: int) -> dict[str, Any]:
         self._n += 1
-        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}"
+        # unique across processes: a later run's reviewer is a new run, with its own usage record
+        run_id = f"qa-{feature_id}-{head_sha[:12]}-{self._n}-{uuid.uuid4().hex[:6]}"
         task = {"feature_id": feature_id, "milestone_id": "final-qa", "run_id": run_id}
         prompt = (f"Review pull request #{pr_number} of feature {feature_id} at the exact head {head_sha}. "
                   f"Do not change anything. The final two lines of your final message must be exactly "
@@ -557,21 +611,32 @@ class ClaudeQA:
                 if i + 1 < self.max_polls:
                     self.sleep(self.poll_seconds)
             else:
-                self.adapter.cancel(run)
-                return parse_review("", head_sha) | {"defects": [f"qa-judge run {run_id} timed out; not an approval"]}
+                why = f"qa-judge run {run_id} timed out; not an approval"
+                if self.adapter.cancel(run).get("state") == "completed":  # it completed: recorded, never approved
+                    return _refused(why)
+                return self._uncompleted(run_id, why)
             extra = {"run_id": run_id, **({"usage": dict(obs["usage"])} if obs.get("usage") else {})}  # #670
             if obs.get("state") != "completed":
-                return parse_review("", head_sha) | extra | {
-                    "defects": [f"qa-judge run ended {obs.get('state')}; not an approval"]}
+                limit = str(obs.get("harness_limit") or "")  # #684: the harness refuses further work
+                why = (f"qa-judge hit a usage limit: {limit}" if limit else
+                       f"qa-judge run ended {obs.get('state')}; not an approval")
+                out = self._uncompleted(run_id, why) | extra
+                return out | {"harness_limit": limit} if limit and "no_verdict" in out else out
             text, size = self.adapter.final_report(run)  # #745: the whole report or nothing, never the excerpt
         except ClaudeAdapterError as exc:
-            return parse_review("", head_sha) | {"defects": [f"qa-judge run failed: {exc}; not an approval"]}
+            return self._uncompleted(run_id, f"qa-judge run failed: {exc}; not an approval")
         if text is None:
             why = (f"report was too long: {size} characters, limit {MAX_REPORT_CHARS}; it was not read"
                    if size is not None and size > MAX_REPORT_CHARS else
                    f"run {run_id} has no complete final report recorded")
-            return parse_review("", head_sha) | extra | {"defects": [f"qa-judge {why}; not an approval"]}
+            return _refused(f"qa-judge {why}; not an approval") | extra
         return _with_report(parse_review(text, head_sha), text) | extra
+
+    def _uncompleted(self, run_id: str, why: str) -> dict[str, Any]:
+        said = self.adapter.change_request(run_id)
+        if said is None:
+            return _refused(why) | {"no_verdict": why}
+        return _refused(f"{why}. It wrote REQUEST_CHANGES before it ended: {_clipped(said.strip())}", said)
 
 
 class ClaudeCI:
@@ -586,20 +651,29 @@ class ClaudeMerge:
     """Read-only merge decision for the PR; never merges."""
 
     def __init__(self, project: Path, run: Runner, decide: Callable[..., Any], *, repo: str | None = None,
-                 base: str = "main") -> None:
+                 base: str = "main", sleep: Callable[[float], None] = time.sleep) -> None:
         self.project, self.run, self._decide, self._repo, self.base = Path(project), run, decide, repo, base
+        self.sleep = sleep
 
     def _repo_name(self) -> str:
         if self._repo is None:
-            code, out = self.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], self.project)
+            code, out = _read_gh(self.run, ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+                                 self.project, self.sleep)
+            if code == GH_TIMEOUT_CODE:
+                raise RuntimeError(f"could not resolve the GitHub repository (gh timed out {GH_READS} times)")
             if code != 0 or not out.strip():
                 raise RuntimeError("could not resolve the GitHub repository (gh repo view failed)")
             self._repo = out.strip()
         return self._repo
 
     def decide(self, pr_number: int, head_sha: str) -> dict[str, Any]:
-        verdict = self._decide(self._repo_name(), pr_number, repo_path=self.project, base=self.base)
-        out = dict(verdict.to_dict() if hasattr(verdict, "to_dict") else verdict)
+        repo = self._repo_name()
+        for i in range(GH_READS):
+            verdict = self._decide(repo, pr_number, repo_path=self.project, base=self.base)
+            out = dict(verdict.to_dict() if hasattr(verdict, "to_dict") else verdict)
+            if not _timed_out(out) or i + 1 == GH_READS:
+                break
+            self.sleep(GH_RETRY_SECONDS)  # the decision only reads, so it is taken again
         live = str(out.get("head_sha") or "")
         if live and live != head_sha and out.get("decision") == mergedecide.MERGEABLE:
             out["decision"] = mergedecide.NOT_YET
@@ -676,7 +750,7 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
                                                store=store, supervised=default_transport and spawn is not None),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
-                 merge=ClaudeMerge(project, run, merge_decide, repo=repo))
+                 merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep))
 
 
 ADAPTERS["claude"] = claude_ports

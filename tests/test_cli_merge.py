@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import cli, mergedecide
+from agentic_pipeline import gh_run, cli, mergedecide
 
 REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
 HEAD = "5ea89e3" + "0" * 33
@@ -36,6 +36,7 @@ def make_script(monkeypatch, mapping):
                 return out
         return _Res(returncode=1, stderr=f"unmatched: {text}")
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     return run
 
 

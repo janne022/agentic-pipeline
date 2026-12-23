@@ -23,6 +23,60 @@ header, and writes also need the matching `Origin` and a per-process
 `X-Board-Token`, which is regenerated on every start and embedded in the served
 page.
 
+## Widget
+
+`/widget` is a small read-only page that answers one question: is the run moving,
+stuck, or waiting for you? It is meant to stay open in its own window.
+
+Against the default controller database, from the repository root:
+
+```bash
+apipe board --db .apipe/artifacts/pipeline-v2/controller.db
+# then open http://127.0.0.1:8765/widget
+```
+
+On Windows with the pipeline in WSL, run that command inside WSL and open the
+page as its own window from PowerShell. WSL forwards `127.0.0.1` to Windows by
+default (`localhostForwarding`); keep the address as `127.0.0.1` with the same
+port, because any other `Host` is refused.
+
+```powershell
+start msedge "--app=http://127.0.0.1:8765/widget"   # or: start chrome "--app=..."
+```
+
+It shows the feature with the latest journal event: its five steps (worker,
+verification, CI, review, merge decision), the time since the last recorded
+progress, whether a worker lease is recorded, the pull request link and the
+latest events. Other features are listed in one line each.
+
+| verdict | meaning |
+|---------|---------|
+| Moving | progress was recorded recently |
+| Waiting for CI | the controller has no passing CI record yet |
+| Quiet worker step | a worker lease is recorded and nothing has been recorded for 20 minutes, but the lease's own lifetime has not passed; a worker records nothing while it runs, so this can be normal |
+| Stalled | no recorded progress for 20 minutes (`STALL_AFTER_SECONDS`), or 3 schedule requests in a row selected no milestone while no lease is recorded (`EMPTY_SCHEDULES_STALL`) |
+| Waiting for you | contract or product direction not approved, paused, blocked, a declared feature dependency, or the merge decision |
+| Landed, Cancelled, Superseded | nothing left to do |
+
+Empty schedule requests, refused review admissions, trace notes and title edits
+do not count as progress. The page only reports what the database records: it
+cannot say whether a worker process is alive, and the CI and review values are
+the controller's records. A worker step that stays quiet past its lease's
+lifetime is shown as stalled. When the review found defects, the reason says so
+and whether a repair lease is recorded.
+
+A worktree hold alone changes no verdict: the board has no process supervisor,
+so the controller reports a hold from the moment a worker lease is released,
+also in a healthy run. A stalled run with a hold names it in the reason.
+
+A feature that cannot be read is listed as "Cannot be read"; the others are
+shown as usual.
+
+The page refreshes every 5 seconds while visible. If the server cannot be
+reached it keeps the last data and says how old it is. It sends `GET` requests
+only (`GET /api/widget`), has no token, and the payload carries no lease ids,
+run ids, idempotency keys or event details.
+
 ## Traceability summary
 
 Each card shows a read-only `Traceability` row: the count of requirements per ledger

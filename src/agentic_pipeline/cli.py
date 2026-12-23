@@ -912,10 +912,12 @@ def _decisions_check(dec, repo: Path, args) -> int:
     import json
 
     from . import decisionscheck, enforcers
+    from .citemplate import decision_step_findings
 
     records, errors = enforcers.load_checked(repo)
     problems = decisionscheck.problems(repo, records, errors)
     drift = len(problems) > len(errors)
+    problems += decision_step_findings(repo)
     if problems:
         for problem in problems:
             print(f"decision error: {problem}", file=sys.stderr)
@@ -1219,7 +1221,7 @@ def _write_failed_diff_artifact(repo: Path, exc) -> None:
     ))
 
 def _ci_template(repo: Path) -> int:
-    from .citemplate import generate_workflow
+    from .citemplate import generate_workflow, missing_vendored_files
     from .manifest import ManifestError, load_validate
 
     try:
@@ -1230,8 +1232,12 @@ def _ci_template(repo: Path) -> int:
         return 2
     out = repo / ".github" / "workflows" / "pipeline.yml"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(generate_workflow(manifest, repo), encoding="utf-8", newline="\n")
+    workflow = generate_workflow(manifest, repo)
+    out.write_text(workflow, encoding="utf-8", newline="\n")
     print(f"wrote {out}")
+    for rel in missing_vendored_files(workflow, repo):
+        print(f"warning: {rel} is missing but the generated workflow runs it; "
+              f"run `apipe init --repo .` and commit the file", file=sys.stderr)
     return 0
 
 def _ux_report(repo: Path, args) -> int:
