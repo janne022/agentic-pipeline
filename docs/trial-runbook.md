@@ -104,6 +104,35 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   recorded as a defect instead. A run is counted before it starts; after three on
   one head without a completed one the run stops with `budget_exhausted` and
   starts no further reviewer. A usage limit gives the count back.
+- **Failed CI (#756).** Only a required check that concluded `failure` is given to
+  a worker. The run files a failed attempt on the last milestone and starts one
+  worker under `acquire_lease(ci_fix=True)` with the check names, links and a
+  bounded excerpt, all marked as data. A pushed new head is verified and goes
+  through CI again before any review; nothing recorded for the old head counts
+  for it. There is one run per failed head and two per contract, fewer when the
+  retry budget says so. A run without a new pushed commit counts as a failed
+  attempt and stops with `budget_exhausted`; `apipe run` on the same head stops
+  again without a worker, and goes on if the checks were re-run and pass. A fix
+  run that did not start, returned no result or hit an infrastructure error is
+  filed as an infrastructure failure instead: it spends no budget, the head gets
+  one more run, and after two such runs the run stops with `owner_decision`. Once
+  you fixed the cause, `apipe run` starts up to two more. A new budget after an
+  exhausted one is granted only by the Python call
+  `Controller.resolve_failure_decision`; no CLI command does it.
+  No worker starts, and the run stops with `owner_decision`, when a required
+  check was cancelled, timed out, skipped or ended in another way than `failure`,
+  when no required check is named, or when the head came out of the QA repair
+  (the targeted review accepts no further commit). A check that never ran is a
+  wait. If the CI fix run leaves the worktree off the head (unpushed commit,
+  changed file), nothing is verified until you restore it. When the fix lease
+  expired after a push on a milestone with dependencies, the stop says which
+  `git reset --keep` commands to run.
+- **New code after failed CI.** A commit pushed by hand is not picked up, and
+  `approve-contract` is refused in this state. Only when no milestone depends on
+  another and no QA review ran does a stop name
+  `apipe controller invalidate-mutation --head-sha <pushed head>`, after which
+  `apipe run` sends the milestones to workers again. Otherwise no command takes
+  new code for the feature: finish the pull request by hand, outside the belt.
 - **Station upgraded during a feature (#776).** You can upgrade the station and run
   `apipe run` again; do not upgrade the feature's worktree. A role file there is
   accepted when it equals the station's rendering, or when the working file, the

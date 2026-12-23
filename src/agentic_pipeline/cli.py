@@ -145,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
                         dest="gate_source",
                         help="vendored (default): copy the gate code into .apipe/pipeline/; "
                              "release: pin a released wheel (needs --version and --sha256)")
+    p_init.add_argument("--force", action="store_true",
+                        help="replace the PR template and the proposals even when "
+                             "the repository changed them")
     p_init.add_argument("--json", action="store_true", dest="as_json",
                         help="print detected facts and open settings as JSON; writes nothing")
     p_init.add_argument("--version", default=None, help="release version to pin, e.g. 1.2.3")
@@ -1240,6 +1243,7 @@ def _write_failed_diff_artifact(repo: Path, exc) -> None:
 
 def _ci_template(repo: Path) -> int:
     from .citemplate import generate_workflow, missing_vendored_files
+    from .init import VENDORED_MODULES
     from .manifest import ManifestError, load_validate
 
     try:
@@ -1253,9 +1257,12 @@ def _ci_template(repo: Path) -> int:
     workflow = generate_workflow(manifest, repo)
     out.write_text(workflow, encoding="utf-8", newline="\n")
     print(f"wrote {out}")
+    vendored = {f".apipe/pipeline/{n}" for n in (*VENDORED_MODULES, "run_gate.py")}
     for rel in missing_vendored_files(workflow, repo):
-        print(f"warning: {rel} is missing but the generated workflow runs it; "
-              f"run `apipe init --repo .` and commit the file", file=sys.stderr)
+        advice = ("run `apipe init --repo .` and commit the file" if rel in vendored
+                  else "apipe does not create this file; add it and commit it")
+        print(f"warning: {rel} is missing but the generated workflow runs it; {advice}",
+              file=sys.stderr)
     return 0
 
 def _ux_report(repo: Path, args) -> int:
@@ -1280,9 +1287,9 @@ def _init(repo: Path, args) -> int:
     pin = {k: v for k, v in (("version", args.version), ("sha256", args.sha256),
                              ("url", args.url)) if v is not None}
     if args.as_json:
-        if args.gate_source is not None or pin:
+        if args.gate_source is not None or pin or args.force:
             print("apipe init: --json only reads; it takes no --gate-source, --version, "
-                  "--sha256 or --url", file=sys.stderr)
+                  "--sha256, --url or --force", file=sys.stderr)
             return 2
         from .init_facts import render_json
 
@@ -1293,7 +1300,7 @@ def _init(repo: Path, args) -> int:
             print("apipe init: --version/--sha256/--url need --gate-source release",
                   file=sys.stderr)
             return 2
-        return init_repo(repo)
+        return init_repo(repo, force=args.force)
     try:
         source = parse_gate_source({"mode": "release", **pin})
     except ManifestError as exc:
@@ -1302,4 +1309,4 @@ def _init(repo: Path, args) -> int:
         print("apipe init: --gate-source release needs a valid --version X.Y.Z and "
               "--sha256 <64 hex>", file=sys.stderr)
         return 2
-    return init_repo(repo, source)
+    return init_repo(repo, source, force=args.force)
