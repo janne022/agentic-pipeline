@@ -4,7 +4,7 @@ Claude Code sessions in this repository work under the same pipeline: the
 guard hook, the gates and the role split are enforced or expected, not
 optional.
 
-Read [`NORTH-STAR.md`](NORTH-STAR.md) first. It says what the pipeline is for
+Guidance, not a rule: read [`NORTH-STAR.md`](NORTH-STAR.md) first. It says what the pipeline is for
 and which changes are worth making: close the loop, make station defects
 traceable, move checks to where defects start, remove rules that never fire.
 
@@ -21,9 +21,9 @@ traceable, move checks to where defects start, remove rules that never fire.
   (subagents may), so it delegates. The rules:
   - no push to `main`/`master`, and no push without an explicit refspec. Any
     `git ... push` in the command text counts, even in a script or a commit/PR
-    message. To mention one, write the message to a file and pass `-F <file>`:
-    under `.apipe/scratch/` (git-ignored) or in the session scratchpad, never
-    in the work tree root or `.worktrees/`;
+    message. Guidance, not a rule: to mention one, write the message to a file
+    and pass `-F <file>`, under `.apipe/scratch/` (git-ignored) or in the
+    session scratchpad, not in the work tree root or `.worktrees/`;
   - no git command aimed outside the session's workspace;
   - no destructive database command on a name that is not test/CI-only;
   - no hand writes to an installed profile's skill copies;
@@ -57,7 +57,7 @@ traceable, move checks to where defects start, remove rules that never fire.
 
 ## Design workflow
 
-UI work follows `docs/design-workflow.md`: design is stored under `design/`
+Guidance, not a rule: UI work follows `docs/design-workflow.md`: design is stored under `design/`
 (plus `PRODUCT.md`, `DESIGN.md`) before React is built, and presentational
 components stay separate from logic. `designer` runs phases 1-3;
 `frontend-worker` implements the approved design. impeccable and
@@ -67,31 +67,31 @@ Emil Kowalski's skills are vendored; do not edit them.
 
 Core rules are in the "Pipeline rules" block below. Additions:
 
-1. **Labels and tickets.** CI labels a pull request (`docs/labels.md`). To
-   hand over to a subagent, write a ticket and run `apipe ticket brief`
-   (`docs/tickets.md`).
+1. **Labels and tickets.** CI labels a pull request (`docs/labels.md`).
+   Guidance, not a rule: to hand over to a subagent, write a ticket and run
+   `apipe ticket brief` (`docs/tickets.md`).
 2. **PR body.** Gates `pr-checklist`, `decision-citation`; decisions:
    `.apipe/decisions.json`.
 3. **Gates.** Vendored code is excluded from the diff gates only through the
    `vendored:` list: "Vendored code and the diff gates" in
    `docs/install-claude.md`. Never edit vendored files to add allow markers.
 4. **Generated CI.** Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`.
-5. **Independent review.** A PR whose acceptance asks for it is not finished
-   without one. `qa-judge` is told to stay read-only, but it has Bash; no
+5. **Independent review.** Guidance, not a rule: a PR whose acceptance asks
+   for it is not finished without one. `qa-judge` is told to stay read-only, but it has Bash; no
    sandbox enforces it.
-   - **Parallel reviews.** Review independent PRs concurrently. Workers and
+   - **Parallel reviews** (guidance, not rules). Review independent PRs concurrently. Workers and
      `qa-judge` run on Sonnet. The orchestrating session writes executable
      plans: files, functions, required behaviour, tests, verification commands.
-6. **Scope.** A rewrite of security-sensitive parsing such as the guard states
+6. **Scope** (guidance, not a rule). A rewrite of security-sensitive parsing such as the guard states
    its threat model and accepted gaps.
-7. **Shallow stacks.** Independent work must not wait behind an epic-sized base.
+7. **Shallow stacks** (guidance, not a rule). Independent work must not wait behind an epic-sized base.
 8. **CI** runs on self-hosted WSL runners (`hermes-d-wsl-*`). Only `unit` is
    required on `main`, but every pipeline job must pass. A green run counts
    only for the head SHA it ran on.
 9. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
    may expand, review and comment on them when asked, but never plan or
-   implement them until the owner removes the label.
-   `uv run apipe labels work` lists pickable issues.
+   implement them until the owner removes the label. `apipe ticket new`
+   refuses such an issue. `uv run apipe labels work` lists pickable issues.
 
 ## Tests
 

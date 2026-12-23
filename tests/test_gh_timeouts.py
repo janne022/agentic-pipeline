@@ -46,6 +46,7 @@ SITES = {
     ("mergerepo.py", "_gh"): {"gh_run.run"},
     ("mergereview.py", "pr_author"): {"gh_run.run"},
     ("mergereview.py", "issue_comments"): {"gh_run.run"},
+    ("tickets.py", "refuse_held_issue"): {"gh_run.run"},
     ("worktrees.py", "_gh_pr"): {"subprocess.run"},
 }
 
