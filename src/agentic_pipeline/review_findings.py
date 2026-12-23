@@ -655,7 +655,8 @@ def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
             comments: Iterable[dict] = ()) -> tuple[list[dict], list[dict], int]:
     """(findings, unmapped reviews, duplicates skipped) for findings recovered from a session log.
 
-    `rows` are findings with `head` and `at`; `verdicts` the harvested verdict comments; `prs` dicts
+    Rows keep 12 characters of the head, as verdicts.jsonl does: the secrets gate refuses a quoted
+    40-hex string. `rows` are findings with `head` and `at`; `verdicts` the harvested verdict comments; `prs` dicts
     with `pr`, `head` and `commits`. A head is mapped by the commits of one pull request, a verdict
     comment naming it deciding between several; otherwise it is listed, never guessed. The round is the
     place of the head's verdict comment among the PR's verdicts, else the "round N" of the heading of a
@@ -676,7 +677,7 @@ def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
         candidates = committed or commented
         date = items[0].get("at") or ""
         if len(candidates) != 1:
-            unmapped.append({"head": head, "reviewed_on": date, "findings": len(items)})
+            unmapped.append({"head": head[:12], "reviewed_on": date, "findings": len(items)})
             continue
         pr = candidates.pop()
         own = sorted((v for v in named if v["pr"] == pr), key=lambda v: v["ordinal"])
@@ -692,7 +693,7 @@ def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
             errs = validate_finding(structured)
             if errs:
                 raise FindingsError(f"recovered finding {index} of {head}: {'; '.join(errs)}")
-            row = {"id": f"{pr}.s{head[:12]}.{index}", "pr": pr, "head": head, "index": index,
+            row = {"id": f"{pr}.s{head[:12]}.{index}", "pr": pr, "head": head[:12], "index": index,
                    "round": number, "verdict": verdict_id, "url": url, "source": "session-log", "reviewed_on": date,
                    "severity": structured["severity"], "text": structured["summary"],
                    "refs": structured["evidence"], "structured": structured}

@@ -9,9 +9,9 @@ covers:
   - scripts/import_recovered_findings.py
 file_hashes:
   - 62949d641b38 scripts/harvest_review_findings.py
-  - a43eb340588a scripts/import_recovered_findings.py
-  - 1250b6e4ee28 src/agentic_pipeline/review_findings.py
-fingerprint: sha256:4fcbde2a606004af88340a05b8e9cc741ac2c2e9833e8ed59c722a73726352a1
+  - 0b7cecb54ab8 scripts/import_recovered_findings.py
+  - 83637bcd4f2b src/agentic_pipeline/review_findings.py
+fingerprint: sha256:6837bbd06fd952b39e70eef623841587b22fa0404f4c1e7dd3b7fa16d289335b
 ---
 
 # Review findings: schema, harvest and first pattern report
@@ -42,7 +42,7 @@ confirmed defects.
 | `data/review-findings/unparsed.jsonl` | verdicts the parser could not read a blocking finding from | harvest |
 | `data/review-findings/manual.jsonl` | findings that are not in a verdict comment (CI-caught breakages on main) | hand-written |
 | `data/review-findings/labels.jsonl` | label per finding id | one-time labelling pass |
-| `data/review-findings/recovered.jsonl` | findings recovered from the session log: `id` (`<pr>.s<head12>.<index>`), `source: "session-log"`, full `head`, `reviewed_on`, `round`, `verdict` and `url` (of the head's verdict comment), `structured` (the reviewer's finding) and, for evidence without a line number, `other_evidence` | import |
+| `data/review-findings/recovered.jsonl` | findings recovered from the session log: `id` (`<pr>.s<head12>.<index>`), `source: "session-log"`, `head` (first 12 hex chars), `reviewed_on`, `round`, `verdict` and `url` (of the head's verdict comment), `structured` (the reviewer's finding) and, for evidence without a line number, `other_evidence` | import |
 | `data/review-findings/recovered-unmapped.jsonl` | recovered reviews whose head belongs to no single PR (head, date, count; no text) | import |
 
 **Reading the dataset** (`apipe findings report` and #831):
@@ -96,7 +96,8 @@ findings have no round: no verdict comment or findings heading names the head.
 Evidence without a line number is not valid in the schema, so it is moved to
 `other_evidence` (25 findings), not dropped. A head recovered here replaces the
 heuristic reading of its summary comment (`findings_block: "recovered"`), so a
-finding is not counted twice. The harvest drops recovered rows whose head later
+finding is not counted twice. A row whose text a diff gate rightly matches carries
+a hand-added `gate_note` with the allow marker; the import keeps it. The harvest drops recovered rows whose head later
 gets a comment with its block. Recovered rows cite their verdict's `id`, so after
 a parser change that moves ordinals, run the import again (a test fails until
 then).

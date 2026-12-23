@@ -52,8 +52,8 @@ def test_recover_lists_what_it_cannot_map_and_does_not_guess() -> None:
     prs = [{"pr": 1, "head": H2, "commits": [H1, H2]}, {"pr": 2, "head": H3, "commits": [H1, H3]}]
     got, unmapped, _ = rf.recover([row(H1), row("d4" * 20)], [], prs)
     assert got == []
-    assert unmapped == [{"head": H1, "reviewed_on": "2026-12-01", "findings": 1},
-                        {"head": "d4" * 20, "reviewed_on": "2026-12-01", "findings": 1}]
+    assert unmapped == [{"head": H1[:12], "reviewed_on": "2026-12-01", "findings": 1},
+                        {"head": "d4" * 6, "reviewed_on": "2026-12-01", "findings": 1}]
     got, unmapped, _ = rf.recover([row(H1)], [verdict(2, 1, H1)], prs)
     assert [f["pr"] for f in got] == [2] and unmapped == []
 
@@ -78,7 +78,13 @@ def test_import_script_writes_both_files(tmp_path: Path) -> None:
             "--prs", str(tmp_path / "prs"), "--out", str(tmp_path)]
     assert mod.main(args) == 0
     assert [f["round"] for f in rf.read_jsonl(tmp_path / "recovered.jsonl")] == [1]
-    assert [u["head"] for u in rf.read_jsonl(tmp_path / "recovered-unmapped.jsonl")] == [H2]
+    assert [u["head"] for u in rf.read_jsonl(tmp_path / "recovered-unmapped.jsonl")] == [H2[:12]]
+    # A reviewed gate marker added to a row by hand stays on it when the import runs again.
+    (first,) = rf.read_jsonl(tmp_path / "recovered.jsonl")
+    assert first["head"] == H1[:12]  # a quoted 40-hex string trips the secrets gate
+    rf.write_jsonl(tmp_path / "recovered.jsonl", [dict(first, gate_note="reviewed marker")])
+    assert mod.main(args) == 0
+    assert [f["gate_note"] for f in rf.read_jsonl(tmp_path / "recovered.jsonl")] == ["reviewed marker"]
     with pytest.raises(SystemExit):
         mod.main(["--rows", str(tmp_path / "absent")] + args[2:])
 
@@ -91,7 +97,7 @@ def test_recover_skips_a_review_that_was_posted_with_its_block() -> None:
 
 @pytest.mark.parametrize("private", [
     "C:\\Users\\someone\\repo", "/home/someone/x", "/mnt/c/Users/someone", "me@mail.org",
-    "ghp_" + "a" * 36, "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "ghp_" + "a" * 36, "0f8fad5b-d9cb-469f-a165-70867728950e",  # g0:allow:secrets #830 invented UUID, a redaction fixture
 ])
 def test_private_text_is_redacted(private: str) -> None:
     got, _, _ = rf.recover([row(H1, summary=f"see {private} now")], [], [{"pr": 5, "head": H1, "commits": []}])
@@ -216,7 +222,7 @@ def test_committed_dataset_is_valid_unique_and_has_no_private_text() -> None:
         if "structured" in f:
             assert rf.validate_finding(f["structured"]) == [], f["id"]
     recovered = rf.read_jsonl(DATA / "recovered.jsonl")
-    assert recovered and all(f["source"] == "session-log" and f["pr"] and len(f["head"]) == 40 for f in recovered)
+    assert recovered and all(f["source"] == "session-log" and f["pr"] and len(f["head"]) == 12 for f in recovered)
     verdict_urls = {v["id"]: (v["pr"], v["url"]) for v in rf.read_jsonl(DATA / "verdicts.jsonl")}
     assert not [f["id"] for f in recovered if f["verdict"] and verdict_urls.get(f["verdict"]) != (f["pr"], f["url"])]
     posted = {(v["pr"], v["head"]) for v in rf.read_jsonl(DATA / "verdicts.jsonl")

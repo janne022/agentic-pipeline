@@ -9,6 +9,7 @@
     nodes{number headRefOid commits(first:100){nodes{commit{oid}}}}}}}'
     --jq '.data.repository.pullRequests.nodes[] | {pr:.number, head:.headRefOid, commits:[.commits.nodes[].commit.oid]}'
 Writes recovered.jsonl and recovered-unmapped.jsonl (heads without one pull request; no text).
+A `gate_note` added by hand to a row of recovered.jsonl (a reviewed allow marker) is kept.
 """
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     comments = rf.read_jsonl(args.comments)
     verdicts = rf.harvest(comments, 1, 10**9)[0]
     found, unmapped, duplicates = rf.recover(rows, verdicts, rf.read_jsonl(args.prs), comments)
+    notes = {r["id"]: r["gate_note"] for r in rf.read_jsonl(args.out / "recovered.jsonl") if "gate_note" in r}
+    found = [dict(f, gate_note=notes[f["id"]]) if f["id"] in notes else f for f in found]
     rf.write_jsonl(args.out / "recovered.jsonl", found)
     rf.write_jsonl(args.out / "recovered-unmapped.jsonl", unmapped)
     print(f"rows={len(rows)} recovered={len(found)} duplicates_of_posted_blocks={duplicates} "
