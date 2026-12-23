@@ -170,8 +170,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   recorded as a defect instead. A run is counted before it starts; after three on
   one head without a completed one the run stops with `budget_exhausted` and
   starts no further reviewer. A usage limit gives the count back.
-- **Failed CI (#756).** Only a required check that concluded `failure` is given to
-  a worker. The run files a failed attempt on the last milestone and starts one
+- **Failed CI (#756).** A required check that concluded `failure` is given to a
+  worker, and so is one that ended `cancelled` after a step of its own job failed
+  (`ci.cancel_run_on_failure` ends a failing job like that; #792). The worker is
+  told the check and the step, and messages say "cancelled after step X failed".
+  The newest job of the check decides: a job without a failed step, a job whose
+  steps cannot be read or tied to the check on this head, and a newer job that
+  passed or is still running leave it "cancelled". The run files a failed attempt on the last milestone and starts one
   worker under `acquire_lease(ci_fix=True)` with the check names, links and a
   bounded excerpt, all marked as data. A pushed new head is verified and goes
   through CI again before any review; nothing recorded for the old head counts
@@ -186,13 +191,26 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   exhausted one is granted only by the Python call
   `Controller.resolve_failure_decision`; no CLI command does it.
   No worker starts, and the run stops with `owner_decision`, when a required
-  check was cancelled, timed out, skipped or ended in another way than `failure`,
+  check was cancelled without a failed step, timed out, skipped or ended in another
+  way than `failure`,
   when no required check is named, or when the head came out of the QA repair
   (the targeted review accepts no further commit). A check that never ran is a
   wait. If the CI fix run leaves the worktree off the head (unpushed commit,
   changed file), nothing is verified until you restore it. When the fix lease
   expired after a push on a milestone with dependencies, the stop says which
   `git reset --keep` commands to run.
+- **A push whose pull request cannot be read (#792).** After a worker ends, the
+  lookup of its PR is read up to three times. If it still does not show the
+  worker's commit and the remote-tracking ref `refs/remotes/origin/<branch>` does,
+  the run goes on from that commit: it is verified, and before CI is read the run
+  looks for the PR again. Until GitHub shows the commit on an open PR of that
+  branch there is no CI admission, review or merge decision. When `gh` does not
+  answer, the run exits waiting (3): run `apipe run` again. When `gh` answers
+  without it, the run stops with `owner_decision` (`pr_unconfirmed`): open or
+  update the PR, then run `apipe run`. A milestone worker on a feature with no PR
+  yet, for which GitHub answers that there is none, is a failed run as before, so
+  that the retry opens one. A push that did not move the remote-tracking ref (a
+  push to a URL, or a remote not named `origin`) is treated as not pushed.
 - **New code after failed CI.** A commit pushed by hand is not picked up, and
   `approve-contract` is refused in this state. Only when no milestone depends on
   another and no QA review ran does a stop name

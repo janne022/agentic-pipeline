@@ -40,6 +40,12 @@ of the last milestone and gets one worker run under ``acquire_lease(..., ci_fix=
 again. At most ``CI_FIX_RUNS`` runs per feature, fewer if the retry budget says so. A head that came out of the QA
 repair gets no worker: the targeted review accepts only the recorded repair.
 
+A pushed commit without a confirmed PR (#792)
+---------------------------------------------
+A worker's commit that the remote-tracking ref shows as pushed, but whose pull request the adapter could not
+confirm, is handed to verification by the process that ran the worker. ``_confirm_pr`` asks again before every CI
+read; until GitHub shows the commit on a PR of the branch nothing goes to CI admission, review or merge decision.
+
 Repair (#746)
 -------------
 The controller allows one bounded repair round. The repair worker runs under a repair lease
@@ -59,10 +65,11 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        feature state, defects again after the targeted review (the repair budget is
                        spent), a repaired head that fails verification or CI, a second schedule that
                        returns nothing on an unchanged feature, a required check that did not run to a failure
-                       (cancelled, timed out, skipped, ...), failed CI that names no required check, failed CI after
+                       (cancelled without a failed step, timed out, skipped, ...), failed CI that names no required check, failed CI after
                        the QA repair, a worktree left off the head by a CI fix run, a worker's or repair worker's lease that is
                        no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
-                       ``CI_READ_ERROR_LIMIT`` times in a row (#744)
+                       ``CI_READ_ERROR_LIMIT`` times in a row (#744), or ``gh`` answers without the pushed commit on a
+                       PR of the branch (#792)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
@@ -257,6 +264,8 @@ def _repair_prompt(feature_id: str, head: str, packages: list[dict], defects: li
 class WorkerPort(Protocol):
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict: ...
     def observe(self, run: dict) -> dict: ...
+    # #792, optional: a port whose ``observe`` reports ``pushed_head`` also has
+    # ``find_pr(branch, head) -> (number | None, what was found instead, unread)``.
 
 
 @dataclass(frozen=True)
@@ -835,7 +844,11 @@ class Belt:
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
+            self.st.pop("pr_unconfirmed", None)
             self._save()
+        # #792: without a known PR, an answered "there is none" stays a failed run, so that a worker opens one
+        if obs.get("pushed_head") != f["head_sha"] and not (obs.get("pr_missing") and self._pr() is None):
+            obs = self._accept_pushed(obs)
         if obs.get("harness_limit"):  # #684: the harness refuses further work; no attempt, no second worker
             limit = str(obs["harness_limit"])
             return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
@@ -868,6 +881,38 @@ class Belt:
                 f"(if it stays active: apipe controller recover-worker); the next run dispatches {mid} under a new lease",
                 {"code": exc.code, "lease_id": d["lease_id"], "run_id": run_id})
         return None
+
+    def _accept_pushed(self, obs: dict) -> dict:
+        """#792: the worker pushed, but its pull request could not be confirmed. Go on from the pushed commit (this
+        process owns the worker, so only it can end the lease cleanly); ``_confirm_pr`` holds CI, and with it review
+        and merge decision, until GitHub shows that commit on a PR of this branch."""
+        if not obs.get("pushed_head"):
+            return obs
+        self.st["pr_unconfirmed"] = str(obs["pr_branch"])
+        self._save()
+        return {"state": "completed", "head_sha": obs["pushed_head"], "output": obs.get("output_of_worker", ""),
+                "usage": obs.get("usage"), "tests_run": [], "changed_paths": []}
+
+    def _confirm_pr(self, f: dict) -> RunResult | None:
+        branch = self.st.get("pr_unconfirmed")
+        if not branch:
+            return None
+        head = f["head_sha"]
+        number, problem, unread = self.implementer.find_pr(branch, head)
+        if number is not None and self._pr() in (None, number):
+            self.st["pr_number"] = number
+            del self.st["pr_unconfirmed"]
+            self._save()
+            return None
+        if number is not None:
+            problem = f"branch {branch!r} has PR #{number}, the feature's PR is #{self._pr()}"
+        why = f"the pushed commit {head[:12]} is not confirmed on a pull request: {problem}"
+        if unread:
+            return RunResult("waiting", waiting_on=f"{why}; run apipe run again: it looks again and goes on from "
+                                                   f"that commit")
+        return self._stop("owner_decision", None, why,
+                          f"make an open pull request of branch {branch} show commit {head}, then run apipe run again",
+                          {"stop": "pr_unconfirmed", "branch": branch, "head_sha": head})
 
     def _record_usage(self, usage: Any, key: str, milestone_id: str | None) -> None:
         """#670: record what the harness reported so the quota ceilings see it; idempotent per run (dedup key).
@@ -1033,6 +1078,8 @@ class Belt:
                               {"harness_limit": limit})
         new = obs.get("head_sha")
         rep["output"] = str(obs.get("output", ""))[:600]
+        if obs.get("pushed_head") and new != head:
+            obs = self._accept_pushed(obs)
         if obs.get("state") == "completed" and new and new != head:
             pr = obs.get("pr_number")
             if pr is not None and int(pr) != self._pr():
@@ -1362,6 +1409,9 @@ class Belt:
                           "open or identify the PR (a worker run must report pr_number), then resume")
 
     def _ci(self, f: dict) -> RunResult | None:
+        unconfirmed = self._confirm_pr(f)
+        if unconfirmed is not None:
+            return unconfirmed
         pr = self._pr()
         if pr is None:
             return self._no_pr()
@@ -1661,6 +1711,8 @@ class Belt:
             return RunResult("waiting", waiting_on=why)
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         new = obs.get("head_sha")
+        if obs.get("pushed_head") and new != head and self.descends(self.project, head, new):
+            obs = self._accept_pushed(obs)
         rep.update(done=True, output=str(obs.get("output", ""))[:600], tests_run=list(obs.get("tests_run") or []))
         if obs.get("harness_limit"):
             rep["limit"] = str(obs["harness_limit"])

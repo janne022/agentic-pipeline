@@ -5,7 +5,8 @@ The test copies this file to ``<bin>/claude`` behind a shebang. It reads ``STUB_
     {"dir": <scratch dir>, "calls": [<call>, ...]}
 
 Worker calls take the ``calls`` entry of their index (the last entry repeats). A call is
-``{"mode": "commit"|"nocommit"|"hang"|"descendant", "files": {name: text}}``. A reviewer call
+``{"mode": "commit"|"nocommit"|"hang"|"descendant", "files": {name: text}}``; with ``"push": true`` the commit
+also moves the remote-tracking ref. A reviewer call
 (``--restricted`` in the arguments) takes the ``reviews`` entry of its index (the last entry repeats; without
 ``reviews`` it approves) as the verdict on the head named in its prompt.
 """
@@ -63,6 +64,8 @@ if mode in ("commit", "descendant"):
         Path(name).write_text(text, encoding="utf-8")
     git("add", "-A")
     git("commit", "-q", "--allow-empty", "-m", f"worker call {n}")
+    if call.get("push"):  # what a successful push does here: git moves the remote-tracking ref
+        git("update-ref", f"refs/remotes/origin/{git('rev-parse', '--abbrev-ref', 'HEAD')}", "HEAD")
 if mode == "descendant":
     # A daemon that leaves the worker's session and clears its environment: nothing ties it to the lease.
     pid_file = scratch / "descendant.pid"

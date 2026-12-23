@@ -488,36 +488,68 @@ class ClaudeImplementer:
         if code != 0 or not branch or branch == "HEAD":
             return _failed(f"{output}\nworker completed on a detached HEAD; no branch to find a PR for",
                            infrastructure=True, head_sha=head)
-        pr = self._pr_for(branch)
-        if pr == "timeout":
-            return _failed(f"{output}\nworker completed but `gh pr list` for branch {branch!r} timed out "
-                           f"{GH_READS} times", infrastructure=True, head_sha=head)
-        if pr is None:
-            return _failed(f"{output}\nworker completed but no open PR was found for branch {branch!r}",
-                           infrastructure=True, head_sha=head)
-        number, pr_head = pr
-        if pr_head and pr_head.lower() != head:
-            return _failed(f"{output}\nPR #{number} head {pr_head} differs from the worktree HEAD {head}; "
-                           f"the work is not pushed", infrastructure=True, head_sha=head)
-        return {"state": "completed", "head_sha": head, "pr_number": number, "output": output,
-                "changed_paths": [], "tests_run": [], "failing_ids": [], "infrastructure_error": False}
+        found = self._pr_for(branch, head)
+        if isinstance(found, tuple) and found[1] == head:
+            return {"state": "completed", "head_sha": head, "pr_number": found[0], "output": output,
+                    "changed_paths": [], "tests_run": [], "failing_ids": [], "infrastructure_error": False}
+        pushed = self._pushed(branch, head)
+        why = (f"PR #{found[0]} head {found[1]} differs from the worktree HEAD {head}; "
+               + ("GitHub does not show the pushed commit" if pushed else "the work is not pushed")
+               if isinstance(found, tuple) else f"worker completed but {_lookup_problem(branch, found)}")
+        failed = _failed(f"{output}\n{why}", infrastructure=True, head_sha=head)
+        if pushed:  # #792: the belt can go on from this commit and confirm the pull request before CI
+            failed.update(pushed_head=head, pr_branch=branch, pr_missing=found is None, output_of_worker=output)
+        return failed
 
-    def _pr_for(self, branch: str) -> tuple[int, str] | str | None:
-        """The open PR of ``branch`` as (number, head), None if there is none, "timeout" if it was not read."""
-        code, out = _read_gh(self.run, ["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
-                                        "number,headRefOid", "--limit", "5"], self.project, self.sleep)
-        if code == GH_TIMEOUT_CODE:
-            return "timeout"
-        if code != 0:
-            return None
-        try:
-            rows = json.loads(out)
-        except ValueError:
-            return None
-        for row in rows if isinstance(rows, list) else ():
-            if isinstance(row, dict) and type(row.get("number")) is int and row["number"] > 0:
-                return row["number"], str(row.get("headRefOid") or "")
-        return None
+    def find_pr(self, branch: str, head: str) -> tuple[int | None, str, bool]:
+        """A later look for the open PR of ``branch`` at ``head`` (#792): (number, "", False), or
+        (None, what was found instead, True when ``gh`` did not answer)."""
+        found = self._pr_for(branch, head)
+        if isinstance(found, tuple) and found[1] == head:
+            return found[0], "", False
+        return None, _lookup_problem(branch, found), isinstance(found, str)
+
+    def _pushed(self, branch: str, head: str) -> bool:
+        """git moves the remote-tracking ref when a push succeeds: a local read that needs no network."""
+        code, out = self.run(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"], self.project)
+        return code == 0 and out.strip().lower() == head
+
+    def _pr_for(self, branch: str, head: str) -> tuple[int, str] | str | None:
+        """The open PR of ``branch`` as (number, head), read up to ``GH_READS`` times until it shows ``head``.
+
+        Otherwise the last answer: None if there is no PR, its (number, other head), or, if ``gh`` never
+        answered, "timeout" or "error"."""
+        answered, found, unread = False, None, "error"
+        for attempt in range(GH_READS):
+            if attempt:
+                self.sleep(GH_RETRY_SECONDS)
+            code, out = _read_gh(self.run, ["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
+                                            "number,headRefOid", "--limit", "5"], self.project, self.sleep)
+            if code == GH_TIMEOUT_CODE:  # ``_read_gh`` has already read it ``GH_READS`` times
+                unread = "timeout"
+                break
+            try:
+                rows = json.loads(out) if code == 0 else None
+            except ValueError:
+                rows = None
+            if not isinstance(rows, list):
+                continue
+            answered = True
+            found = next(((row["number"], str(row.get("headRefOid") or "").lower()) for row in rows
+                          if isinstance(row, dict) and type(row.get("number")) is int and row["number"] > 0), None)
+            if found and found[1] == head:
+                break
+        return found if answered else unread
+
+
+def _lookup_problem(branch: str, found: tuple[int, str] | str | None) -> str:
+    if found == "timeout":
+        return f"`gh pr list` for branch {branch!r} timed out {GH_READS} times"
+    if found == "error":
+        return f"`gh pr list` for branch {branch!r} failed {GH_READS} times"
+    if found is None:
+        return f"no open PR was found for branch {branch!r}"
+    return f"PR #{found[0]} of branch {branch!r} is at head {found[1] or 'unknown'}"
 
 
 def parse_review(text: str, head_sha: str) -> dict[str, Any]:

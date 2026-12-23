@@ -455,6 +455,18 @@ does not schedule a worker, clear human/dependency/quota holds, complete a task,
 or merge a PR. On success it requests the recorded reviewer; on failed checks it
 returns evidence to the implementer through the existing flow.
 
+A check that ended `cancelled` is a failed check only when a step of the job
+behind it failed: with `ci.cancel_run_on_failure` a failing job cancels its own
+run. A job without a failed step was cancelled from outside and stays
+"cancelled", as does one whose steps cannot be read or cannot be tied to the
+check on the exact head (#792). This changes who gets the evidence, not what is
+green: a cancelled check never satisfies a required check.
+
+A commit that a worker pushed is not dropped because its pull request could not
+be read. Verification may start from a commit that the remote-tracking ref
+shows as pushed; CI admission, review and merge decision wait until GitHub
+shows that commit as the head of an open pull request of the same branch (#792).
+
 Recovery fences the old owner before a replacement can write. It preserves
 committed and dirty work, review history, and spent budgets; it cleans only
 resources whose ownership is established. Unknown process state, unsupported
