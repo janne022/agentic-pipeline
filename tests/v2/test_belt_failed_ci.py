@@ -224,7 +224,7 @@ def test_failed_ci_after_a_qa_repair_stops_without_a_worker(tmp_path):
     run.ci.observe = observe
     for _ in range(2):
         summary = _stopped(run.run(FID), "owner_decision")
-        assert "repair round is spent" in summary and "unit" in summary
+        assert "came out of a QA repair" in summary and "unit" in summary  # #823: a round may be left
     assert run.implementer.starts == ["M1", "M2", "repair"] and len(run.qa.heads) == 1
     assert ctrl.get_feature(FID)["qa_state"] == "TARGETED_REVIEW"
 

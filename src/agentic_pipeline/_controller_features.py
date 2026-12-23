@@ -93,10 +93,14 @@ class _FeaturesMixin:
             try:
                 done = latest("REPAIR_RECORDED", head_sha) if targeted else None
                 if done is not None:
-                    found_defects = latest("SUBSTANTIVE_DEFECT_RECORDED", done["old_head_sha"])  # g0:allow:secrets journal event name, not a credential
-                    if found_defects is not None:
-                        repair = {"old_head_sha": done["old_head_sha"], "cited_defects": done["cited_defects"],
-                                  "defects": found_defects["defects"]}
+                    # the verdict the repair answers: a full review, or (second repair, #823) a targeted one
+                    old = done["old_head_sha"]
+                    answered = next((e for e in events if e["source_head_sha"] == old and e["event_type"] in (
+                        "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")), None)  # g0:allow:secrets journal event names, not credentials
+                    if answered is not None:
+                        found = json.loads(answered["details_json"])
+                        repair = {"old_head_sha": old, "cited_defects": done["cited_defects"],
+                                  "defects": found["defects"] if "defects" in found else done["defects"]}
             except (ValueError, TypeError, KeyError, AttributeError):
                 repair = None
             return {"base_sha": feature["base_sha"], "contract": contract if isinstance(contract, dict) else None,

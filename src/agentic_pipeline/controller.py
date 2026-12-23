@@ -56,6 +56,7 @@ from ._controller_base import (  # noqa: F401  (re-exported: tests and callers i
     TrustedSupervisor,
     ProcessSupervisorAttestation,
     REQUEST_ACTOR_ROLES,
+    MAX_REPAIRS,
     _require_request_actor,
     _require_valid_findings,
     ControllerError,
@@ -484,6 +485,8 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_rtar.add_argument("--original-reviewer", default=None, help="deprecated; ignored as authority")
     p_rtar.add_argument("--passed", action="store_true", default=False)
     p_rtar.add_argument("--metadata-json", default=None)
+    p_rtar.add_argument("--defects-json", default=None,
+                        help="the defects (list) of a failed verification; a further repair needs them")
     p_rtar.add_argument("--expected-revision", type=int, default=None)
     p_rtar.add_argument("--idempotency-key", required=True)
     p_rtar.add_argument("--signature-file", default=None,
@@ -805,6 +808,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
             )
         elif args.subcommand == "verify-targeted":
             meta = json.loads(args.metadata_json) if args.metadata_json else None
+            targeted_defects = json.loads(args.defects_json) if args.defects_json else None
             if args.print_payload:
                 from ._controller_approvals import demanding_roots, payload_for
                 feature = ctrl.get_feature(args.feature)
@@ -813,7 +817,8 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 _write_stdout_bytes(payload_for(
                     (roots or [ctrl.root])[0], "targeted_verification", feature_id=args.feature,
                     head_sha=args.head_sha, contract_sha256=feature["contract_sha256"],
-                    verdict="APPROVED" if args.passed else "DEFECTS_FOUND", signer=args.reviewer.strip()))
+                    verdict="APPROVED" if args.passed else "DEFECTS_FOUND", signer=args.reviewer.strip(),
+                    findings=targeted_defects))
                 return 0
             out = ctrl.record_targeted_verification(
                 args.feature,
@@ -821,6 +826,7 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 reviewer=args.reviewer,
                 original_reviewer=args.original_reviewer,
                 passed=args.passed,
+                defects=targeted_defects,
                 metadata=meta,
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,

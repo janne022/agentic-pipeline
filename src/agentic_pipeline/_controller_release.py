@@ -20,7 +20,8 @@ from typing import Any, Callable, Iterator
 import uuid
 import warnings
 
-from ._controller_approvals import require_signed_verdict, signature_binding
+from ._controller_approvals import demanding_roots, require_signed_verdict, signature_binding
+from ._controller_dispatch import _recorded_repair_defects, _require_repair_budget
 from .acceptance_executor import verify_artifacts
 from .mergeauth import NotUnmerged, SourceError, unmerged_reads
 from .mergeprovenance import _APPROVALS, _VERDICTS
@@ -134,8 +135,17 @@ def _require_replaced_approval(conn: sqlite3.Connection, feature: sqlite3.Row) -
                         "by hand, outside the controller receipt, or start a new feature for further work")
 
 
-def _require_unreviewed_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> None:
-    """In signed mode, refuse a further review of a head that already has a verdict of this feature (#763).
+#: #823: what a signed targeted verification of an already reviewed head leaves to do.
+_NO_TARGETED_AGAIN = ("a signed verdict is accepted once per head and the targeted review takes no further commit: "
+                      "have the head reviewed and merge the pull request by hand, outside the controller receipt, or "
+                      "start a new feature")
+
+
+def _require_unreviewed_head(conn: sqlite3.Connection, feature_id: str, head_sha: str,
+                             required_action: str = "a signed verdict is accepted once per head: push a new commit, "
+                             "run invalidate-mutation, verify every milestone and CI on it, then sign and record its "
+                             "review") -> None:
+    """In signed mode, refuse a further verdict on a head that already has one of this feature (#763, #823).
 
     The signed payload has no nonce and does not name the contract, so a stored signature for the head would verify
     again when the head moves back to it. Neither the contract nor the verdict of the journaled entry matters."""
@@ -145,9 +155,7 @@ def _require_unreviewed_head(conn: sqlite3.Connection, feature_id: str, head_sha
         return
     raise ControllerError(
         "review_head_already_reviewed", "$.head_sha", "a head without a verdict of this feature", head_sha,
-        category="SECURITY_INCIDENT", retryable=False,
-        required_action="a signed verdict is accepted once per head: push a new commit, run invalidate-mutation, "
-                        "verify every milestone and CI on it, then sign and record its review")
+        category="SECURITY_INCIDENT", retryable=False, required_action=required_action)
 
 
 def _independent_review_on_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> bool:
@@ -686,9 +694,12 @@ class _ReleaseMixin:
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Record bounded legitimate source repair after cited defects.
+        """Record bounded legitimate source repair after cited defects, at most ``MAX_REPAIRS`` per contract.
 
-        `defects` optionally carries structured findings (e.g. disposition repaired-in-qa).
+        `defects` optionally carries structured findings (e.g. disposition repaired-in-qa). For a failed targeted
+        verification that an earlier version journaled without its defects (#823) they are the defects being
+        repaired, and `cited_defects` must be among them; where signatures are demanded no such repair is recorded.
+        Where they are, a new head that already has a verdict is refused: its targeted review could not be signed.
 
         The controller reads the change old_head_sha..new_head_sha in the feature's canonical worktree. The commits
         must exist, new must descend from old, the change must be non-empty and `affected_paths` must be exactly
@@ -737,24 +748,15 @@ class _ReleaseMixin:
                 if f_row["feature_state"] != "QA_DEFECTS" or f_row["qa_state"] != "DEFECTS_FOUND":
                     raise ControllerError("repair_not_eligible", "$.qa_state", "recorded substantive defects",
                                           f_row["qa_state"], category="ACCEPTANCE_GAP", retryable=False)
-                if f_row["source_repair_rounds"] > 1:
-                    raise ControllerError(
-                        "repair_budget_exhausted",
-                        "$.source_repair_rounds",
-                        "at most 1 bounded repair round",
-                        f_row["source_repair_rounds"],
-                        category="ACCEPTANCE_GAP",
-                        retryable=False,
-                    )
+                repairs = _require_repair_budget(conn, f_row)
                 if old_head_sha != f_row["head_sha"] or new_head_sha == old_head_sha:
                     raise ControllerError("invalid_repair_heads", "$.old_head_sha", "current head and a different new head",
                                           old_head_sha, category="ACCEPTANCE_GAP", retryable=False)
-                defect_row = conn.execute(
-                    "SELECT details_json FROM journal_events WHERE feature_id = ? AND source_head_sha = ? "
-                    "AND contract_hash = ? AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
-                    "ORDER BY seq DESC LIMIT 1", (feature_id, old_head_sha, f_row["contract_sha256"]),
-                ).fetchone()
-                recorded_defects = json.loads(defect_row["details_json"]).get("defects", []) if defect_row else []
+                signed_mode = bool(demanding_roots("targeted_verification", root=self.root,
+                                                   worktree=f_row["canonical_worktree"]))
+                recorded_defects = _recorded_repair_defects(conn, f_row)
+                if recorded_defects is None:  # #823: no unsigned defects where verdicts are signed
+                    recorded_defects = [] if signed_mode else (defects or [])
                 references = set()
                 for defect in recorded_defects:
                     if isinstance(defect, str):
@@ -765,6 +767,11 @@ class _ReleaseMixin:
                 if not set(item.strip() for item in cited_defects).issubset(references):
                     raise ControllerError("unknown_repair_defect", "$.cited_defects", "recorded defect references",
                                           cited_defects, category="ACCEPTANCE_GAP", retryable=False)
+                if signed_mode:  # before the round is used: the targeted review of this head would be refused
+                    _require_unreviewed_head(
+                        conn, feature_id, new_head_sha,
+                        "commit on top of this head, push, and record the repair with the new head: apipe controller "
+                        "record-repair (the old head stays)")
                 # The form of the claim is checked only for a new request: a replay of a request an older
                 # version accepted returned its cached result above.
                 validate_claimed_repair_paths(affected_paths)
@@ -778,6 +785,7 @@ class _ReleaseMixin:
                     """
                     UPDATE features
                        SET head_sha = ?,
+                           source_repair_rounds = MAX(source_repair_rounds, ?),
                            feature_state = 'ACTIVE',
                            qa_state = 'TARGETED_REVIEW',
                            ci_state = 'STALE',
@@ -785,7 +793,7 @@ class _ReleaseMixin:
                            updated_at = ?
                      WHERE feature_id = ?
                     """,
-                    (new_head_sha, new_rev, _now_iso(), feature_id),
+                    (new_head_sha, repairs + 1, new_rev, _now_iso(), feature_id),
                 )
                 conn.execute("UPDATE evidence_records SET valid = 0 WHERE feature_id = ? AND head_sha != ?",
                              (feature_id, new_head_sha))
@@ -841,11 +849,15 @@ class _ReleaseMixin:
         expected_revision: int | None = None,
         idempotency_key: str,
         signature: str | None = None,
+        defects: list[dict[str, Any]] | list[str] | None = None,
     ) -> dict[str, Any]:
         """Record targeted verification of a repaired candidate by the original reviewer.
 
+        A failed verification journals its ``defects``; without them no further repair starts (#823).
+
         When ``approvals.require_signature`` lists ``review_verdict``, ``signature`` must be an SSH signature by an
-        allowed signer named ``reviewer`` over this head, contract and verdict (kind ``targeted_verification``, #794).
+        allowed signer named ``reviewer`` over this head, contract, verdict and any findings (kind
+        ``targeted_verification``, #794), and a head that already has a verdict of this feature takes none.
 
         The original reviewer is read from the journaled defect receipt. The caller-supplied
         ``original_reviewer`` is deprecated and never used as authority; it is only checked
@@ -868,6 +880,9 @@ class _ReleaseMixin:
                 )
         if metadata is not None:
             validate_native_review_metadata(metadata, phase="targeted_verification")
+        _require_valid_findings(defects, "$.defects")
+        if passed and defects:
+            raise ControllerError("invalid_verdict", "$.defects", "no defects with a passing verification", defects)
 
         idem_payload = {
             "op": "record_targeted_verification",
@@ -878,6 +893,8 @@ class _ReleaseMixin:
         }
         if original_reviewer is not None:
             idem_payload["original_reviewer"] = original_reviewer.strip()
+        if defects:
+            idem_payload["defects"] = defects
         if signature:
             idem_payload["signature_sha256"] = signature_binding(signature)
         with self._connect() as conn:
@@ -896,7 +913,8 @@ class _ReleaseMixin:
                 signed = require_signed_verdict(
                     self.root, f_row["canonical_worktree"], "targeted_verification", name=reviewer.strip(),
                     signature=signature, feature_id=feature_id, head_sha=head_sha,
-                    contract_sha256=f_row["contract_sha256"], verdict="APPROVED" if passed else "DEFECTS_FOUND")
+                    contract_sha256=f_row["contract_sha256"], verdict="APPROVED" if passed else "DEFECTS_FOUND",
+                    findings=defects or None)
 
                 if head_sha != f_row["head_sha"]:
                     raise ControllerError(
@@ -914,6 +932,8 @@ class _ReleaseMixin:
                 if f_row["feature_state"] != "QA_READY" or f_row["qa_state"] != "TARGETED_REVIEW":
                     raise ControllerError("review_not_eligible", "$.qa_state", "targeted review after repair", f_row["qa_state"],
                                           category="ACCEPTANCE_GAP", retryable=False)
+                if signed is not None:  # #823: with two repairs a head can come back, and with it its signature
+                    _require_unreviewed_head(conn, feature_id, head_sha, _NO_TARGETED_AGAIN)
 
                 if not _hub._milestone_evidence_current(conn, f_row, head_sha):
                     raise ControllerError("repair_evidence_not_current", "$.milestones", "verified evidence on repaired head",
@@ -928,8 +948,8 @@ class _ReleaseMixin:
                 repair_details = json.loads(repair["details_json"]) if repair else {}
                 defect = conn.execute(
                     "SELECT details_json FROM journal_events WHERE feature_id = ? "
-                    "AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' AND source_head_sha = ? "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
-                    "AND contract_hash = ? AND seq < ? ORDER BY seq DESC LIMIT 1",
+                    "AND event_type IN ('SUBSTANTIVE_DEFECT_RECORDED', 'TARGETED_VERIFICATION_FAILED') "  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+                    "AND source_head_sha = ? AND contract_hash = ? AND seq < ? ORDER BY seq DESC LIMIT 1",
                     (feature_id, repair_details.get("old_head_sha"), f_row["contract_sha256"],
                      repair["seq"] if repair else 0),
                 ).fetchone()
@@ -964,8 +984,9 @@ class _ReleaseMixin:
                     """,
                     (tar_debit, new_f_state, new_qa_state, new_rev, _now_iso(), feature_id),
                 )
-                if passed:
-                    conn.execute("UPDATE milestones SET open_defects_json = '[]' WHERE feature_id = ?", (feature_id,))
+                if passed or defects:
+                    conn.execute("UPDATE milestones SET open_defects_json = ? WHERE feature_id = ?",
+                                 (json.dumps(defects or [], sort_keys=True), feature_id))
 
                 state = self._serialize_feature(conn, feature_id)
                 res = {
@@ -974,6 +995,7 @@ class _ReleaseMixin:
                     "reviewer": reviewer,
                     "passed": passed,
                     "targeted_qa_verifications_spent": tar_debit,
+                    **({} if passed else {"defects": defects or []}),
                     "state": state,
                 }
                 if original_reviewer is not None:

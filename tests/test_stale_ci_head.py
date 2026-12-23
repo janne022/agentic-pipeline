@@ -90,7 +90,7 @@ def test_record_repair_budget_exhausted_only_when_defective_stage_and_rounds_spe
     args = dict(old_head_sha=HEAD, new_head_sha=OLD, repair_diff="fix",
                 affected_paths=["file"], cited_defects=["D1"])
     with ctrl._connect() as conn:
-        conn.execute("UPDATE features SET source_repair_rounds = 2 WHERE feature_id = 'feature'")
+        conn.execute("UPDATE features SET source_repair_rounds = 3 WHERE feature_id = 'feature'")  # #823: past 2
     # Not in the defect stage: eligibility is reported first, whatever the round count.
     with pytest.raises(ControllerError) as not_eligible:
         ctrl.record_repair("feature", idempotency_key="r1", **args)
