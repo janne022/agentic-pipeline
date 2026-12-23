@@ -209,6 +209,7 @@ _EVENT_TEXT = {
     "RELEASE_MERGE_REQUESTED": "Merge requested",
     "RELEASE_MERGED": "Merge recorded",
     "RELEASE_MERGE_REFUSED": "Merge refused",
+    "RELEASE_UNMERGED_RESOLVED": "Merge resolved as not done",
     "LANDING_VERIFIED": "Landing verified",
     "BLOCKED_EXTERNAL": "Blocked on an external prerequisite",
 }

@@ -61,6 +61,7 @@ EVENT_STATIONS: dict[str, str] = {
     "TEST_CORRECTION_APPROVED": "spec-verification",  # g0:allow:secrets #279 signed-approval event, not a credential
     "TEST_CORRECTION_REQUESTED": "spec-verification",  # g0:allow:secrets #366 public event enum, not a credential
     "TEST_CORRECTION_REJECTED": "spec-verification",  # g0:allow:secrets #366 public event enum, not a credential
+    "RELEASE_UNMERGED_RESOLVED": "release",  # g0:allow:secrets #789 public event enum, not a credential
     "RELEASE_MERGE_REFUSED": "release",  # g0:allow:secrets #277 public event enum, not a credential
     "BLOCKED_EXTERNAL": "pipeline-tooling",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     NOTE_EVENT: "pipeline-tooling",  # replaced by the note's own station
@@ -82,7 +83,7 @@ REFUSAL_METHOD_STATIONS: dict[str, str] = {
         "run_independent_milestone_verification", "detect_source_or_contract_mutation"), "milestone-verification"),
     **dict.fromkeys(("observe_ci", "process_ci_notification"), "ci"),
     **dict.fromkeys(("request_final_qa", "record_review_verdict", "record_targeted_verification"), "qa-review"),
-    **dict.fromkeys(("evaluate_release", "submit_release", "verify_landing"), "release"),
+    **dict.fromkeys(("evaluate_release", "submit_release", "verify_landing", "resolve_unmerged"), "release"),
 }
 
 

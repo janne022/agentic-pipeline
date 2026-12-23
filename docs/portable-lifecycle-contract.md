@@ -473,6 +473,32 @@ run. No automatic reset of review history or inferred successful cleanup.
   an independently configured target in controller state.
   Existing `LANDED_VERIFIED` records produced by older local-worktree checks
   are not automatically revalidated and must not be treated as this evidence.
+- `resolve_unmerged` (`apipe controller resolve-unmerged --feature F
+  --expected-revision N --approver NAME --idempotency-key K`, #789) is the
+  owner's way out of `MERGING` when the merge did not happen. It applies only to
+  the latest `RELEASE_MERGE_REQUESTED` without a recorded outcome, while the
+  feature still has that request's repository, PR and head and an approved QA.
+  It reads the PR ten times through the timed `gh` path, 4 s before each read.
+  Every read must succeed and show `state` `OPEN` or `CLOSED`, `mergedAt`,
+  `mergeCommit` and `autoMergeRequest` null, and the requested head. Anything
+  else is refused and changes nothing (`release_pr_merged` points to
+  `verify_landing`; `release_unmerged_unproven` otherwise). On success the
+  feature returns to `QA_APPROVED` and `RELEASE_UNMERGED_RESOLVED` records the
+  approver, the time and each read. The old `submit_release` key is then refused
+  (`release_resolved_unmerged`); a new key passes every release check again.
+  `submit_release` and `resolve_unmerged` hold one OS lock file per feature next
+  to the database (`release_in_progress`), so a request whose process is still
+  running cannot be resolved.
+  Limits: the approver name is not authenticated (a name that held a lease on
+  the feature is refused, and `approvals.require_signature` does not cover this
+  operation); the lock does not reach between Windows and WSL sharing one
+  database; the reads are point-in-time and do not show a merge GitHub performs
+  later, for example from a merge queue or a `gh` process that outlived a killed
+  controller.
+  `merge-exec` treats a merge command ended by a signal as unknown. It reports a
+  refusal after two reads that show the PR unmerged only when `gh` itself exited
+  non-zero with a listed message that says nothing was merged; any other ending
+  re-reads in full.
 - The current active-lease check validates an ID and expiry, but does not
   authenticate the calling process; feature state exposes active lease IDs,
   and the CLI accepts worker and run identifiers from the caller. A portable

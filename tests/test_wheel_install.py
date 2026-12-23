@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from posix_shell import SH
 
 REPO = Path(__file__).resolve().parents[1]
 TIMEOUT = 900
@@ -142,7 +143,8 @@ def test_wheel_lists_the_design_assets_asvs_and_contract_table(wheel_env):
     assert not any("__pycache__" in n for n in names if n.startswith(pre))
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the hook command runs under POSIX sh")
+@pytest.mark.skipif(SH is None,
+                    reason="the hook command runs under POSIX sh (Git Bash on Windows)")
 def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env):
     w = wheel_env
     scratch = w["base"] / "scratch"
@@ -161,7 +163,7 @@ def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env
     def hook(cmd):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                    "tool_input": {"command": cmd}, "cwd": str(scratch)}
-        return _run(["sh", "-c", command], cwd=scratch, env=w["env"], stdin=json.dumps(payload))
+        return _run([SH, "-c", command], cwd=scratch, env=w["env"], stdin=json.dumps(payload))
 
     assert hook("git push origin main").returncode == 2
     ok = hook("ls")

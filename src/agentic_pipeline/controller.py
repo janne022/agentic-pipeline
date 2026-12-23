@@ -506,6 +506,12 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_land.add_argument("--expected-revision", type=int, default=None)
     p_land.add_argument("--idempotency-key", required=True)
 
+    p_res = sub.add_parser("resolve-unmerged", help="return a MERGING feature to QA_APPROVED after reads of the PR show its merge did not happen")
+    p_res.add_argument("--feature", required=True)
+    p_res.add_argument("--expected-revision", type=int, required=True)
+    p_res.add_argument("--approver", required=True)
+    p_res.add_argument("--idempotency-key", required=True)
+
     p_route = sub.add_parser("route-milestone", help="resolve authorized model routing for milestone")
     p_route.add_argument("--feature", required=True)
     p_route.add_argument("--milestone", required=True)
@@ -825,6 +831,9 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
                 expected_revision=args.expected_revision,
                 idempotency_key=args.idempotency_key,
             )
+        elif args.subcommand == "resolve-unmerged":
+            out = ctrl.resolve_unmerged(args.feature, expected_revision=args.expected_revision,
+                                        approver=args.approver, idempotency_key=args.idempotency_key)
         elif args.subcommand == "route-milestone":
             risk = json.loads(args.risk_json) if args.risk_json else None
             surfaces = json.loads(args.surfaces_json) if args.surfaces_json else None

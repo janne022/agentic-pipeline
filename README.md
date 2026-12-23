@@ -1184,7 +1184,17 @@ then `RELEASE_MERGED` (or `RELEASE_MERGE_REFUSED`); a call whose outcome is
 unknown stays `release_merge_unresolved` and is never retried under the same
 key; read the PR back and use `verify-landing`. A refusal is recorded only when a
 read of the PR shows it did not merge. If an unresolved merge turns out not to
-have happened, the feature stays `MERGING`: no operation releases it yet.
+have happened, the owner runs:
+
+```bash
+apipe controller resolve-unmerged --feature F --expected-revision N --approver NAME --idempotency-key K
+```
+
+It reads the PR ten times, 4 s apart. Only if every read succeeds and shows the
+PR open or closed, with no `mergedAt`, merge commit or armed auto-merge and on
+the requested head, does the feature go back to `QA_APPROVED`; merging again
+needs a new idempotency key and passes every check again. A merged PR is
+refused: use `verify-landing`.
 
 Each `gh` call of a run is limited to 60 s. A merge decision is not limited as a
 whole: with a `gh` that stops answering, its mergeability poll alone takes up to
