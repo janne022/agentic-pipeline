@@ -94,6 +94,8 @@ RUN_SKILLS = tuple(f"testing-{layer}" for layer in ("foundations", *testing_cont
 FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init")))
 #: Hex characters of a skill hash in station.json: short enough for the target's secrets gate.
 SKILL_HASH_CHARS = 16
+#: The bit of a Windows reparse tag saying the entry stands for another name.
+_NAME_SURROGATE = 0x20000000
 
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
@@ -522,9 +524,11 @@ def _skill_dir(rel: str) -> str:
 
 
 def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or a Windows junction, which `islink` does not report."""
-    tag = getattr(st, "st_reparse_tag", 0)  # Windows only, as is the constant below
-    return stat.S_ISLNK(st.st_mode) or bool(tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
+    """A symlink, or a Windows reparse point that stands for another name (a junction, a
+    symlink made by WSL), which `islink` does not report. Other reparse points, such as
+    OneDrive placeholders, are normal files and folders."""
+    tag = getattr(st, "st_reparse_tag", 0)  # Windows only
+    return stat.S_ISLNK(st.st_mode) or bool(tag & _NAME_SURROGATE)
 
 
 def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
@@ -543,7 +547,13 @@ def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
             return here, "a link"
         if i < len(parts) and not stat.S_ISDIR(st.st_mode):
             return here, "not a folder"
-    return None if stat.S_ISREG(st.st_mode) else (rel, "not a file")
+    if not stat.S_ISREG(st.st_mode):
+        return rel, "not a file"
+    try:
+        os.stat(target / rel)  # follows what lstat does not: Windows can refuse only here
+    except OSError:
+        return rel, "not readable"
+    return None
 
 
 def _unwritable(target: Path, rel: str) -> tuple[str, str] | None:

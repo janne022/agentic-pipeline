@@ -261,3 +261,99 @@ def test_a_folder_kept_for_one_file_names_what_is_missing_from_it(target, capsys
     assert install(target) == 0
     for path in (target / REFS).glob("*.md"):
         assert f"references/{path.name}" in line.split("missing from it:", 1)[1]
+
+
+# Reparse points made by hand, which needs no rights: (tag, data) as Windows stores them.
+LX_SYMLINK = (0xA000001D, b"\x02\x00\x00\x00mine.md")  # what WSL creates; a name surrogate
+# no program follows this from a file call, so reading it raises WinError 1920
+APP_EXEC_LINK = (0x8000001B, b"\x03\x00\x00\x00" + b"\0" * 8)
+VENDORED_MD = f"{SKILLS}/animation-vocabulary/SKILL.md"
+
+
+def reparse_point(path: Path, tag: int, data: bytes) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_WRITE, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    handle = kernel32.CreateFileW(str(path), 0x40000000, 0, None, 3, 0x00200000, None)
+    assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+    buf = tag.to_bytes(4, "little") + len(data).to_bytes(2, "little") + b"\0\0" + data
+    done = wintypes.DWORD()
+    try:
+        ok = kernel32.DeviceIoControl(  # FSCTL_SET_REPARSE_POINT
+            wintypes.HANDLE(handle), 0x000900A4, buf, len(buf), None, 0,
+            ctypes.byref(done), None)
+        error = ctypes.get_last_error()
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+    if not ok:
+        pytest.skip(f"this file system cannot hold the reparse point: {error}")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse points")
+@pytest.mark.parametrize("rel", [UNIT_MD, VENDORED_MD], ids=["first-party", "vendored"])
+@pytest.mark.parametrize("point, what", [(LX_SYMLINK, "a link"), (APP_EXEC_LINK, "not readable")],
+                         ids=["wsl-symlink", "unreadable"])
+def test_a_reparse_point_as_skill_file_is_kept(target, capsys, point, what, rel):
+    reparse_point(target / rel, *point)
+    for extra in ((), ("--force",)):
+        assert install(target, *extra) == 0
+        out = capsys.readouterr().out
+        if rel == UNIT_MD:
+            assert f"note: kept {UNIT_MD}, which is {what}" in out
+        assert os.lstat(target / rel).st_reparse_tag == point[0]
+    proposed = target / ".apipe" / "pipeline.yaml.proposed"
+    (target / ".apipe" / "pipeline.yaml").write_bytes(proposed.read_bytes())
+    assert install(target) == 0
+    capsys.readouterr()
+    code = doctor(target)
+    out = capsys.readouterr().out
+    assert code == 0, out
+    if rel == UNIT_MD:
+        assert f"note: kept {UNIT_MD}, which is {what}" in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse tags")
+def test_a_reparse_tag_that_is_no_name_surrogate_stays_a_normal_file(target, monkeypatch, capsys):
+    """A OneDrive placeholder needs a cloud filter to make, so its lstat result is simulated."""
+    assert install(target) == 0
+    (target / UNIT_MD).write_bytes(b"mine\n")
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        st = real(path, *args, **kwargs)
+        if not Path(path).as_posix().endswith(UNIT_MD):
+            return st
+        return type("Placeholder", (), {"st_mode": st.st_mode,
+                                        "st_reparse_tag": 0x9000001A})()  # IO_REPARSE_TAG_CLOUD
+
+    monkeypatch.setattr(install_claude.os, "lstat", lstat)
+    capsys.readouterr()
+    assert install(target) == 0
+    out = capsys.readouterr().out
+    assert f"kept your own {UNIT}" in out and "which is a link" not in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="WinError 1920")
+def test_a_path_that_lstat_reads_and_stat_cannot_is_kept(target, monkeypatch, capsys):
+    """A real APP_EXEC_LINK fails at lstat already, so the later failure is simulated."""
+    assert install(target) == 0
+    real = os.stat
+    refused = (target.resolve() / UNIT_MD).as_posix()
+
+    def refuse(path, *args, **kwargs):
+        if (kwargs.get("follow_symlinks", True) and isinstance(path, (str, os.PathLike))
+                and Path(path).as_posix() == refused):
+            raise OSError(22, "The file cannot be accessed by the system", str(path), 1920)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", refuse)
+    capsys.readouterr()
+    assert install(target) == 0
+    assert f"note: kept {UNIT_MD}, which is not readable" in capsys.readouterr().out
+    doctor(target)
+    assert f"note: kept {UNIT_MD}, which is not readable" in capsys.readouterr().out
