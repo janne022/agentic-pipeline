@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .. import review_findings, run_trace
+from .. import activity_ledger, review_findings, run_trace
 from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, timestamp
 
 _PR_REF = re.compile(r"(?:\bPR\s*#?|^#|/pull/)(\d{1,7})\b", re.I)
@@ -380,3 +380,186 @@ class _Controller:
                      station="milestone-verification", kind="stop", key="verification_unfinished",
                      milestone=row.get("milestone_id"), outcome="stopped",
                      summary="a verification was started and is not recorded as finished")
+
+
+def _jsonl(path: Path, result: ReadResult, prefix: str = "") -> list[tuple[int, dict]]:
+    """(line number, object) of every readable line; an unreadable one is counted, never fatal."""
+    rows: list[tuple[int, dict]] = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError as exc:
+        result.status = "partial"
+        result.skip(f"{prefix}not readable ({type(exc).__name__})")
+        return rows
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        parsed = activity_ledger.parse_lines([line])
+        if parsed:
+            rows.append((number, parsed[0]))
+        else:
+            result.skip(f"{prefix}a line that is not a JSON object")
+    return rows
+
+
+class FindingsReader:
+    """The committed review findings dataset (data/review-findings)."""
+
+    name = "findings"
+
+    def __init__(self, directory: Path, label: str = ""):
+        self.directory = Path(directory)
+        self.label = label or str(directory)
+
+    def paths(self) -> list[Path]:
+        return [self.directory / f"{n}.jsonl" for n in ("verdicts", "raw", "manual", "labels", "unparsed")]
+
+    def _rows(self, name: str, result: ReadResult) -> list[dict]:
+        path = self.directory / f"{name}.jsonl"
+        if not path.is_file():
+            if name in ("verdicts", "raw", "labels"):
+                result.status = "partial"
+                result.skip(f"{name}.jsonl is absent")
+            return []
+        rows = [row for _, row in _jsonl(path, result, f"{name}.jsonl: ")]
+        result.count(f"{name}.jsonl", len(rows))
+        return rows
+
+    def read(self) -> ReadResult:
+        result = ReadResult(self.name, self.label)
+        if not any(p.is_file() for p in self.paths()):
+            result.status = "missing"
+            result.skip("no dataset files")
+            return result
+        verdicts = self._rows("verdicts", result)
+        findings = self._rows("raw", result) + self._rows("manual", result)
+        labels = {str(x.get("id")): x for x in self._rows("labels", result)}
+        unparsed = self._rows("unparsed", result)
+        if unparsed:
+            result.skip("verdicts whose findings the harvest could not read (unparsed.jsonl)", len(unparsed))
+        if any(k.endswith("not a JSON object") for k in result.skipped):
+            result.status = "partial"
+
+        repositories: dict[int, str] = {}
+        for row in [*verdicts, *findings]:
+            match = _REPO_URL.search(str(row.get("url") or ""))
+            if match and _pr_number(row.get("pr")):
+                repositories.setdefault(row["pr"], match.group(1))
+
+        def common(row: dict) -> dict:
+            pr = _pr_number(row.get("pr"))
+            return {"source": "findings", "pr": pr, "unit": _unit(pr, repositories.get(pr, ""), ""),
+                    "evidence": clean(row.get("url"), FIELD_MAX)}
+
+        reviews: dict[str, Event] = {}
+        by_pr: dict[int, list[tuple]] = {}
+        for row in verdicts:
+            verdict = str(row.get("verdict") or "")
+            eid = f"review:{clean(row.get('id'), FIELD_MAX)}"
+            reviews[str(row.get("id"))] = event = Event(
+                id=eid, at=timestamp(row.get("created_at")), station="qa-review", kind="review", key=verdict.lower(),
+                outcome="passed" if verdict == "APPROVE" else "sent-back", commit=clean(row.get("head"), 40),
+                run=clean(row.get("id"), FIELD_MAX), attempt=clean(row.get("ordinal"), 20), attribution="reviewer",
+                summary=f"qa verdict {clean(verdict, 40)}, round {clean(row.get('round'), 20)}", **common(row))
+            result.events.append(event)
+            by_pr.setdefault(event.pr or 0, []).append((event.at, str(row.get("ordinal")).zfill(6), eid))
+        for pr, rounds in by_pr.items():
+            if pr:
+                ordered = [eid for _, _, eid in sorted(rounds)]
+                result.links.extend(Link(a, "followed-by", b) for a, b in zip(ordered, ordered[1:]))
+
+        for row in findings:
+            fid = str(row.get("id"))
+            review = reviews.get(str(row.get("verdict")))
+            structured = row.get("structured") if isinstance(row.get("structured"), dict) else None
+            label, who = labels.get(fid), "person"
+            if label is None and structured is not None and not review_findings.validate_finding(structured):
+                label, who = review_findings.finding_label(dict(structured, id=fid)), "reviewer"
+            fields = {"station": "unknown", "key": "unlabelled", "outcome": "", "attribution": "derived",
+                      "found_at": "qa-review" if review else ""}
+            if label is not None and not review_findings.validate_label(label):
+                fields = {"station": label["escaped_from"], "found_at": label["found_at"], "key": label["class"],
+                          "outcome": label["disposition"], "attribution": who}
+                if label.get("post_merge"):
+                    fields["found_at"] = "post-merge"
+            refs = row.get("refs") or (structured or {}).get("evidence")
+            eid = f"finding:{clean(fid, FIELD_MAX)}"
+            result.events.append(Event(
+                id=eid, at=review.at if review else "", kind="finding", severity=clean(row.get("severity"), 20),
+                commit=review.commit if review else "", run=clean(row.get("verdict"), FIELD_MAX),
+                files=_files(refs), summary=clean(row.get("text")), **fields, **common(row)))
+            if review:
+                result.links.append(Link(eid, "found-in", review.id))
+        return result
+
+
+_SPAWN_STATIONS = {"planner": "planner-contract", "spec-verifier": "spec-verification", "backend-worker": "worker",
+                   "frontend-worker": "worker", "qa-judge": "qa-review"}
+
+
+class LedgerReader:
+    """The activity ledger (.apipe/runs): guard refusals, agent spawns, file edits, tool misuse."""
+
+    name = "ledger"
+
+    def __init__(self, repo: Path, label: str = ".apipe/runs"):
+        self.repo = Path(repo)
+        self.directory = self.repo / ".apipe" / "runs"
+        self.label = label
+
+    def paths(self) -> list[Path]:
+        return sorted(self.directory.glob("*.jsonl")) if self.directory.is_dir() else []
+
+    def _relative(self, path: str) -> str:
+        """A path below the repository (or one of its worktrees); else the file name alone."""
+        text = path.replace("\\", "/")
+        root = str(self.repo.resolve()).replace("\\", "/").rstrip("/") + "/"
+        if text.lower().startswith(root.lower()):
+            return re.sub(r"^\.worktrees/[^/]+/", "", text[len(root):])
+        return text.rsplit("/", 1)[-1] if re.match(r"^(?:[A-Za-z]:)?/", text) else text
+
+    def read(self) -> ReadResult:
+        result = ReadResult(self.name, self.label)
+        files = self.paths()
+        if not files:
+            result.status = "missing"
+            result.skip("no session files")
+            return result
+        for path in files:
+            session = clean(path.stem, FIELD_MAX)
+            result.count("sessions")
+            for number, row in _jsonl(path, result):
+                result.count("lines")
+                self._entry(result, session, number, row)
+        return result
+
+    def _entry(self, result: ReadResult, session: str, number: int, row: dict) -> None:
+        actor = clean(row.get("actor"), 60)
+
+        def add(suffix: str, **fields: Any) -> None:
+            fields["key"] = clean(fields.get("key"), FIELD_MAX)
+            fields["summary"] = clean(fields.get("summary"))
+            result.events.append(Event(
+                id=f"ledger:{session}:{number}{suffix}", at=timestamp(row.get("ts")), source="ledger", run=session,
+                evidence=f"{self.label}/{session}.jsonl:{number}", **fields))
+
+        found = False
+        if row.get("event") == "guard_refusal":
+            add("", station="gate", kind="refusal", key=row.get("rule_id") or "other", outcome="refused",
+                summary=f"guard refused {actor}: {row.get('shape')}")
+            return
+        if isinstance(row.get("spawn"), str):
+            found = True
+            add("", station=_SPAWN_STATIONS.get(row["spawn"], "unknown"), kind="spawn", key=row["spawn"],
+                summary=f"{actor} spawned {row['spawn']}")
+        if row.get("event") != "PreToolUse" and isinstance(row.get("path"), str):
+            found = True
+            path = self._relative(row["path"])
+            add("/edit", station="worker", kind="edit", key=row.get("tool"), files=_files([path]),
+                summary=f"{actor} {row.get('tool')} {path}")
+        for category in row.get("misuse") if isinstance(row.get("misuse"), list) else []:
+            found = True
+            add(f"/{clean(category, 40)}", station="unknown", kind="misuse", key=category,
+                summary=f"{actor}: {category}")
+        if not found:
+            result.skip("a tool call with nothing to analyse (see `apipe report usage`)")
