@@ -8,8 +8,8 @@ covers:
   - tests/test_rule_enforcers.py
 file_hashes:
   - 7fdd999666b1 src/agentic_pipeline/enforcers.py
-  - bd4b12a6b6e4 tests/test_rule_enforcers.py
-fingerprint: sha256:e658e67fe93c62079f11fdf723f5588037ca1aaf7af9889c4fd9c6e6e426d75d
+  - f0c2c7d3ebb7 tests/test_rule_enforcers.py
+fingerprint: sha256:7af20c74bb1d84c8ffde107f34d588a9fb0be4f04e682b3f2331c005c79ec105
 ---
 
 # Rule to enforcer table
@@ -72,18 +72,23 @@ roles say so).
 A unit of `AGENTS.md` is a rule when it is a list item (a line starting `- ` or
 `1. `, with its wrapped lines; a nested item is its own unit), or a sentence with
 an imperative marker (see `MARKER_RE` in the test). Headings and code fences are
-skipped. Every unit must hold a quote of a row below or of the exclusions.
+skipped. Every unit must hold a quote of a row below, of the guidance or of the
+exclusions.
+
+The limit of the check: it finds text, not meaning. A sentence in a paragraph
+that holds none of the marker words is not seen ("Sign your commits."), and the
+markers are exact words, so "ensures" or "avoids" do not count. A sentence added
+to a unit that already holds a quote is covered by that quote. Review catches
+these; a list item is always seen.
 
 ## Rules
 
 | Rule | Enforcers | Covers | Evidence |
 |---|---|---|---|
-| Read [`NORTH-STAR.md`](NORTH-STAR.md) first. | none:#475 | nothing | none found |
 | is the installed guard | test:tests/test_claude_code_setup.py::test_settings_wire_the_hook_and_the_mcp_server<br>test:tests/test_claude_code_setup.py::test_this_repo_runs_the_installed_guard_and_nothing_else | that the settings wire the guard hook; not the "enforced only after merge" rollout fact | none found |
 | An unset `APIPE_HOME` blocks every call; restart sessions after pulling a settings change. | test:tests/test_hook_fail_closed.py::test_unset_apipe_home_blocks_the_repo_command | the block; not the restart | none found |
 | plus the main-thread fence: the main session may not Write/Edit in the work tree (subagents may), so it delegates. | test:tests/test_guard_main_thread_fence.py::test_main_write_inside_repo_refused<br>code:src/agentic_pipeline/guard_hook.py::main_thread_fence | Write/Edit tools only; Bash writes by the main thread are an accepted gap | none found |
 | no push to `main`/`master`, and no push without an explicit refspec.<br>Any `git ... push` in the command text counts, even in a script or a commit/PR message. | hook:G-A<br>test:tests/test_claude_code_setup.py::test_hook_blocks_default_branch_and_ambiguous_pushes<br>test:tests/test_pipeline_guard.py::test_message_text_naming_a_default_branch_push_is_refused | all | none found (#314 counted G-A refusals in a trial, all false positives) |
-| To mention one, write the message to a file and pass `-F <file>`: under `.apipe/scratch/` (git-ignored) or in the session scratchpad, never in the work tree root or `.worktrees/`; | none:#475 | nothing; the guard refuses the push text but not where a message file is put | none found |
 | no git command aimed outside the session's workspace; | hook:G-B3<br>test:tests/test_claude_code_setup.py::test_hook_blocks_git_aimed_outside_the_workspace | all | none found (#314 counted G-B3 refusals in a trial, all false positives) |
 | no destructive database command on a name that is not test/CI-only; | hook:G-C<br>test:tests/test_claude_code_setup.py::test_hook_blocks_destructive_sql_on_a_non_test_database | all | none found |
 | no hand writes to an installed profile's skill copies; | hook:G-D<br>test:tests/test_claude_code_setup.py::test_hook_blocks_a_write_to_an_installed_profile_skill | all | none found |
@@ -97,23 +102,15 @@ skipped. Every unit must hold a quote of a row below or of the exclusions.
 | Edit `skills/`, never the copies. | test:tests/test_claude_code_setup.py::test_rendered_skills_match_their_sources | a copy that differs from its source; editing both passes | none found |
 | `apipe` (approved on first use) gives read-only graph and decision queries. | test:tests/test_claude_code_setup.py::test_settings_wire_the_hook_and_the_mcp_server | that the server is wired; not that it is read-only | none found |
 | `apipe-dev` (dev-only) runs routine shell jobs and returns bounded summaries; how to use them is in each role file under `src/agentic_pipeline/agent_roles_data/`.<br>It runs `git`, `gh`, `uv` and `wsl`, but writes neither tracked files nor GitHub. | test:tests/test_dev_mcp.py::test_bound_payload_cuts_whole_rows_and_reports_them | the byte bound; not the no-write claim | none found |
-| UI work follows `docs/design-workflow.md`: design is stored under `design/` (plus `PRODUCT.md`, `DESIGN.md`) before React is built, and presentational components stay separate from logic. | none:#475 | nothing | none found |
 | impeccable and Emil Kowalski's skills are vendored; do not edit them. | test:tests/test_claude_code_setup.py::test_vendored_skills_are_rendered_byte_for_byte | that the rendered copy equals the source; not that the source is unedited | none found |
-| To hand over to a subagent, write a ticket and run `apipe ticket brief` (`docs/tickets.md`). | none:#475 | nothing | none found |
 | Gates `pr-checklist`, `decision-citation`; decisions: `.apipe/decisions.json`. | gate:pr-checklist<br>gate:decision-citation<br>ci:pr-checklist<br>ci:decision-citation<br>test:tests/test_decision_citation_gate.py::test_change_under_an_accepted_scope_without_a_citation_fails | the PR body headings and the citation of a decision whose scope the diff touches | https://github.com/janne022/agentic-pipeline/actions/runs/43536432324 (pr-checklist: missing headings)<br>https://github.com/janne022/agentic-pipeline/actions/runs/44903278148<br>https://github.com/janne022/agentic-pipeline/actions/runs/44860733027<br>https://github.com/janne022/agentic-pipeline/actions/runs/44685011283 |
 | Vendored code is excluded from the diff gates only through the `vendored:` list | test:tests/test_vendored_trees.py::test_vendored_skipped_nonvendored_still_flagged | the gates skip only listed trees | PR #534 (an escape through a forged path, fixed; not a catch) |
-| Never edit vendored files to add allow markers. | none:#475 | nothing | none found |
+| Never edit vendored files to add allow markers. | none:#475 | nothing; a gate on added markers in vendored directories is decided and still open in [#475](https://github.com/janne022/agentic-pipeline/issues/475) | none found |
 | Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`.<br>Never hand-edit the generated file. | test:tests/test_ci_workflow_runs_the_ladder.py::test_committed_workflow_is_exactly_what_the_generator_emits | a workflow that differs from the generator output; not the command or the env var | none found |
-| A PR whose acceptance asks for it is not finished without one. | none:#475 | nothing | none found |
 | `qa-judge` is told to stay read-only, but it has Bash; no sandbox enforces it. | test:tests/test_agent_roles.py::test_reviewers_are_read_only | no write tool in the role; Bash is unrestricted, as the rule says | none found |
-| Review independent PRs concurrently. | none:#475 | nothing | none found |
-| Workers and `qa-judge` run on Sonnet. | none:#475 | nothing | none found |
-| The orchestrating session writes executable plans | none:#475 | nothing | none found |
-| A rewrite of security-sensitive parsing such as the guard states its threat model and accepted gaps. | none:#475 | nothing | none found |
-| Independent work must not wait behind an epic-sized base. | none:#475 | nothing | none found |
 | Only `unit` is required on `main`, but every pipeline job must pass. | github:main-ruleset-required-unit | `unit` is required on `main` (ruleset 23960963), and so is `pr-checklist`, which the rule does not say; other jobs may fail without blocking a merge | none found |
 | A green run counts only for the head SHA it ran on. | test:tests/test_ci_admission.py::test_receipt_for_a_different_head_is_refused | the controller's admission of a CI receipt; not a human merge | none found |
-| Issues labelled `triage` are the owner's drafts: agents may expand, review and comment on them when asked, but never plan or implement them until the owner removes the label. | none:#475 | nothing | none found |
+| Issues labelled `triage` are the owner's drafts: agents may expand, review and comment on them when asked, but never plan or implement them until the owner removes the label.<br>`apipe ticket new` refuses such an issue. | code:src/agentic_pipeline/tickets.py::refuse_held_issue<br>test:tests/test_ticket_hold.py::test_hold_label_is_refused_and_leaves_no_file | `apipe ticket new` for the issue of `--issue` or of the ticket id; not planning or implementing without a ticket, and not when the labels cannot be read | none found |
 | `uv run apipe labels work` lists pickable issues. | test:tests/test_labels_hold.py::test_work_lists_open_issues_without_hold_labels | the listing | none found |
 | Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of `pyproject.toml`, checked by `tests/test_architecture.py` in the `unit` job. | test:tests/test_architecture.py::test_contract_holds<br>test:tests/test_architecture.py::test_the_layers_of_the_ticket_are_all_written_down<br>test:tests/test_architecture.py::test_banned_calls_fail<br>test:tests/test_lint.py::test_lint_matches_baseline<br>test:tests/test_types.py::test_types_match_baseline | ruff (S602/S604/S605) also flags `shell=True` repo-wide and mypy --strict checks the guard modules, `role_names`, `_controller_git` and `controller` (#600, #618), both as ratchets against a baseline that may only shrink; the guard stays standard library only and isolated, `repo_graph` is a library, entry points are not imported, the controller runs no subprocess outside `_controller_git`, no `os.system`, no `shell=True`; each exception names an issue | none found (new in #599, #600) |
 | Work in a worktree (for example under `.worktrees/`). | none:#475 | nothing | none found |
@@ -134,6 +131,30 @@ skipped. Every unit must hold a quote of a row below or of the exclusions.
 | Before changing or reviewing a symbol, use `graph_definition` to locate it | none:#475 | nothing | none found |
 | Before writing a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted decisions whose scope the diff touches. | gate:decision-citation | the citation in the PR body; not the lookup | https://github.com/janne022/agentic-pipeline/actions/runs/44903278148 |
 | If a tool reports no snapshot, say so and fall back to Grep | none:#475 | nothing | none found |
+
+## Guidance
+
+Not rules: nothing enforces them, and they are kept because they help (#475,
+owner decision of 23 December 2026). `AGENTS.md` says "guidance" where each one
+stands, and the test fails when it does not.
+
+The managed "Pipeline rules" block also holds text without an enforcer (merge
+bar, round limit, scope, shallow stacks and others). Its source is `RULES_BODY`
+in `src/agentic_pipeline/install_claude.py`, shipped to targets, and it is not
+reworded yet, so those rows stay under "Rules" with `none:#475`.
+
+| Guidance | Why no rule |
+|---|---|
+| read [`NORTH-STAR.md`](NORTH-STAR.md) first. | no enforcer; owner decision in #475 |
+| to mention one, write the message to a file and pass `-F <file>`, under `.apipe/scratch/` (git-ignored) or in the session scratchpad, not in the work tree root or `.worktrees/`; | no enforcer; owner decision in #475 |
+| UI work follows `docs/design-workflow.md`: design is stored under `design/` (plus `PRODUCT.md`, `DESIGN.md`) before React is built, and presentational components stay separate from logic. | no enforcer; owner decision in #475 |
+| to hand over to a subagent, write a ticket and run `apipe ticket brief` (`docs/tickets.md`). | no enforcer; owner decision in #475 |
+| a PR whose acceptance asks for it is not finished without one. | no enforcer; owner decision in #475 |
+| Review independent PRs concurrently. | no enforcer; owner decision in #475 |
+| Workers and `qa-judge` run on Sonnet. | no enforcer; owner decision in #475 |
+| The orchestrating session writes executable plans | no enforcer; owner decision in #475 |
+| A rewrite of security-sensitive parsing such as the guard states its threat model and accepted gaps. | no enforcer; owner decision in #475 |
+| Independent work must not wait behind an epic-sized base. | no enforcer; owner decision in #475 |
 
 ## Not a rule
 

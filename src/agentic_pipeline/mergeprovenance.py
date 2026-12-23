@@ -1,4 +1,5 @@
-"""Read-only verification of a posted review against kanban run provenance."""
+"""Read-only verification of a review: a posted comment against kanban run provenance, or the controller's
+final QA receipt (#794)."""
 
 from __future__ import annotations
 
@@ -6,11 +7,154 @@ import json
 import os
 import re
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 
 class ProvenanceError(Exception):
     """Review provenance is absent, malformed, or unreadable."""
+
+
+#: Journal events after which an earlier approval no longer stands. Only the first two can BE the approval.
+_APPROVALS = ("REVIEW_APPROVED", "TARGETED_VERIFICATION_RECORDED")  # g0:allow:secrets #794 public event enum, not a credential
+#: A feature whose latest one of these is not an approval holds a negative verdict that nothing answered.
+_VERDICTS = (*_APPROVALS, "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")  # g0:allow:secrets #794 public event enum, not a credential
+QA_EVENTS = frozenset({
+    *_APPROVALS, "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets #794 public event enum, not a credential
+    "REPAIR_RECORDED", "FINAL_QA_ELIGIBLE", "CONTRACT_APPROVED", "EVIDENCE_INVALIDATED_BY_MUTATION"})  # g0:allow:secrets #794 public event enum, not a credential
+
+
+@dataclass(frozen=True)
+class ControllerReview:
+    """Names where the review of a controller feature is recorded. It carries no verdict: the database is read
+    when the merge decision is taken. ``releasing`` is set only by ``submit_release``, whose feature is
+    ``MERGING`` while merge-exec decides. ``root`` is the controller's root, one of the places whose
+    ``require_signature`` is read."""
+
+    db: Path
+    feature_id: str
+    releasing: bool = False
+    root: Path | None = None
+
+
+def controller_receipt(source: ControllerReview, repo: str, number: int, head: str) -> tuple[bool, str]:
+    """``(True, evidence)`` when the feature's final QA receipt approves exactly this repository, PR and head
+    and nothing later supersedes it; else ``(False, why)``. ``ProvenanceError`` when it cannot be read."""
+    from ._controller_base import ControllerError  # here: the controller imports mergedecide, which imports this
+
+    db = Path(source.db).resolve()
+    if not db.is_file():
+        raise ProvenanceError("controller receipt unreadable: no database file")
+    try:
+        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")  # the feature, its events and its leases must be one snapshot
+            return _receipt(conn, source, repo, number, head)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError,
+            ControllerError) as exc:
+        raise ProvenanceError(f"controller receipt unreadable: {type(exc).__name__}: {exc}") from exc
+
+
+def _receipt(conn: sqlite3.Connection, source: ControllerReview, repo: str, number: int,
+             head: str) -> tuple[bool, str]:
+    fid = source.feature_id
+    f = conn.execute("SELECT * FROM features WHERE feature_id = ?", (fid,)).fetchone()
+    if f is None:
+        return False, f"the controller database has no feature {fid!r}"
+    if f["repository"].lower() != repo.lower():
+        return False, f"feature {fid} is for repository {f['repository']!r}, not {repo!r}"
+    if f["pr_number"] != number:
+        return False, f"feature {fid} is bound to PR {f['pr_number']}, not PR {number}"
+    if f["head_sha"] != head:
+        return False, f"feature {fid} is at head {f['head_sha']}, not the PR head {head}"
+    states = ("MERGING",) if source.releasing else ("QA_APPROVED", "MERGE_READY")
+    if f["feature_state"] not in states or f["qa_state"] != "APPROVED" or f["ci_state"] != "SUCCESS":
+        return False, (f"feature {fid} has no standing approval: feature_state={f['feature_state']} "
+                       f"qa_state={f['qa_state']} ci_state={f['ci_state']}")
+    marks = ",".join("?" * len(QA_EVENTS))
+    event = conn.execute(
+        f"SELECT * FROM journal_events WHERE feature_id = ? AND event_type IN ({marks}) ORDER BY seq DESC LIMIT 1",
+        (fid, *sorted(QA_EVENTS))).fetchone()
+    if event is None:
+        return False, f"feature {fid} has no final QA receipt"
+    if event["event_type"] not in _APPROVALS:
+        return False, f"feature {fid} has no final QA receipt: the latest QA event is {event['event_type']}"
+    details = json.loads(event["details_json"])
+    approved = (details.get("verdict") == "APPROVED" if event["event_type"] == "REVIEW_APPROVED"
+                else details.get("passed") is True)
+    reviewed = json.loads(event["result_snapshot_json"])["state"]
+    bound = ("repository", "pr_number", "head_sha", "contract_sha256", "contract_version")
+    if (not approved or event["source_head_sha"] != head or not f["contract_sha256"]
+            or event["contract_hash"] != f["contract_sha256"] or any(reviewed[k] != f[k] for k in bound)):
+        return False, (f"the final QA receipt of feature {fid} does not approve this repository, PR, head "
+                       f"and contract")
+    reviewer = details.get("reviewer")
+    if not isinstance(reviewer, str) or not reviewer.strip():
+        return False, f"the final QA receipt of feature {fid} names no reviewer"
+    unsigned = _unverified_signature(source, f, event["event_type"], details, reviewer.strip())
+    if unsigned:
+        return False, unsigned
+    negative = _negative_twins(conn, fid, repo, number, head)
+    if negative:
+        return False, (f"feature {', '.join(negative)} is bound to the same repository, PR and head and its latest "
+                       f"QA verdict is negative")
+    implementers = {row["worker_id"].strip().lower() for row in
+                    conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (fid,))}
+    if not implementers:
+        return False, f"feature {fid} records no implementer, so the reviewer's independence is not shown"
+    if reviewer.strip().lower() in implementers:
+        return False, f"reviewer {reviewer!r} of feature {fid} was also an implementer"
+    return True, (f"controller final QA receipt: feature {fid}, revision {event['new_revision']}, reviewer "
+                  f"{reviewer}, head {head}; read from the local controller database, GitHub did not "
+                  f"authenticate it")
+
+
+def _negative_twins(conn: sqlite3.Connection, fid: str, repo: str, number: int, head: str) -> list[str]:
+    """Other features on this repository, PR and head whose latest QA verdict is a defect or a failed verification."""
+    marks = ",".join("?" * len(_VERDICTS))
+    found = []
+    for row in conn.execute("SELECT feature_id FROM features WHERE feature_id != ? AND lower(repository) = lower(?) "
+                            "AND pr_number = ? AND head_sha = ? ORDER BY feature_id", (fid, repo, number, head)):
+        last = conn.execute(f"SELECT event_type FROM journal_events WHERE feature_id = ? AND event_type IN ({marks}) "
+                            f"ORDER BY seq DESC LIMIT 1", (row["feature_id"], *_VERDICTS)).fetchone()
+        if last is not None and last["event_type"] not in _APPROVALS:
+            found.append(row["feature_id"])
+    return found
+
+
+def _unverified_signature(source: ControllerReview, f: sqlite3.Row, event_type: str, details: dict,
+                          reviewer: str) -> str | None:
+    """Why the approval does not satisfy a demanded signature, or None. It is verified again against every root
+    that demands one, so a record made before the setting, or under another root's keys, does not count."""
+    from ._controller_approvals import demanding_roots, main_checkout, require_signed_approval
+    from ._controller_base import ControllerError
+
+    kind = "review_verdict" if event_type == "REVIEW_APPROVED" else "targeted_verification"
+    worktree = f["canonical_worktree"]
+    if main_checkout(worktree) is None:
+        raise ProvenanceError(f"controller receipt unreadable: git cannot read the worktree {worktree!r}, so it is "
+                              f"not known whether approvals.require_signature demands a signature")
+    roots = demanding_roots(kind, root=source.root, worktree=worktree)
+    if not roots:
+        return None
+    fid, signature = f["feature_id"], details.get("approval_signature")
+    if not isinstance(signature, str) or not signature:
+        return (f"approvals.require_signature lists review_verdict, but the {event_type} of feature {fid} was "
+                f"recorded without a signature that can be verified")
+    fields = {"feature_id": fid, "head_sha": f["head_sha"], "verdict": "APPROVED"}
+    if kind == "review_verdict":
+        fields["findings"] = details.get("defects") or []
+    else:
+        fields["contract_sha256"] = f["contract_sha256"]
+    for root in roots:
+        try:
+            require_signed_approval(root, kind, name=reviewer, signature=signature, **fields)
+        except ControllerError as exc:
+            return f"the signature of the {event_type} of feature {fid} does not verify: {exc.code}"
+    return None
 
 
 def _pr_matches(value: object, repo: str, number: int) -> bool:

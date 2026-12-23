@@ -10,12 +10,12 @@ covers:
   - src/agentic_pipeline/_controller_features.py
   - src/agentic_pipeline/_controller_release.py
 file_hashes:
-  - 2617122be50e src/agentic_pipeline/_controller_approvals.py
+  - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
   - 293813261ae5 src/agentic_pipeline/_controller_features.py
-  - 8af8c8f118aa src/agentic_pipeline/_controller_release.py
-  - 7cf3bce65020 src/agentic_pipeline/approval_signature.py
+  - e523ea291777 src/agentic_pipeline/_controller_release.py
+  - f91c1b8a8721 src/agentic_pipeline/approval_signature.py
   - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:2495968cc9cef6aa946884c33001324a2e046d2cecb25acc770bbc4e705cd307
+fingerprint: sha256:29c36cae0576a9ceb5934efeed9d1539923e59682354469e2a1e9b15f714ea17
 ---
 
 # Authority inventory: where a name string grants authority (#279)
@@ -46,13 +46,14 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 | `_controller_features.py:record_spec_verification` (`verifier`) + `spec_verification.conflicting_roles` | Spec verified by an actor distinct from planner and workers | Independent spec-verifier | SSH signature over the spec hash, or a separate verifier process with its own credential | gap |
 | `_controller_features.py:request_test_correction` (`requester`) | Who asked for a protected-test change; basis of the self-approval refusal | Worker | Launcher credential (#132) naming the worker | gap |
 | `_controller_features.py:resolve_failure_decision` (`decider`) | Grants a new attempt budget, resolves an owner-decision block | Owner | SSH signature over `{feature, milestone, resolution}` | gap |
-| `_controller_release.py:record_targeted_verification` (`reviewer`; a given `original_reviewer` is only checked against it) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature, as for review verdicts | gap |
+| `_controller_release.py:record_targeted_verification` (`reviewer`; a given `original_reviewer` is only checked against it) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature over `{head_sha, contract_sha256, verdict}` | **implemented** (kind `targeted_verification`, demanded by `review_verdict`, #794) |
 | `_controller_release.py:resolve_unmerged` (`approver`) | Returns a `MERGING` feature whose merge did not happen to `QA_APPROVED` (#789); a name that held a lease on the feature is refused | Owner | SSH signature over `{feature, request, head}` | gap |
 | `_controller_features.py:reject_test_correction` (`decider`) | Closes a pending correction request; it can only refuse a weakening, and the requester may withdraw | Any named decider | none needed | accepted |
 | `_controller_base.py:_require_request_actor` / `REQUEST_ACTOR_ROLES = {worker, human-board}`; `native_adapter` `actor_role`; `local_board.py` | `human-board` actor on native compat requests: board moves that the controller treats as the human's | Human on the board | Launcher credential (#132): the board process holds a secret the worker process does not; or a signed request | gap |
 | `_controller_core.py:_append_journal` `actor_role` | Role recorded on every event (`worker`, `controller`, `planner`, reviewer role) | Controller | The controller derives it from the credential, not the caller | gap (here only the signed events carry a verified signer) |
 | `_controller_dispatch.py` lease `worker_id`, `run_id` | Which worker holds a lease; basis for all "not a worker" independence checks | Launcher | Launcher credential (#132) | gap |
-| `mergereview.py`, `mergeauth.py`, `mergeprovenance.py` (GitHub reviewer / author logins) | Merge-time review and author identity read from the GitHub API | Reviewer, author | Forgeable: the agent holds the owner's token. Needs the signed review to be the merge-time evidence | gap |
+| `mergereview.py`, `mergeauth.py`, `mergeprovenance.py` (GitHub reviewer / author logins) | Merge-time review and author identity read from the GitHub API | Reviewer, author | Forgeable: the agent holds the owner's token. Needs the signed review to be the merge-time evidence, which only the controller receipt (next row) does | gap (kanban path) |
+| `mergeprovenance.py:controller_receipt` (`reviewer` of the latest QA approval, #794) | Meets the review condition of the merge decision for a controller feature (`apipe run`, `submit_release`, `merge-decision` / `merge-exec` with `--feature`); a name that held a lease on the feature is refused | Independent reviewer | The signature of the approval, verified again at the decision | **implemented** (kind `review_verdict`); without the setting a plain string from the local database |
 | `manifest.py` `repo.owner` / `release.enabled` | Which repo and whether release is on | Owner | Config is read from the controller's own root (`Controller.root`), never the candidate worktree; changes are reviewed PRs | accepted (reviewed) |
 
 ## What this change enforces
@@ -70,6 +71,8 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
   `approval_signature_invalid` (it fails closed; it never turns the requirement off).
 - The config is read from `Controller.root` (the controller's own checkout), not from the
   candidate worktree, so a worker cannot switch the requirement off by editing the manifest in its branch.
+  For the two QA verdict kinds the main checkout of the feature's worktree can demand a signature too (#794):
+  `docs/portable-lifecycle-contract.md`.
 - Refusals: `approval_signature_required` (none given), `approval_signature_invalid` (not a valid
   signature of exactly this payload by an allowed key), `approval_signer_mismatch` (a valid signer, but
   not the name the caller claimed).
@@ -78,9 +81,10 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
   `approval_signers_modified` when the candidate's `base..HEAD` diff touches that path, using the path
   from the controller's own manifest.
 - Journal: the verified principal, the key fingerprint and `sha256(signature)` are recorded (review:
-  in the verdict event; test correction: a new `TEST_CORRECTION_APPROVED` event that does not bump the
+  in the verdict event, and for the two QA verdict kinds also the signature itself; test correction: a new `TEST_CORRECTION_APPROVED` event that does not bump the
   revision). Replay (`verify_journal_replay`) and idempotent retries do not re-run `ssh-keygen`; the
-  idempotency payload includes the signature digest.
+  idempotency payload includes the signature digest. The merge decision on a controller receipt does run
+  `ssh-keygen` again, on the recorded signature of the approval (#794).
 
 ## Signing flow (the owner, outside the agent's environment)
 
@@ -94,16 +98,18 @@ apipe controller --repo . record-review ... --reviewer owner --idempotency-key K
 `allowed_signers` lines look like `owner namespaces="apipe-approval" ssh-ed25519 AAAA...`. For a test
 correction, the same flow works with `approve-test-correction --feature F --correction-id N --approver owner
 --diff-hash H --contract-hash C --print-payload > payload.json`, then sign it and pass `--signature-file`.
-`--print-payload` is read only and refuses (`correction_not_pending`, `stale_test_correction`) when the request
-is unknown, decided or stale. Both `--print-payload` commands write the exact bytes, with no trailing newline.
+`verify-targeted` takes `--print-payload` and `--signature-file` too.
+For a test correction `--print-payload` is read only and refuses (`correction_not_pending`, `stale_test_correction`) when the request
+is unknown, decided or stale. All three `--print-payload` commands write the exact bytes, with no trailing newline.
 
 ## Known limits of this change
 
 - The private key must live where the agent cannot read it (the owner's machine or a hardware key). If
   the agent can read the key file, the signature proves nothing.
 - The payload carries no nonce or timestamp (the controller must rebuild it from its own state).
-  Replaying a signature repeats the same statement about the same hashes; each correction and each head
-  accepts one approval.
+  Replaying a signature repeats the same statement about the same hashes. The `review_verdict` payload does
+  not name the contract, so a signed approval of a head can be submitted again after a contract change on
+  the same head (#811).
 - Revocation (`ssh-keygen -r`) and key expiry are not wired; remove the line from `allowed_signers`.
 - `allowed_signers` itself is protected from the candidate worktree, but the owner must review any PR that
   changes it on the base branch.

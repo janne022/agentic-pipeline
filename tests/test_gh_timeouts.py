@@ -29,6 +29,7 @@ SITES = {
     ("belt.py", "check_gh"): {"run"},
     ("belt_claude.py", "_pr_for"): {"_read_gh"},
     ("belt_claude.py", "_repo_name"): {"_read_gh"},
+    ("ci_events.py", "start_gh"): {"gh_run.follow"},  # the limit: gh's own --timeout, set by follow
     ("dev_mcp.py", "_gh_json"): {"_run"},
     ("dev_mcp.py", "_ci_failure"): {"_run"},
     ("guard_plugin.py", "_pr_base_branch"): {"subprocess.run"},
@@ -46,6 +47,7 @@ SITES = {
     ("mergerepo.py", "_gh"): {"gh_run.run"},
     ("mergereview.py", "pr_author"): {"gh_run.run"},
     ("mergereview.py", "issue_comments"): {"gh_run.run"},
+    ("tickets.py", "refuse_held_issue"): {"gh_run.run"},
     ("worktrees.py", "_gh_pr"): {"subprocess.run"},
 }
 
@@ -337,7 +339,7 @@ def _running(pid: int) -> bool:
     if os.name == "posix":
         try:
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # reaped while it was read
             return False
         return stat.rsplit(")", 1)[1].split()[0] not in {"Z", "X"}  # a zombie has ended
     return belt_claude.pid_alive(pid)
