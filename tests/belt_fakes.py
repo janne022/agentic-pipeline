@@ -527,6 +527,21 @@ class FakeVerifier:
                 "environment": "local"}
 
 
+class FakeTime:
+    """An injected clock and sleep: a sleep is instant and moves the clock."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
 class FakeCI:
     def __init__(self, states: list[str] | None = None) -> None:
         self.head_of = lambda: HEAD_2

@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "conformance"))
 
 from claude_fake import FakeClaude, FakeClaudeTransport  # noqa: E402
-from belt_fakes import EV_FAILED_ATTEMPT, HEAD_2, FakeController  # noqa: E402
+from belt_fakes import EV_FAILED_ATTEMPT, HEAD_2, FakeController, FakeTime  # noqa: E402
 
 from agentic_pipeline import belt, belt_claude, testing_contracts  # noqa: E402
 
@@ -68,7 +68,8 @@ class Rig:
         self.ci_states = list(ci or ["passed"])
         self.git_calls: list[list[str]] = []
         self.merge_calls: list[tuple] = []
-        self.sleeps: list[float] = []
+        self.time = FakeTime()
+        self.sleeps = self.time.sleeps
         self.head = lambda: HEAD_2  # the worktree and PR head
 
     def run_cmd(self, argv, cwd):
@@ -99,12 +100,12 @@ class Rig:
         p = ports or self.ports()
         return belt.Belt(
             self.ctrl, p.implementer, p.verifier, p.ci, p.qa, p.merge, harness="claude", project=self.tmp_path,
-            state_dir=self.tmp_path / "state", sleep=self.sleeps.append,
+            state_dir=self.tmp_path / "state", sleep=self.time.sleep, clock=self.time.clock,
             preflight=lambda *_: {"missing": [], "misconfigured": [], "unknown": []},
             strategy=lambda root, milestone, *a, **k: ({"milestone": milestone, "checks": [
                 {"layer": "unit", "command_argv": ["pytest", "-q"], "environment": "local",
                  "case_ids": [f"{milestone};case"]}]}, {}),
-            max_observe_polls=3, max_ci_polls=3, descends=lambda *_: True, at_head=lambda *_: True)
+            worker_wait_seconds=60, ci_wait_seconds=60, descends=lambda *_: True, at_head=lambda *_: True)
 
     def events(self, name: str) -> int:
         return sum(1 for e in self.ctrl.journal if e["event_type"] == name)

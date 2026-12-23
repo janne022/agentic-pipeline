@@ -29,6 +29,7 @@ SITES = {
     ("belt.py", "check_gh"): {"run"},
     ("belt_claude.py", "_pr_for"): {"_read_gh"},
     ("belt_claude.py", "_repo_name"): {"_read_gh"},
+    ("ci_events.py", "start_gh"): {"gh_run.follow"},  # the limit: gh's own --timeout, set by follow
     ("dev_mcp.py", "_gh_json"): {"_run"},
     ("dev_mcp.py", "_ci_failure"): {"_run"},
     ("guard_plugin.py", "_pr_base_branch"): {"subprocess.run"},
