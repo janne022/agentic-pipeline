@@ -209,6 +209,9 @@ class ProcessSupervisorAttestation:
         return False
 
 
+#: #823 (ADR-06 amendment): the repairs one contract of a feature can record; the controller and the belt use it.
+MAX_REPAIRS = 2
+
 REQUEST_ACTOR_ROLES = frozenset({"worker", "human-board"})
 
 

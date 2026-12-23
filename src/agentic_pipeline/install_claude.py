@@ -42,7 +42,8 @@ from .agent_render import RenderError
 
 HOOK_MODULE = "agentic_pipeline.guard_hook"
 RELEASE_EXE = "apipe-guard"
-HOOK_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
+# Every tool the guard judges: the shell and write tools, and guard_hook.SPAWN_TOOLS (#809).
+HOOK_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task"
 HOOK_TIMEOUT = 1200
 # Claude Code's `agent` setting runs the main session as this role (its prompt, tools and model).
 MAIN_AGENT = "planner"
@@ -1422,7 +1423,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append("guard hook command fails open (a missing uv or a guard crash "
                             "does not block the call); re-run with --force")
         if ours[0].get("matcher") != HOOK_MATCHER:
-            findings.append(f"guard hook matcher is not {HOOK_MATCHER!r}")
+            findings.append(f"guard hook matcher is outdated (not {HOOK_MATCHER!r}), so the "
+                            "guard does not see every tool it judges; run "
+                            "`apipe install claude --force` outside the session")
         if mode == "checkout":
             if " -P " not in command:
                 findings.append("guard hook command lacks `python -P`: the target's working "

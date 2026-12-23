@@ -96,6 +96,27 @@ def test_new_role_frontmatter_and_body(overlay):
     assert "testing-integration" in body and "testing-security" in body
 
 
+def _planner_delegates(project):
+    text = agent_roles.render_all(project=project)["planner"]
+    line = next(x for x in text.splitlines() if x.startswith("tools: "))
+    return line.partition("Agent(")[2].rstrip(")").split(", ")
+
+
+def test_planner_may_delegate_to_the_added_roles(overlay):
+    builtin = BUILTIN["planner"]["main_session"]["delegates_to"]
+    assert _planner_delegates(overlay) == builtin + ["db-worker", "sec-reviewer"]
+    assert agent_roles.load_manifest()["planner"]["main_session"]["delegates_to"] == builtin
+
+
+def test_planner_never_delegates_to_a_claude_code_agent_name(tmp_path):
+    manifest(tmp_path, """
+roles:
+  general-purpose: {slot: helper, extends: researcher, description: x}
+  statusline-setup: {slot: helper, extends: researcher, description: x}
+""")
+    assert _planner_delegates(tmp_path) == BUILTIN["planner"]["main_session"]["delegates_to"]
+
+
 def test_extends_without_body_inherits_the_builtin_body(tmp_path):
     manifest(tmp_path, 'roles:\n  helper-planner: {slot: helper, extends: planner, description: "P"}\n')
     text = agent_roles.render_all(project=tmp_path)["helper-planner"]

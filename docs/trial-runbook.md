@@ -155,7 +155,9 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   earlier run continues the same way with the same `apipe run` command. The run
   stops (with `needed:` and `resume:`) when the repair worker twice ends without a
   pushed new commit, when the repaired head fails verification or CI, or when the
-  targeted review finds defects: the controller allows one repair round. A repair
+  targeted review finds defects after the second repair: the controller allows two
+  repairs per contract (#823), and a targeted review that finds defects after the
+  first starts the second by itself, with that review's defects. A repair
   lease needs the worktree at the recorded head; a `stale_dependency_worktree` stop
   means an earlier repair run left commits or edits there that were never recorded.
   A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
@@ -471,7 +473,8 @@ apipe controller verify-targeted --help
 
 (use their `--help` for the exact arguments, and see the operator runbook for the
 budget: one substantive review, up to two more after a new commit replaced an
-approved head, and one source repair round). `record-repair` needs
+approved head, and two repairs per contract). A failed `verify-targeted` takes the
+defects with `--defects-json`; without them no second repair starts. `record-repair` needs
 the real commits: the controller reads old head..new head in the feature worktree and
 refuses unless `--affected-path` is exactly the set of changed paths (repo-relative
 POSIX, no `./`, no duplicates); `--repair-diff` is a description. A push after the

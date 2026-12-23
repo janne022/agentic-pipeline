@@ -224,7 +224,7 @@ def test_failed_ci_after_a_qa_repair_stops_without_a_worker(tmp_path):
     run.ci.observe = observe
     for _ in range(2):
         summary = _stopped(run.run(FID), "owner_decision")
-        assert "repair round is spent" in summary and "unit" in summary
+        assert "came out of a QA repair" in summary and "unit" in summary  # #823: a round may be left
     assert run.implementer.starts == ["M1", "M2", "repair"] and len(run.qa.heads) == 1
     assert ctrl.get_feature(FID)["qa_state"] == "TARGETED_REVIEW"
 
@@ -292,6 +292,8 @@ def test_an_expired_fix_lease_stops_and_resumes_without_a_second_worker(tmp_path
     _time_passes(monkeypatch, run.lease_ttl_seconds + 60)
     summary = _stopped(run.run(FID), "owner_decision")
     assert "stale_or_fenced_lease" in summary and ("which is saved" in summary) is commit_fix
+    stale = run.run(FID).decision.needed
+    assert "taken over without a worker" in stale and "no command does" in stale
 
     assert ctrl.expire_leases()
     result = run.run(FID)

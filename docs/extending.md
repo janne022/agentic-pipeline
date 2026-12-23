@@ -7,9 +7,9 @@ covers:
   - src/agentic_pipeline/extensions.py
   - src/agentic_pipeline/agent_roles.py
 file_hashes:
-  - 85d27c523ae0 src/agentic_pipeline/agent_roles.py
-  - 76ae3739434c src/agentic_pipeline/extensions.py
-fingerprint: sha256:3a80daad7b3a9dc6e4666d9d921c8b27d476913af29e86337f6fe4da80666ccf
+  - d675ce0bafd6 src/agentic_pipeline/agent_roles.py
+  - 11bb90177daf src/agentic_pipeline/extensions.py
+fingerprint: sha256:593f8ca792d3f8569118d98bb1248c1ae1e629d13943bcc45422d045f99bf86f
 ---
 
 # Extending the pipeline for your repo
@@ -124,7 +124,10 @@ Rules the validator enforces:
   (the extended role's, else `inherit`) and body (the `body` file, else the
   extended role's), plus a "Skills" section naming declared `skills`. Files are
   read at render time. A rendered role never holds a write tool when read-only,
-  nor a delegation tool. `validate` also reports `removed`: removed built-ins
+  nor a delegation tool. The planner's `Agent(...)` allow-list names the added
+  roles, and the guard lets a main session spawn them
+  ([install-claude.md](install-claude.md), "Main-thread fence"); a role named like
+  one of Claude Code's own agents gets neither. `validate` also reports `removed`: removed built-ins
   still on disk, which are not misconfigured; `init` deletes a removed
   built-in's Claude file only if it is still the untouched built-in rendering,
   otherwise it is a conflict.
