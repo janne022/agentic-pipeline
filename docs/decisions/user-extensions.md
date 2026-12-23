@@ -9,6 +9,7 @@ evidence:
   - "Owner request in the agentic-pipeline project, 2026-11-21: users can modify, add, remove or change how their own repo's pipeline works, beyond configuration (own steps, other agents)"
   - "Owner chose 'Go, as designed' on the extensibility design (open line on a closed spine), 2026-11-21"
   - "Owner decision 2026-12-23 (#829): 'I would ideally want to have a setting that is okay with auto merging. And I would want that on for me.' Amends 'the belt never merges'."
+  - "Owner decision 2026-12-23 (#829) on what such a merge leaves to the owner: 'Config, but default yes. Maybe files/paths in config decide?'"
 enforced_by:
   - test:tests/v2/test_belt_auto_merge.py::test_setting_off_runs_no_merge_command
   - test:tests/test_extensions.py::test_unknown_flow_key_is_refused
@@ -61,6 +62,13 @@ merges only through the controller's release step (`submit_release`, then
 controller's own root, and every check of that step holds. The setting is off by
 default, and a repository extension cannot turn it on: a change to
 `.apipe/pipeline.yaml` or to the other enforcement paths is merged by the owner.
+
+On the same day the owner decided what else such a merge leaves to him: "Config,
+but default yes. Maybe files/paths in config decide?" `release.owner_paths` lists
+files and folders that only the owner merges. Without the key it is the agent
+instructions (`CLAUDE.md`, `AGENTS.md`, `CLAUDE.local.md`, skills, commands); an
+empty list turns it off; the fixed enforcement list stays fixed. It is read from
+the controller's own root, never from the pull request.
 
 ## Consequences
 

@@ -926,7 +926,10 @@ doc_claims:
 deps:
   popularity: { npm: 1000000, pypi: 100000, nuget: 1000000 }
   max_age_days: 90
-release: { enabled: false, auto_merge: false }   # both off by default; see "Release"
+release:                      # see "Release"
+  enabled: false              # both switches are off by default
+  auto_merge: false
+  owner_paths: ["CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", ".claude/skills/", ".claude/commands/", "skills/"]   # the default
 ci: { provider: github-actions, required_checks: ["g0-laziness", "unit"], contract: "OWNER/REPO" }
 features:                     # optional: features the graph should know even without a .feature file
   - Checkout                  # a name, or a mapping with name and optional paths
@@ -1172,8 +1175,8 @@ out of the whole-graph readers.
 ### Release
 
 `release.enabled` and `release.auto_merge` are booleans, both `false` by default;
-another type, another key under `release:`, or `auto_merge` without `enabled` is a
-config error. `release.enabled` turns on the controller's release
+another type, another key under `release:` than these two and `owner_paths` (see
+below), or `auto_merge` without `enabled` is a config error. `release.enabled` turns on the controller's release
 boundary. While off, `controller submit-release` is refused with
 `release_disabled`. When on, it merges through `merge-exec` (with `--confirm`
 semantics) only if all of these hold, each refused with its own code:
@@ -1224,6 +1227,33 @@ blocks), `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`.
 So is a pull request whose files the default branch also changed since the branch
 left it: the rebased files would differ from the reviewed ones and the landing
 could not be verified.
+
+`release.owner_paths` names what else such a run leaves to the owner. Without the
+key it is what later agent sessions load as their instructions:
+
+```yaml
+release:
+  enabled: true
+  auto_merge: true
+  owner_paths: ["CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", ".claude/skills/", ".claude/commands/", "skills/"]
+```
+
+An entry ending in `/` is a folder from the repository's root (and a file or link
+in its place), an entry without `/` is a file name in any folder, and any other
+entry is one exact path. There are no globs. Case is ignored, and so it is for the
+fixed list above: another spelling of one of its paths is left to the owner too. A
+file that is deleted or renamed away counts with its old name. Your own list
+replaces the default; `[]` turns it off, the fixed list stays. Another type, an
+absolute path, a backslash, `*`, a `.`, `..` or empty segment, or blanks around an
+entry are config errors.
+
+The list is read from the same manifest as the switch, never from the pull
+request. A run counts the entries it started with and those present just before
+the merge; a list you shorten counts from the next run. A merge by hand
+(`submit-release`, `merge-exec`) does not read it. Not covered by the default:
+skill folders elsewhere than listed, files that `CLAUDE.md` imports or a link
+points to, and other Unicode forms or trailing dots that a file system treats as
+the same name.
 
 A merge whose outcome is not known is never repeated. The next `apipe run` only
 reads the PR: merged, it verifies the landing; otherwise it stops with the

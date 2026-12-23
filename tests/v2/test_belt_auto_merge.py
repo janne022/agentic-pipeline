@@ -83,10 +83,11 @@ class _Remote:
         if "/compare/" in text:
             return done({"status": "ahead", "base_commit": {"sha": LANDED}, "merge_base_commit": {"sha": LANDED}})
         if "/git/trees/" in text:
-            tree = [{"path": "test_pages.py", "mode": "100644", "type": "blob", "sha": "a" * 40}]
+            ours = [row["filename"] for row in self.files if row["status"] != "removed"]
+            tree = [{"path": name, "mode": "100644", "type": "blob", "sha": "a" * 40} for name in ours]
             if LANDED in text:  # the rebased commit also holds what main got meanwhile
                 tree += [{"path": row["filename"], "mode": "100644", "type": "blob", "sha": "b" * 40}
-                         for row in self.main_changed if row["filename"] != "test_pages.py"]
+                         for row in self.main_changed if row["filename"] not in ours]
             return done({"truncated": False, "tree": tree})
         if "baseRefName" in text:
             return done({"baseRefName": self.base})
@@ -713,6 +714,180 @@ def test_a_default_branch_changed_during_the_run_does_not_merge(station, monkeyp
     monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
     code, out, _ = s.run()
     assert out["outcome"] == "merge_decision" and s.github.merges == []
+
+
+# -- release.owner_paths: what the merge nobody watches leaves to the owner -------
+
+DEFAULTS = ["CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", ".claude/skills/", ".claude/commands/", "skills/"]
+OWN = ON + "  owner_paths: ['docs/', 'NOTES.md', 'src/policy.py']\n"
+NONE_LEFT = ON + "  owner_paths: []\n"
+
+
+def _touch(s: Station, path: str, **row) -> None:
+    s.github.files = [{"filename": "test_pages.py", "status": "modified"},
+                      {"filename": path, "status": "modified", **row}]
+
+
+def _left(s: Station, path: str) -> None:
+    code, out, _ = s.run()
+    _refused(s, code, out, "release.owner_paths")
+    assert path in out["decision"]["evidence"]["summary"], out["decision"]
+    assert "the owner checks" in out["decision"]["needed"]
+
+
+def _requested(s: Station) -> dict:
+    return [e for e in s.ctrl.list_events(FID) if e["event_type"] == "RELEASE_MERGE_REQUESTED"][-1]["details"]
+
+
+@pytest.mark.parametrize("path", [
+    "CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", ".claude/skills/a/SKILL.md", ".claude/commands/a.md",
+    "skills/a/SKILL.md", ".claude/skills", "skills", "docs/deep/CLAUDE.md", "src/AGENTS.md",
+    # other spellings: Windows and macOS open them as the listed file
+    "claude.md", "Sub/Claude.MD", "agents.MD", "claude.LOCAL.md", ".Claude/Skills/a.md", ".claude/COMMANDS/a.md",
+    "SKILLS/a.md",
+])
+def test_the_default_list_leaves_the_agent_instructions_to_the_owner(station, path):
+    s = station()
+    _touch(s, path)
+    _left(s, path)
+
+
+@pytest.mark.parametrize("path", [
+    ".claude/Settings.local.json", ".Claude/settings.json", ".MCP.json", ".apipe/Pipeline.yaml",
+    ".GitHub/Workflows/ci.yml", ".claude/Hooks/guard.py", ".claude/AGENTS/qa-judge.md", ".Apipe/roles/x.md",
+])
+@pytest.mark.parametrize("release", [ON, NONE_LEFT], ids=["default", "empty-list"])
+def test_another_spelling_of_the_fixed_list_is_left_to_the_owner(station, release, path):
+    s = station(release)
+    _touch(s, path)
+    _left(s, path)
+
+
+@pytest.mark.parametrize("path", [
+    "docs/CLAUDE.md.bak", "MYCLAUDE.md", "myskills/a.md", "skills.md", ".claude/notes.md",
+    "plugins/x/skills/a.md",  # a nested skill folder: an accepted gap
+])
+def test_a_path_the_default_list_does_not_name_is_merged(station, path):
+    s = station()
+    _touch(s, path)
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+@pytest.mark.parametrize("row", [
+    {"filename": "docs/old.md", "previous_filename": "CLAUDE.md", "status": "renamed"},
+    {"filename": "attic/a.md", "previous_filename": "skills/a/SKILL.md", "status": "renamed"},
+    {"filename": "AGENTS.md", "status": "removed"},
+], ids=["renamed-away", "renamed-out-of-a-folder", "deleted"])
+def test_taking_an_owner_path_away_is_left_to_the_owner(station, row):
+    s = station()
+    s.github.files = [row]
+    _left(s, row.get("previous_filename", row["filename"]))
+
+
+@pytest.mark.parametrize("path", ["CLAUDE.md", "skills/a/SKILL.md"])
+def test_an_empty_list_turns_it_off(station, path):
+    s = station(NONE_LEFT)
+    _touch(s, path)
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert _requested(s)["owner_paths"] == []
+
+
+@pytest.mark.parametrize("path", ["docs/a.md", "Docs/b.md", "docs", "NOTES.md", "deep/notes.md", "src/Policy.py"])
+def test_an_own_list_names_folders_file_names_and_exact_paths(station, path):
+    s = station(OWN)
+    _touch(s, path)
+    _left(s, path)
+
+
+@pytest.mark.parametrize("path", ["CLAUDE.md", "lib/docs/a.md", "lib/src/policy.py"])
+def test_an_own_list_replaces_the_default(station, path):
+    s = station(OWN)
+    _touch(s, path)
+    code, out, _ = s.run()
+    _merged(s, code, out)
+
+
+def test_the_list_in_the_candidate_worktree_counts_for_nothing(station):
+    s = station()
+    _touch(s, "CLAUDE.md")
+    candidate = s.worktree / ".apipe" / "pipeline.yaml"
+    before = candidate.read_bytes() if candidate.exists() else None  # the worktree is shared by the module
+    made = not candidate.parent.exists()
+    candidate.parent.mkdir(exist_ok=True)
+    candidate.write_text(_manifest(NONE_LEFT), encoding="utf-8")
+    try:
+        _left(s, "CLAUDE.md")
+    finally:
+        if before is None:
+            candidate.unlink()
+        else:
+            candidate.write_bytes(before)
+        if made:
+            candidate.parent.rmdir()
+
+
+def _rewrite_during_the_run(s: Station, monkeypatch, release: str) -> None:
+    real = belt_claude.ClaudeMerge.decide
+
+    def decide(self, *a, **k):
+        _root(s.tmp, release)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
+
+
+def test_a_list_shortened_during_the_run_still_counts_and_a_restart_reads_it_anew(station, monkeypatch):
+    s = station()
+    _touch(s, "CLAUDE.md")
+    with monkeypatch.context() as patch:
+        _rewrite_during_the_run(s, patch, NONE_LEFT)
+        _left(s, "CLAUDE.md")
+    assert _requested(s)["owner_paths"] == DEFAULTS
+    code, out, _ = s.run()  # the owner's main checkout now says []: this run started with it
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1 and _requested(s)["owner_paths"] == []
+
+
+def test_a_list_lengthened_during_the_run_counts(station, monkeypatch):
+    s = station(NONE_LEFT)
+    _touch(s, "CLAUDE.md")
+    _rewrite_during_the_run(s, monkeypatch, ON)
+    _left(s, "CLAUDE.md")
+
+
+def test_a_restart_after_the_stop_is_refused_again(station):
+    s = station()
+    _touch(s, "CLAUDE.md")
+    for _ in range(3):
+        _left(s, "CLAUDE.md")
+    assert s.events().count("RELEASE_MERGE_REFUSED") == 3
+
+
+def test_the_merge_request_journals_the_list(station):
+    s = station(OWN)
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert _requested(s)["owner_paths"] == ["docs/", "NOTES.md", "src/policy.py"]
+    assert _requested(s)["expected_base"] == "main"
+
+
+def test_a_merge_by_hand_is_unchanged(station):
+    s = station()
+    _touch(s, "CLAUDE.md")
+    s.ctrl.submit_release(FID, expected_head_sha=s.head, idempotency_key="manual")
+    assert len(s.github.merges) == 1 and "RELEASE_MERGED" in s.events()
+    assert "owner_paths" not in _requested(s) and "expected_base" not in _requested(s)
+
+
+def test_a_pinned_base_without_a_list_uses_the_default(station):
+    s = station(NONE_LEFT)
+    _touch(s, "CLAUDE.md")
+    with pytest.raises(belt.ControllerError, match="release_merge_refused"):
+        s.ctrl.submit_release(FID, expected_head_sha=s.head, idempotency_key="pinned", expected_base="main")
+    assert s.github.merges == [] and _requested(s)["owner_paths"] == DEFAULTS
 
 
 def test_the_release_block_is_not_part_of_the_frozen_harness(tmp_path):

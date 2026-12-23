@@ -17,6 +17,7 @@ A setting lets `apipe run` merge an approved feature itself (#829, owner decisio
 8. The run's output, JSON, exit codes, board and widget know "merged". The start of the run prints whether it will merge.
 9. This repository's `.apipe/pipeline.yaml` gets `release: {enabled: true, auto_merge: true}`. The `gates:` block does not change.
 10. docs/decisions/user-extensions.md and .apipe/decisions.json: "the belt never merges" is amended with the date and the owner's words: GitHub stays the merge authority, and the belt merges only through the controller's release step when the owner's setting allows it.
+11. `release.owner_paths` (owner decision of 23 December 2026) lists files and folders that such a run leaves to the owner: without the key the agent instructions (`CLAUDE.md`, `AGENTS.md`, `CLAUDE.local.md`, `.claude/skills/`, `.claude/commands/`, `skills/`), `[]` turns it off, the fixed D-M2 list stays fixed. Case is ignored. It is read from the controller's own root, never the pull request, and the entries of the start of the run and of the merge both count. A merge by hand is unchanged.
 
 ## Acceptance
 - [ ] First failing, with the real `Controller` and `merge_exec` over a fake `gh`: setting on, approved feature, merged once and landing verified; setting off, no merge command.

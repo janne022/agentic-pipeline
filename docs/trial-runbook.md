@@ -62,8 +62,9 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   `process_supervision_unavailable` before any worker starts.
 - **Merging (#829).** With `release: {enabled: true, auto_merge: true}` in the
   manifest of the checkout `apipe` runs from, a run merges an approved,
-  `mergeable` pull request and ends with `merged`. The first line on stderr says
-  whether this run will. `--no-merge` ends one run with the decision. When it
+  `mergeable` pull request and ends with `merged`. A pull request on a path in
+  `release.owner_paths` (default: the agent instructions) is left to the owner.
+  The first line on stderr says whether this run will. `--no-merge` ends one run with the decision. When it
   merges and when it stops: README, "`apipe run` merging on its own".
 - **One process from the first worker to the merge decision.** Workers that hold a
   milestone lease are started through `Controller.spawn_supervised_process`, and

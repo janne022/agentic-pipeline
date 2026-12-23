@@ -15,11 +15,11 @@ file_hashes:
   - 152a1f660a14 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 91ab0a8d9760 src/agentic_pipeline/_controller_dispatch.py
-  - 748d371bdb90 src/agentic_pipeline/_controller_release.py
+  - ffb5431e0c77 src/agentic_pipeline/_controller_release.py
   - 2506d073f485 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 6915cab8724e src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:f514a4317af9b3d5634a3f6b8daf41c4bcc73a56f62400b6995a8d9c32c56375
+fingerprint: sha256:b35a86ee07f0f744696897eefdc3b460088e287ad399e1e579efedd73266ec03
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -612,6 +612,9 @@ run. No automatic reset of review history or inferred successful cleanup.
   stays the same until one of those is recorded. With a pinned base `merge-exec`
   also refuses a diff on a path the base changed since the branch left it, and a
   comparison it cannot read completely: `verify_landing` would refuse that landing.
+  It also leaves to the owner a diff on a path that `release.owner_paths` names
+  (README), or on another spelling of the enforcement list; the list is journalled
+  in `RELEASE_MERGE_REQUESTED`.
   A run that finds `MERGING` merges nothing: it verifies a landing GitHub shows,
   against the base the request pinned, and otherwise stops with the
   `resolve-unmerged` command. GitHub has no expected-base precondition, so a PR
