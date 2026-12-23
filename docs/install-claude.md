@@ -12,8 +12,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - ec8233e8403c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 09fabdf127d0 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:426c186996027e35b5242cc85e41f46ce828907b977275dc5cbae156f2e1b65f
+  - cd08f73426e4 src/agentic_pipeline/install_claude.py
+fingerprint: sha256:1d91cd885e81b69af4522a6f418d390d9b14b326ce51f64c4854533c400450cd
 ---
 
 # Install the Claude Code mode on another repo
@@ -512,10 +512,10 @@ install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
 
 The install also stops with exit 2 before its first write, also with `--force`,
-when a directory it needs is not one or is a link that leads nowhere (dangling,
-a loop, or one Windows cannot follow): `.claude`, its `agents` folder, `.apipe`,
-`.apipe/pipeline` (vendored gates only), `.github`, and `.github/workflows`
-(with a manifest only). The message names the path.
+when a directory it needs is not one, cannot be read or is a link that leads
+nowhere (dangling, a loop, or one Windows cannot follow): `.claude`, its
+`agents` folder, `.apipe`, `.apipe/pipeline` (vendored gates only), `.github`,
+and `.github/workflows` (with a manifest only). The message names the path.
 
 `.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
 again": an edited one is kept and named, `--force` replaces it.
@@ -693,8 +693,8 @@ are not a change.
 
 A kept file is named in the output. To renew only that file, delete it and run
 `apipe init` again; `apipe init --force` replaces every kept file. With
-`--gate-source release`, a kept proposal does not record the sha256, and the
-output says so.
+`--gate-source release`, a kept proposal is not rewritten: when it does not
+already hold the given sha256, the output says that the sha256 was not recorded.
 
 ## Pinned gates
 
