@@ -21,17 +21,21 @@ def test_the_committed_dataset_is_read_without_loss(tmp_path):
     shutil.copytree(DATASET, copy)
     before = {p.name: p.read_bytes() for p in copy.iterdir()}
     result = readers.FindingsReader(copy).read()
-    lines = {name: sum(1 for ln in before[f"{name}.jsonl"].decode("utf-8").splitlines() if ln.strip())
-             for name in ("raw", "manual", "verdicts", "labels")}
+    def rows(name: str) -> list[dict]:
+        return [json.loads(ln) for ln in before.get(f"{name}.jsonl", b"").decode("utf-8").splitlines() if ln.strip()]
+
+    written = [row for name in ("raw", "manual", "later", "recovered") for row in rows(name)]
+    labels = {f"finding:{row['id']}" for row in rows("labels")}
     findings = [e for e in result.events if e.kind == "finding"]
     reviews = [e for e in result.events if e.kind == "review"]
-    assert len(findings) == lines["raw"] + lines["manual"] == 318
-    assert len(reviews) == lines["verdicts"]
-    assert not [e for e in findings if e.station == "unknown" or e.key == "unlabelled"]
+    assert len(findings) == len(written) >= 318 == len(labels)
+    assert len(reviews) == len(rows("verdicts"))
+    labelled = [e for e in findings if e.id in labels]
+    assert len(labelled) == 318 and not [e for e in labelled if e.station == "unknown" or e.key == "unlabelled"]
     assert all(e.unit.startswith("pr:") and e.pr for e in findings)
     assert result.status == "ok"
-    who = {e.id.startswith("finding:manual"): set() for e in findings}
-    for e in findings:
+    who = {e.id.startswith("finding:manual"): set() for e in labelled}
+    for e in labelled:
         who[e.id.startswith("finding:manual")].add(e.attribution)
     assert who == {False: {"reviewer"}, True: {"person"}}, "the labels are a reviewer's, the manual findings a person's"
     assert {p.name: p.read_bytes() for p in copy.iterdir()} == before

@@ -61,6 +61,7 @@ def stations(events: list[Event], base: Filter, count: Counter) -> list[dict]:
             "sent_back": sent_back,
             "sent_back_rate": count.share(sent_back, entered),
             "found_here": count(base.but(kind="finding", found_at=name), rows),
+            "blamed": count(here.but(kind="finding"), mine),
             "escaped": count(late, mine),
             "escaped_found_at": {w: count(late.but(found_at=w), mine) for w in where},
             "escaped_by_attribution": blame(events, late, count, mine),

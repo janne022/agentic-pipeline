@@ -190,7 +190,7 @@ def cmd_stations(s: Session) -> int:
         share = "-" if rate["share"] is None else f"{rate['share']:.0%}"
         line = (f"{row['station']}: entered {row['entered']['count']}, passed {row['passed']['count']}, sent back "
                 f"{row['sent_back']['count']} ({share}, n={rate['n']['count']}), found here "
-                f"{row['found_here']['count']}, escaped {row['escaped']['count']}, repairs {row['repairs']['count']}, "
+                f"{row['found_here']['count']}, blamed {row['blamed']['count']}, escaped {row['escaped']['count']}, repairs {row['repairs']['count']}, "
                 f"stops {row['stops']['count']}, interventions {row['interventions']['count']}")
         if row["time"]:
             line += (f", time median {row['time']['median_s']}s p90 {row['time']['p90_s']}s "
@@ -199,7 +199,7 @@ def cmd_stations(s: Session) -> int:
         if row["escaped_by_attribution"]:
             out.append(f"    escaped, {_blamed(row['escaped_by_attribution'])}")
         opened = [(name.replace("_", " "), row[name]) for name in
-                  ("entered", "passed", "sent_back", "found_here", "escaped", "repairs", "stops", "interventions")]
+                  ("entered", "passed", "sent_back", "found_here", "blamed", "escaped", "repairs", "stops", "interventions")]
         opened += [(f"escaped, found at {where}", value) for where, value in row["escaped_found_at"].items()]
         opened += [(f"escaped, blamed by {who}", value) for who, value in row["escaped_by_attribution"].items()]
         if row["time"]:
@@ -246,11 +246,19 @@ def cmd_patterns(s: Session) -> int:
         out.append(f"    {_blamed(p['attribution'])}")
         out.append(f"    units: {p['units']['list']}")
         out.append(f"    events: {p['events']['list']}")
+        out.append(f"    all {share['n']['count']} units with a {p['kind']}: {share['n']['list']}")
+        if p["previous"]["count"]:
+            out.append(f"    before {p['previous']['count']}: {p['previous']['list']}")
         out += [f"    file {f['file']} {f['count']}: {f['list']}" for f in p["files"]]
     below = result["not_enough_evidence"]
     out.append(f"not enough evidence: {len(below)}")
-    out += [f"  {p['units']['count']} units, {p['events']['count']} events: {p['station']} {p['kind']} {p['key']}: "
-            f"{p['events']['list']}" for p in below[:10]]
+    for p in below[:10]:
+        out.append(f"  {p['units']['count']} units, {p['events']['count']} events: {p['station']} {p['kind']} "
+                   f"{p['key']}: {p['events']['list']}")
+        if p["units"]["count"]:
+            out.append(f"    {_blamed(p['attribution'])}; units: {p['units']['list']}")
+        else:
+            out.append(f"    {_blamed(p['attribution'])}; names no PR or feature")
     if len(below) > 10:
         out.append(f"  cut: {len(below) - 10} more; --json shows all")
     if result["without_time"]["count"]:

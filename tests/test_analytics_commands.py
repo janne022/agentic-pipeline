@@ -209,6 +209,7 @@ def test_every_place_that_blames_a_station_says_who_placed_the_blame(tmp_path, c
                                  "found_at": "ci", "disposition": "sent-back", "rationale": "r"}) + "\n")
     worker = next(s for s in run(capsys, tmp_path, "stations")["stations"] if s["station"] == "worker")
     assert {who: c["count"] for who, c in worker["escaped_by_attribution"].items()} == {"person": 1, "reviewer": 3}
+    assert worker["blamed"]["count"] == 4
     pattern = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")["patterns"][0]
     assert {who: c["count"] for who, c in pattern["attribution"].items()} == {"reviewer": 3}
     for command, expected in (("stations", "blame placed by: person 1, reviewer 3"),
@@ -218,6 +219,15 @@ def test_every_place_that_blames_a_station_says_who_placed_the_blame(tmp_path, c
         assert expected in text if command == "patterns" else "blame placed by: " in text
     assert analytics_main(["show", "finding:1.1.1", "--repo", str(tmp_path)]) == 0
     assert "blame placed by: a reviewer" in capsys.readouterr().out
+
+
+def test_an_unlabelled_finding_is_not_lost_from_stations(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    (tmp_path / "data" / "review-findings" / "labels.jsonl").write_text("", encoding="utf-8")
+    unknown = next(s for s in run(capsys, tmp_path, "stations")["stations"] if s["station"] == "unknown")
+    assert unknown["blamed"]["count"] == 1 and unknown["escaped"]["count"] == 0
+    assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
+    assert "unknown: entered 0, passed 0, sent back 0 (-, n=0), found here 0, blamed 1" in capsys.readouterr().out
 
 
 def test_findings_without_a_time_are_in_no_window_and_are_said_so(tmp_path, capsys):
@@ -291,3 +301,19 @@ def test_a_key_that_starts_with_a_dash_still_opens(tmp_path, capsys):
     words = shlex.split(below["events"]["list"])
     assert analytics_main([*words[2:], "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["total"] == 1
+
+
+def test_the_text_of_patterns_prints_the_command_of_every_number(tmp_path, capsys):
+    dataset(tmp_path, [1, 2, 3], day=12)
+    earlier = tmp_path / "earlier"
+    dataset(earlier, [4], day=1)
+    for name in ("verdicts", "raw", "labels"):
+        path = tmp_path / "data" / "review-findings" / f"{name}.jsonl"
+        path.write_bytes(path.read_bytes() + (earlier / "data" / "review-findings" / f"{name}.jsonl").read_bytes())
+    args = ("patterns", "--until", "2026-12-20", "--days", "10")
+    (pattern,) = run(capsys, tmp_path, *args)["patterns"]
+    assert pattern["previous"]["count"] == 1
+    assert analytics_main([*args, "--repo", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    for number in (pattern["units"], pattern["events"], pattern["previous"], pattern["share"]["n"]):
+        assert number["list"] in text

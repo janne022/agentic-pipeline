@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 from agentic_pipeline.analytics.command import analytics_main
 from agentic_pipeline.controller import Controller, ControllerError
+from test_analytics_commands import counts
 from test_controller import M1_CASE_IDS
 from test_p3_controller import ATTESTING, AUTH, PROJECT_ROOT, TEST_REPO, _init_git_repo, _sample_contract
 
@@ -171,5 +173,12 @@ def test_a_second_repair_is_linked_to_the_defects_of_the_failed_targeted_review(
         assert step in back, f"{step} missing from {back}"
     after = [n["event"]["id"] for n in run("trace", findings["docs-drift"]["id"])["after"]]
     assert repairs[1] in after and repairs[0] not in after
+    seen = 0
+    for command in (["stations"], ["patterns", "--threshold", "1"]):
+        for count in counts(run(*command)):
+            assert analytics_main([*shlex.split(count["list"])[2:], "--json"]) == 0
+            assert json.loads(capsys.readouterr().out)["total"] == count["count"], count["list"]
+            seen += count["count"] > 0
+    assert seen > 20
     stations = {s["station"]: s for s in run("stations")["stations"]}
     assert stations["worker"]["repairs"]["count"] == 2 and stations["qa-review"]["found_here"]["count"] == 3
