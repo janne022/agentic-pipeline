@@ -8,8 +8,8 @@ covers:
   - tests/test_rule_enforcers.py
 file_hashes:
   - 7fdd999666b1 src/agentic_pipeline/enforcers.py
-  - ccc6930976de tests/test_rule_enforcers.py
-fingerprint: sha256:60cd31e5e1335cce5f76c5b042ca974465cf6641c98346379071a71021cf5579
+  - 97283c9373cf tests/test_rule_enforcers.py
+fingerprint: sha256:8e8f8bb55bdd86a890b36d38b650da1e584f840e2e2664783f9f63e6a5801953
 ---
 
 # Rule to enforcer table
@@ -73,7 +73,8 @@ A unit of `AGENTS.md` is a rule when it is a list item (a line starting `- ` or
 `1. `, with its wrapped lines; a nested item is its own unit), or a sentence with
 an imperative marker (see `MARKER_RE` in the test). Headings and code fences are
 skipped. Every unit must hold a quote of a row below, of the guidance or of the
-exclusions. Under a "Rules" heading (the managed block) every sentence, with or
+exclusions, and a quote is listed once over the three tables. Under a "Rules"
+heading (the managed block), its subheadings included, every sentence, with or
 without a marker, must hold a quote of a row that names an enforcer.
 
 The limit of the check: it finds text, not meaning. A sentence in a paragraph
@@ -109,13 +110,13 @@ these; a list item is always seen.
 | Never edit vendored files to add allow markers. | none:#475 | nothing; a gate on added markers in vendored directories is decided and still open in [#475](https://github.com/janne022/agentic-pipeline/issues/475) | none found |
 | Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`. | test:tests/test_ci_workflow_runs_the_ladder.py::test_committed_workflow_is_exactly_what_the_generator_emits | a workflow that differs from the generator output; not the command or the env var | none found |
 | `qa-judge` is told to stay read-only, but it has Bash; no sandbox enforces it. | test:tests/test_agent_roles.py::test_reviewers_are_read_only | no write tool in the role; Bash is unrestricted, as the rule says | none found |
-| `unit` and `pr-checklist` are required on `main`, and every pipeline job must pass. | github:main-ruleset-required-unit | ruleset 23960963 requires `unit` and `pr-checklist` on `main`; other jobs may fail without blocking a merge | none found |
+| `unit`, `pr-checklist` and `decision-citation` are required on `main`, and every pipeline job must pass. | github:main-ruleset-required-unit | ruleset 23960963 requires `unit`, `pr-checklist` and `decision-citation` on `main`; other jobs may fail without blocking a merge | none found |
 | A green run counts only for the head SHA it ran on. | test:tests/test_ci_admission.py::test_receipt_for_a_different_head_is_refused | the controller's admission of a CI receipt; not a human merge | none found |
 | Issues labelled `triage` are the owner's drafts: agents may expand, review and comment on them when asked, but never plan or implement them until the owner removes the label.<br>`apipe ticket new` refuses such an issue. | code:src/agentic_pipeline/tickets.py::refuse_held_issue<br>test:tests/test_ticket_hold.py::test_hold_label_is_refused_and_leaves_no_file | `apipe ticket new` for the issue of `--issue` or of the ticket id; not planning or implementing without a ticket, and not when the labels cannot be read | none found |
 | `uv run apipe labels work` lists pickable issues. | test:tests/test_labels_hold.py::test_work_lists_open_issues_without_hold_labels | the listing | none found |
 | Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of `pyproject.toml`, checked by `tests/test_architecture.py` in the `unit` job. | test:tests/test_architecture.py::test_contract_holds<br>test:tests/test_architecture.py::test_the_layers_of_the_ticket_are_all_written_down<br>test:tests/test_architecture.py::test_banned_calls_fail<br>test:tests/test_lint.py::test_lint_matches_baseline<br>test:tests/test_types.py::test_types_match_baseline | ruff (S602/S604/S605) also flags `shell=True` repo-wide and mypy --strict checks the guard modules, `role_names`, `_controller_git` and `controller` (#600, #618), both as ratchets against a baseline that may only shrink; the guard stays standard library only and isolated, `repo_graph` is a library, entry points are not imported, the controller runs no subprocess outside `_controller_git`, no `os.system`, no `shell=True`; each exception names an issue | none found (new in #599, #600) |
 | Never push `main`/`master`, and never push without an explicit refspec. | hook:G-A<br>test:tests/test_claude_code_setup.py::test_hook_blocks_default_branch_and_ambiguous_pushes<br>github:main-ruleset-pull-request | a push to `origin` from a shell tool; a push to another named remote is not refused; the ruleset requires a PR on `main` here (bypass actors not checked) | none found |
-| It needs `## Requirements` and `## Acceptance`, and `## Decisions` citing each accepted decision (backticked key) whose scope the diff touches. | gate:pr-checklist<br>gate:decision-citation<br>test:tests/test_prchecklist_supplychain.py::test_missing_acceptance_is_violation<br>test:tests/test_decision_citation_gate.py::test_change_under_an_accepted_scope_without_a_citation_fails | the two headings and the citation, in CI on a pull request | https://github.com/janne022/agentic-pipeline/actions/runs/44903278148 |
+| It needs `## Requirements` and `## Acceptance`, and `## Decisions` citing each accepted decision (backticked key) whose scope the diff touches. | gate:pr-checklist<br>gate:decision-citation<br>test:tests/test_prchecklist_supplychain.py::test_missing_acceptance_is_violation<br>test:tests/test_decision_citation_gate.py::test_change_under_an_accepted_scope_without_a_citation_fails | the two headings and the citation, in CI on a pull request; the gates run once the manifest is committed, and block a merge only where they are required checks | https://github.com/janne022/agentic-pipeline/actions/runs/44903278148 |
 
 ## Guidance
 

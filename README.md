@@ -1334,7 +1334,7 @@ flowchart LR
   push -->|same three gates, rerun| ci
 ```
 
-*Which gate runs where. The hook runs the three cheap diff gates on a push, against the PR base, else the repository's default branch. CI runs every job; only unit is a required check on main. Declared gates (lint, build, e2e and so on) appear only when the manifest lists them.*
+*Which gate runs where. The hook runs the three cheap diff gates on a push, against the PR base, else the repository's default branch. CI runs every job; in this repository unit, pr-checklist and decision-citation are required checks on main. Declared gates (lint, build, e2e and so on) appear only when the manifest lists them.*
 
 Generic gates ship with the pipeline and run with zero manifest. Declared
 gates exist only when the manifest lists them. Each job installs only its own

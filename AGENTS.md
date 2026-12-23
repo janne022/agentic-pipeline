@@ -82,9 +82,9 @@ Core rules are in the "Pipeline rules" block below. Additions:
 6. **Scope** (guidance, not a rule). A rewrite of security-sensitive parsing such as the guard states
    its threat model and accepted gaps.
 7. **Shallow stacks** (guidance, not a rule). Independent work must not wait behind an epic-sized base.
-8. **CI** runs on self-hosted WSL runners (`hermes-d-wsl-*`). `unit` and
-   `pr-checklist` are required on `main`, and every pipeline job must pass. A
-   green run counts only for the head SHA it ran on.
+8. **CI** runs on self-hosted WSL runners (`hermes-d-wsl-*`). `unit`,
+   `pr-checklist` and `decision-citation` are required on `main`, and every
+   pipeline job must pass. A green run counts only for the head SHA it ran on.
 9. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
    may expand, review and comment on them when asked, but never plan or
    implement them until the owner removes the label. `apipe ticket new`
@@ -93,7 +93,8 @@ Core rules are in the "Pipeline rules" block below. Additions:
 ## Tests
 
 - Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux; the first
-  graph index build alone takes about 9.
+  graph index build alone takes about 9. A test that writes into the source
+  tree fails; `tests/tree_audit.py` names what that audit does not see.
 - Linux CI is authoritative. Some tests need bash/WSL and fail on plain
   Windows.
 - Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of

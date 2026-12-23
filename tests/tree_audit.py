@@ -1,7 +1,23 @@
 """Record writes into the watched directories of one source tree (#680).
 
 Uses the interpreter's audit events, so it sees a file that exists only for a
-moment. It sees this process only: what a subprocess writes is not recorded.
+moment. A path is read as the file system reads it: through symlinks, and on
+Windows in any case and in the extended-length form.
+
+What stays unseen:
+
+* what a subprocess writes (the hook belongs to this process only);
+* writes made in C code, which raise no audit event: sqlite databases and their
+  journals, and other extension modules;
+* operations relative to a directory descriptor (``dir_fd``). An ``open`` event
+  does not carry the descriptor, so that name is read against the working directory;
+* a watched directory that is itself a symlink out of the tree, a hard link made
+  outside it, and Windows UNC and device paths;
+* ``..`` after a symlink, which is collapsed as text before the link is read;
+* metadata changes (``chmod``, ``utime``) and the creation of a junction;
+* in ``conftest.py``: a fixture teardown in a run that stopped early (``-x``, which
+  fails anyway), writes after the last test's teardown, and a write in a later
+  fixture's teardown when the last test's own check already failed the run.
 """
 from __future__ import annotations
 
@@ -16,7 +32,7 @@ _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND
 
 class TreeAudit:
     def __init__(self, root: os.PathLike[str] | str) -> None:
-        self._prefix = os.path.join(os.path.realpath(root), "")
+        self._prefix = os.path.join(_plain(os.path.realpath(root)), "")
         self._written: list[str] = []
 
     def install(self) -> None:
@@ -28,35 +44,76 @@ class TreeAudit:
         return list(dict.fromkeys(written))
 
     def hook(self, event: str, args: tuple) -> None:
+        # An exception from an audit hook fails the watched operation. A test may have
+        # patched what the audit calls, and a late write runs while the interpreter stops.
+        try:
+            self._see(event, args)
+        except Exception:  # noqa: BLE001 - never fail the watched operation
+            pass
+
+    def _see(self, event: str, args: tuple) -> None:
         if event == "open":
             path, mode, flags = args
             if any(c in mode for c in "wax+") if isinstance(mode, str) else flags & _WRITE_FLAGS:
                 self._record(event, path)
+        elif event == "_winapi.CopyFile2":  # shutil.copy2 on Windows, Python 3.14
+            self._record(event, args[1])
         elif event in ("os.remove", "os.rmdir"):
-            self._record(event, args[0], args[1])
+            self._record(event, args[0], args[1], follow=False)
         elif event == "os.mkdir":
             # mkdir(exist_ok=True) on a directory that is there changes nothing.
             if isinstance(args[0], (str, bytes, os.PathLike)) and not os.path.isdir(args[0]):
-                self._record(event, args[0], args[2])
+                self._record(event, args[0], args[2], follow=False)
         elif event == "os.rename":
-            self._record(event, args[0], args[2])
-            self._record(event, args[1], args[3])
+            self._record(event, args[0], args[2], follow=False)
+            self._record(event, args[1], args[3], follow=False)
         elif event in ("os.link", "os.symlink"):
-            self._record(event, args[1], args[-1])
+            self._record(event, args[1], args[-1], follow=False)
         elif event == "os.truncate":
             self._record(event, args[0])
 
-    def _record(self, event: str, path: object, dir_fd: object = -1) -> None:
+    def _record(self, event: str, path: object, dir_fd: object = -1, follow: bool = True) -> None:
+        """Keep ``path`` if it lies in a watched directory.
+
+        ``follow`` is False for an operation on a name (remove, rename, link): a
+        symlink in the last place is then the thing changed, not its target.
+        """
         # An int is a file descriptor; a name relative to dir_fd cannot be resolved here.
         if not isinstance(path, (str, bytes, os.PathLike)) or dir_fd not in (-1, None):
             return
-        full = os.path.abspath(os.fsdecode(path))
-        if not full.startswith(self._prefix):
+        full = _resolve(os.path.abspath(os.fsdecode(path)), follow)
+        if not os.path.normcase(full).startswith(os.path.normcase(self._prefix)):
             return
         rel = full[len(self._prefix):].replace(os.sep, "/")
-        parts = rel.split("/")
+        folded = os.path.normcase(rel).replace(os.sep, "/")
+        parts = folded.split("/")
         if parts[0] not in WATCHED or "__pycache__" in parts:
             return
-        if any(rel == a or rel.startswith(a + "/") for a in ALLOWED):
+        if any(folded == a or folded.startswith(a + "/") for a in ALLOWED):
             return
         self._written.append(f"{event} {rel}")
+
+
+def _plain(path: str) -> str:
+    """``path`` without the Windows extended-length prefix."""
+    if os.sep == "\\" and path.startswith("\\\\?\\"):
+        rest = path[4:]
+        return "\\\\" + rest[4:] if rest.upper().startswith("UNC\\") else rest
+    return path
+
+
+def _resolve(full: str, follow: bool) -> str:
+    """The absolute path ``full`` with its symlinks resolved; ``full`` if that fails.
+
+    A UNC or device path is left alone, because resolving it opens it.
+    """
+    plain = _plain(full)
+    if os.sep == "\\" and plain.startswith("\\\\"):
+        return plain
+    try:
+        if follow:
+            return _plain(os.path.realpath(full))
+        head, name = os.path.split(full)
+        return os.path.join(_plain(os.path.realpath(head)), name)
+    except Exception:  # noqa: BLE001 - realpath can be patched by the running test
+        return plain
