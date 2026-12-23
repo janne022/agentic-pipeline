@@ -6,6 +6,7 @@ status: current
 covers:
   - src/agentic_pipeline/approval_signature.py
   - src/agentic_pipeline/ci_admission.py
+  - src/agentic_pipeline/_controller_approvals.py
 file_hashes:
   - 7cf3bce65020 src/agentic_pipeline/approval_signature.py
   - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
@@ -40,7 +41,9 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 | `_controller_features.py:record_spec_verification` (`verifier`) + `spec_verification.conflicting_roles` | Spec verified by an actor distinct from planner and workers | Independent spec-verifier | SSH signature over the spec hash, or a separate verifier process with its own credential | gap |
 | `_controller_features.py:request_test_correction` (`requester`) | Who asked for a protected-test change; basis of the self-approval refusal | Worker | Launcher credential (#132) naming the worker | gap |
 | `_controller_features.py:resolve_failure_decision` (`decider`) | Grants a new attempt budget, resolves an owner-decision block | Owner | SSH signature over `{feature, milestone, resolution}` | gap |
-| `_controller_release.py:record_targeted_verification` (`reviewer`, `original_reviewer` ignored) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature, as for review verdicts | gap |
+| `_controller_release.py:record_targeted_verification` (`reviewer`; a given `original_reviewer` is only checked against it) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature, as for review verdicts | gap |
+| `_controller_release.py:resolve_unmerged` (`approver`) | Returns a `MERGING` feature whose merge did not happen to `QA_APPROVED` (#789); a name that held a lease on the feature is refused | Owner | SSH signature over `{feature, request, head}` | gap |
+| `_controller_features.py:reject_test_correction` (`decider`) | Closes a pending correction request; it can only refuse a weakening, and the requester may withdraw | Any named decider | none needed | accepted |
 | `_controller_base.py:_require_request_actor` / `REQUEST_ACTOR_ROLES = {worker, human-board}`; `native_adapter` `actor_role`; `local_board.py` | `human-board` actor on native compat requests: board moves that the controller treats as the human's | Human on the board | Launcher credential (#132): the board process holds a secret the worker process does not; or a signed request | gap |
 | `_controller_core.py:_append_journal` `actor_role` | Role recorded on every event (`worker`, `controller`, `planner`, reviewer role) | Controller | The controller derives it from the credential, not the caller | gap (here only the signed events carry a verified signer) |
 | `_controller_dispatch.py` lease `worker_id`, `run_id` | Which worker holds a lease; basis for all "not a worker" independence checks | Launcher | Launcher credential (#132) | gap |

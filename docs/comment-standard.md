@@ -51,7 +51,7 @@ from the code, so it stays.
 > # the sole `only=` value, that is a green job that ran nothing.
 > ```
 
-This is 6 lines, dense with specifics, and every sentence is about the next line of
+This is dense with specifics, and every sentence is about the next line of
 code. Correct. Leave it.
 
 A **document** explains the project. It survives being moved, which is exactly the
@@ -92,30 +92,33 @@ record points away from is a decision record the reader will not contradict.
 ## The gate
 
 `scripts/comment-budget.py` enforces the rule mechanically, because an instruction did
-not change what was written. It is part of the `gate ladder`, so it runs in CI and
-locally with the same code.
+not change what was written. It is not part of the gate ladder or the generated CI:
+you run it by hand, and its tests run with the unit tests.
 
 ```bash
-uv run apipe check comments              # in the ladder
-python3 scripts/comment-budget.py src/  # directly
+python3 scripts/comment-budget.py src/  # whole files
 gh pr diff 38 | python3 scripts/comment-budget.py --diff
 ```
 
-It judges **added lines only** — existing bloat is not a new PR's business — and
-reports two kinds:
+With `--diff` it judges **added lines only** — existing bloat is not a new PR's
+business. Given files or directories it judges whole `.py` files (`docs/` is skipped).
+It reports two kinds:
 
-- **docstring** over 600 chars that reads as prose. A long *signature* is the contract
-  and stays; a long *narrative* is a document in the wrong place.
-- **`#` block** over 6 lines that reads as prose. Length alone never triggers this: a
-  9-line code-explaining note passes, a 9-line narrative does not.
+- **docstring** over 600 chars that reads as prose, and any docstring over 1800 chars.
+  A long *signature* is the contract and stays; a long *narrative* is a document in
+  the wrong place.
+- **`#` block** over 6 lines that reads as prose, in `.py` and `.pyi` files. Length
+  alone never triggers this: a 9-line code-explaining note passes, a 9-line narrative
+  does not.
 
 How it tells them apart is `prose_ratio`: a line is narrative when it reads as a
 sentence and carries no code reference — no backticked identifier, path, flag, call, or
 `exit N`. A block over the ratio is a document.
 
-`scripts/test_comment_budget.py` is the check, and both real cases are in it: the
-`only=` note above must pass, the history paragraph must fail. If a future change breaks
-that distinction, the test fails rather than the rule quietly inverting.
+`tests/test_comment_budget_gate.py` is the check that the `unit` job runs
+(`scripts/test_comment_budget.py` is a standalone self-check): a code-explaining
+`only=` note must pass, a history narrative must fail. If a future change breaks that
+distinction, the test fails rather than the rule quietly inverting.
 
 ## What stays in the code
 

@@ -39,7 +39,8 @@ new rule has no row.
   - `lint:mypy:<setting-or-module>`: a `[tool.mypy]` key that is set (for example
     `strict`), or a module that `files` or a `[[tool.mypy.overrides]]` entry configures;
   - `contract:<name>`: the `name` of a `[[tool.apipe.architecture.contracts]]` entry of
-    `pyproject.toml` (the manifest `architecture:` section of #601 does not exist yet);
+    `pyproject.toml`, or of a `layers`, `forbidden` or `independent` entry of the manifest's
+    `architecture:` section (#601; this repository's manifest has none);
   - `none:#<n>`: nothing enforces it; `#<n>` is an open issue about enforcing or
     dropping it. `none:#475` means no better issue exists yet. `none` is never mixed
     with another form.
@@ -59,7 +60,8 @@ list in its front matter, in the forms above (#602). The decisions compiler
 an unknown form, and an enforcer that does not exist, naming the record, the entry and
 the reason. Other statuses may carry the field and are checked if they do. The checks
 live in `src/agentic_pipeline/enforcers.py`, shared with `tests/test_rule_enforcers.py`.
-`.apipe/decisions.json`, `apipe decisions list|get` and `apipe install doctor` show it.
+`.apipe/decisions.json` and `apipe decisions list|get` show it, and `apipe install doctor`
+reports an accepted record without it.
 When nothing enforces a decision, write `none:#<issue>` with an issue about enforcing
 or dropping it; do not invent an enforcer. A plan that introduces a structural rule
 names the lint rule, contract or test that enforces it (the planner and spec-verifier
@@ -110,11 +112,11 @@ skipped. Every unit must hold a quote of a row below or of the exclusions.
 | The orchestrating session writes executable plans | none:#475 | nothing | none found |
 | A rewrite of security-sensitive parsing such as the guard states its threat model and accepted gaps. | none:#475 | nothing | none found |
 | Independent work must not wait behind an epic-sized base. | none:#475 | nothing | none found |
-| Only `unit` is required on `main`, but every pipeline job must pass. | github:main-ruleset-required-unit | `unit` is required on `main` (ruleset 23960963); other jobs may fail without blocking a merge | none found |
+| Only `unit` is required on `main`, but every pipeline job must pass. | github:main-ruleset-required-unit | `unit` is required on `main` (ruleset 23960963), and so is `pr-checklist`, which the rule does not say; other jobs may fail without blocking a merge | none found |
 | A green run counts only for the head SHA it ran on. | test:tests/test_ci_admission.py::test_receipt_for_a_different_head_is_refused | the controller's admission of a CI receipt; not a human merge | none found |
 | Issues labelled `triage` are the owner's drafts: agents may expand, review and comment on them when asked, but never plan or implement them until the owner removes the label. | none:#475 | nothing | none found |
 | `uv run apipe labels work` lists pickable issues. | test:tests/test_labels_hold.py::test_work_lists_open_issues_without_hold_labels | the listing | none found |
-| Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of `pyproject.toml`, checked by `tests/test_architecture.py` in the `unit` job. | test:tests/test_architecture.py::test_contract_holds<br>test:tests/test_architecture.py::test_the_layers_of_the_ticket_are_all_written_down<br>test:tests/test_architecture.py::test_banned_calls_fail<br>test:tests/test_lint.py::test_lint_matches_baseline<br>test:tests/test_types.py::test_types_match_baseline | ruff (S602/S604/S605) also flags `shell=True` repo-wide and mypy --strict checks the guard modules and `_controller_git` (#600), both as ratchets against a baseline that may only shrink; the guard stays standard library only and isolated, `repo_graph` is a library, entry points are not imported, the controller runs no subprocess outside `_controller_git`, no `os.system`, no `shell=True`; each exception names an issue | none found (new in #599, #600) |
+| Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of `pyproject.toml`, checked by `tests/test_architecture.py` in the `unit` job. | test:tests/test_architecture.py::test_contract_holds<br>test:tests/test_architecture.py::test_the_layers_of_the_ticket_are_all_written_down<br>test:tests/test_architecture.py::test_banned_calls_fail<br>test:tests/test_lint.py::test_lint_matches_baseline<br>test:tests/test_types.py::test_types_match_baseline | ruff (S602/S604/S605) also flags `shell=True` repo-wide and mypy --strict checks the guard modules, `role_names`, `_controller_git` and `controller` (#600, #618), both as ratchets against a baseline that may only shrink; the guard stays standard library only and isolated, `repo_graph` is a library, entry points are not imported, the controller runs no subprocess outside `_controller_git`, no `os.system`, no `shell=True`; each exception names an issue | none found (new in #599, #600) |
 | Work in a worktree (for example under `.worktrees/`). | none:#475 | nothing | none found |
 | Push with `git push origin HEAD:refs/heads/<branch>` and open a PR. | hook:G-A<br>test:tests/test_claude_code_setup.py::test_hook_blocks_default_branch_and_ambiguous_pushes | the refusal of a push to `main` or without a refspec; not opening a PR | none found |
 | Never commit to or push `main`/`master`, and never push without an explicit refspec. | hook:G-A<br>github:main-ruleset-pull-request | push; the ruleset requires a PR on `main` (bypass actors not checked); a local commit on `main` is not blocked | none found |

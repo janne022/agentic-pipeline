@@ -20,7 +20,8 @@ test or a claim that any harness is supported.
 
 Run `python scripts/probe_container_containment.py --run [--image IMAGE]`
 only where Docker is available and the chosen local image (default
-`caddy:2-alpine`) is already present. Without `--run` nothing happens. The
+`caddy:2-alpine`) is already present. Without `--run` it exits with a usage error
+and starts nothing. The
 probe verifies that the detached shell leads a new session distinct from its
 wrapper, waits up to five seconds for the killed container to stop, and
 preserves the original error if cleanup also fails. The script rejects an image with declared volumes, pins its inspected local image ID,

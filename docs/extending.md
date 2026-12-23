@@ -5,6 +5,7 @@ title: Extending the pipeline for your repo
 status: current
 covers:
   - src/agentic_pipeline/extensions.py
+  - src/agentic_pipeline/agent_roles.py
 file_hashes:
   - 76ae3739434c src/agentic_pipeline/extensions.py
 fingerprint: sha256:b2130a1418fa4c6fd6def0e513800c4262b8acede188c14264f75faa13b28b3a
@@ -20,12 +21,13 @@ steps at fixed points of the flow, and replace station implementations. You
 declare these in `.apipe/pipeline.yaml`. The loader checks them against the
 spine (what must always hold) and prints the resulting **effective flow**.
 
-**Wired today (phase 1): validation and reporting only.** Nothing you declare
-changes how `apipe check`, `apipe ci-template`, the role renderer or the belt
-behave yet. What exists now:
+**Wired today: validation, reporting and roles.** The `roles` section is rendered
+(see "Behaviour worth knowing"). Nothing else you declare changes how
+`apipe check`, `apipe ci-template` or the belt's routing, steps and ports behave
+yet. What exists now:
 
 - `apipe ext validate [--repo DIR] [--json]` prints `ok` plus one `not wired`
-  note per section you declared, or every error and exit code 2.
+  note per declared section that is not wired, or every error and exit code 2.
 - `apipe flow show [--repo DIR] [--json]` prints the effective flow, each
   station tagged `[spine]`, `[builtin]` or `[user]` with its source.
 - `apipe check` **refuses** a manifest with `gates.custom` (exit 2): a declared
@@ -140,13 +142,14 @@ Rules the validator enforces:
   (`package:` or `path: .apipe/extensions/<dir>` with an `extension.yaml` whose
   `api_version` is 1 and `name` equals the directory name). A `ci` port that
   answers `failed` also gives `required_failures`, a list of
-  `{name, conclusion, url}`; without a `conclusion` of `failure` in it the run
+  `{name, conclusion, url}` (this is the belt's own `ci` port; a declared one is not
+  loaded yet); without a `conclusion` of `failure` in it the run
   stops and starts no worker (#756).
 
 ## Known limitations
 
-- Nothing declared here runs yet; see the table above for the phase that wires
-  each section. Labels for issues and PRs are a separate thread.
+- Only `roles` takes effect; see the table above for the phase that wires each
+  other section. Labels for issues and PRs are a separate thread.
 - Phase 2a is done: the harness freeze covers every file under
   `.apipe/roles/`, `.apipe/steps/` and `.apipe/extensions/` plus the
   manifest's `gates`, `roles`, `flow`, `ports` and `extensions` sections, and
@@ -171,3 +174,4 @@ uv run apipe ext validate --repo .
 ## Change log
 
 - Phase 1: schema, loader, `apipe ext validate`, `apipe flow show`; no behaviour change.
+- Phase 4: the `roles` section is rendered.
