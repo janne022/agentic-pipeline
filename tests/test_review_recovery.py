@@ -129,6 +129,64 @@ def test_harvest_keeps_rows_outside_the_range_and_is_repeatable(tmp_path: Path) 
         ("130.1", None), ("300.1", "missing"), ("400.1", "recovered")]
 
 
+def trailing(head: str, verdict: str = "APPROVE", findings: str | None = None) -> str:
+    """The shape of the verdict comments on #828 and #836: evidence, block, then verdict and head."""
+    findings = json.dumps([{k: v for k, v in row(head).items() if k not in ("head", "at", "evidence")}
+                           | {"evidence": ["a.py:1"]}]) if findings is None else findings
+    return ("## Independent review (qa-judge), round 1\n\n- a main feature stopped at 76a1a940 continued.\n"
+            + "- padding\n" * 80 + f"\n```json findings\n{findings}\n```\n\nVERDICT: {verdict}\nHEAD: {head}\n")
+
+
+@pytest.mark.parametrize("verdict", ["APPROVE", "REQUEST_CHANGES", "CANNOT_JUDGE"])
+def test_verdict_and_head_after_the_block_are_taken(verdict: str) -> None:
+    parsed = rf.parse_comment(trailing(H1, verdict))
+    assert parsed is not None
+    assert (parsed["verdict"], parsed["head"], parsed["findings_block"]) == (verdict, H1, "present")
+    assert [f["structured"]["id"] for f in parsed["findings"]] == ["F1"]
+
+
+def test_a_quoted_report_is_not_a_verdict() -> None:
+    quoted = "The qa-judge notes, answered.\n" + "padding\n" * 120 + f"```\nVERDICT: APPROVE\nHEAD: {H1}\n```\n"
+    assert rf.parse_comment(quoted) is None
+    assert rf.parse_comment("VERDICT: CANNOT_JUDGE\nno block here\n") is None
+
+
+def test_a_block_posted_later_replaces_the_recovered_rows(tmp_path: Path) -> None:
+    mod = script("harvest_review_findings")
+    rf.write_jsonl(tmp_path / "labels.jsonl", [{"id": "130.1.1"}])
+    rf.write_jsonl(tmp_path / "recovered.jsonl", [{"id": f"400.s{h[:12]}.1", "pr": 400, "head": h} for h in (H1, H2)])
+    src = tmp_path / "c.jsonl"
+    rf.write_jsonl(src, [
+        comment(400, f"VERDICT: APPROVE\nHEAD: {H1}\n\n**Follow-ups**\n- a summary of the recovered findings\n"),
+        comment(400, trailing(H1), 2, "2026-12-02T10:00:00Z"),
+    ])
+    assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
+    first = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == first
+    assert [f["head"] for f in rf.read_jsonl(tmp_path / "recovered.jsonl")] == [H2]
+    assert [f["id"] for f in rf.read_jsonl(tmp_path / "later.jsonl")] == ["400.2.1"]
+
+
+def test_findings_of_an_invalid_block_are_kept_without_labels() -> None:
+    block = json.dumps([{"id": "F1", "severity": "blocking", "summary": "gate passes on a failed run",
+                         "evidence": ["src/x.py:3", "docs/x.md", 7]},
+                        {"severity": "follow-up", "title": "no test for the refusal", "class": "nonsense"}])
+    parsed = rf.parse_comment(trailing(H1, findings=block))
+    assert parsed["findings_block"] == "invalid"
+    assert parsed["findings"] == [
+        {"severity": "blocking", "text": "gate passes on a failed run", "refs": ["src/x.py:3"]},
+        {"severity": "advisory", "text": "no test for the refusal", "refs": []}]
+
+
+@pytest.mark.parametrize("block", ["[{]", '{"verdict": "APPROVE"}', '[{"severity": "blocking"}]', '["text"]'])
+def test_an_unreadable_block_falls_back_to_the_text(block: str) -> None:
+    body = f"VERDICT: APPROVE\nHEAD: {H1}\n\n```json findings\n{block}\n```\n\n"
+    parsed = rf.parse_comment(body + "**Follow-ups**\n- a follow-up item that is long enough\n")
+    assert parsed["findings_block"] == "invalid"
+    assert [f["text"] for f in parsed["findings"]] == ["a follow-up item that is long enough"]
+
+
 def test_missing_block_check(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     mod = script("harvest_review_findings")
     src = tmp_path / "c.jsonl"
@@ -159,9 +217,13 @@ def test_committed_dataset_is_valid_unique_and_has_no_private_text() -> None:
             assert rf.validate_finding(f["structured"]) == [], f["id"]
     recovered = rf.read_jsonl(DATA / "recovered.jsonl")
     assert recovered and all(f["source"] == "session-log" and f["pr"] and len(f["head"]) == 40 for f in recovered)
+    verdict_urls = {v["id"]: (v["pr"], v["url"]) for v in rf.read_jsonl(DATA / "verdicts.jsonl")}
+    assert not [f["id"] for f in recovered if f["verdict"] and verdict_urls.get(f["verdict"]) != (f["pr"], f["url"])]
     posted = {(v["pr"], v["head"]) for v in rf.read_jsonl(DATA / "verdicts.jsonl")
               if v.get("findings_block") == "present"}
     assert not [f["id"] for f in recovered if (f["pr"], f["head"][:12]) in posted]
+    holding = {p.stem for p in DATA.glob("*.jsonl") if any("severity" in r for r in rf.read_jsonl(p))}
+    assert holding == {"raw", "manual", "later", "recovered"}  # the files docs/review-findings.md names
     for path in DATA.glob("*.jsonl"):
         for r in rf.read_jsonl(path):
             assert not rf.private_text(json.dumps(r, ensure_ascii=False).replace("\\\\", "\\")), (path.name, r)

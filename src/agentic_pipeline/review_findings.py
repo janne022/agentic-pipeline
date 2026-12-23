@@ -347,6 +347,20 @@ _NONE = re.compile(
 _META = re.compile(r"^\s*(?:reviewer|reviewed (?:full )?head|head|base|task|pr)\b[^\n]*$", re.I | re.M)
 
 
+_TRAILING_VERDICT = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
+_TRAILING_HEAD = re.compile(r"^HEAD:[ \t]*([0-9a-f]{40})[ \t]*$", re.M)
+
+
+def _trailing_verdict(body: str) -> str | None:
+    """The last whole `VERDICT:` line outside fences, of a review comment or one with a findings block."""
+    lines = _TRAILING_VERDICT.findall(_FENCE.sub("", body))
+    if not lines or not (_VERDICT_HEAD.search(body[:400]) or _findings_block(body) is not None):
+        return None
+    if lines[-1] == "CANNOT_JUDGE" and _findings_block(body) is None:
+        return None
+    return lines[-1]
+
+
 def _late_rank(label: dict) -> int | None:
     if label.get("post_merge"):
         return len(PIPELINE_ORDER)
@@ -360,6 +374,9 @@ def _verdict_of(body: str) -> str | None:
         for name in ("REQUEST_CHANGES", "APPROVE"):
             if value.startswith(name):
                 return name
+    trailing = _trailing_verdict(body)
+    if trailing:
+        return trailing
     head = body[:400]
     if not _VERDICT_HEAD.search(head):
         return None
@@ -419,6 +436,27 @@ def _split_items(lines: list[str]) -> list[str]:
     return [_trim(t) for t in texts if len(t) >= 20 and not t.startswith(("*(Posted", "(minor", "(added"))]
 
 
+def _unlabelled_block(text: str) -> list[dict]:
+    """The findings of a block that fails the schema: severity, text and file:line refs, no labels."""
+    try:
+        data = json.loads(_findings_block(text) or "")
+    except (ValueError, RecursionError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("findings")
+    out = []
+    for item in data if isinstance(data, list) else []:
+        said = (item.get("summary") or item.get("title")) if isinstance(item, dict) else None
+        if not isinstance(said, str) or not said.strip():
+            return []  # not a list of findings: keep the reading of the text
+        evidence = item.get("evidence")
+        out.append({"severity": "blocking" if item.get("severity") == "blocking" else "advisory",
+                    "text": _trim(_clean(said)),
+                    "refs": [e for e in (evidence if isinstance(evidence, list) else [])
+                             if isinstance(e, str) and _EVIDENCE.fullmatch(e.strip())]})
+    return out
+
+
 def parse_comment(body: str) -> dict | None:
     """Parse one comment body. Returns None when it is not a verdict comment,
     else {verdict, round, head, findings:[{severity, text, refs}]}."""
@@ -431,6 +469,8 @@ def parse_comment(body: str) -> dict | None:
     head = None
     explicit = _HEAD_LINE.search(body[:700])
     named = _HEX.search(explicit.group(1)) if explicit else None
+    if not named:  # the `HEAD:` line may follow the findings block
+        named = _TRAILING_HEAD.search(_FENCE.sub("", body))
     if named:
         head = named.group(1)
     for m in _HEX.finditer("" if head else body[:700]):
@@ -485,6 +525,9 @@ def parse_comment(body: str) -> dict | None:
         structured, present = parse_verdict_block(body)
     except FindingsError:
         structured, present, block = [], False, "invalid"
+        listed = _unlabelled_block(body)
+        if len(listed) >= len(findings):
+            findings = listed or findings
     if present:
         block = "present"
         findings = [{"severity": f["severity"], "text": _trim(_clean(f["summary"])),
@@ -499,7 +542,8 @@ _FOLLOWUP_HEAD = re.compile(r"^follow-ups from (?:the )?(?:qa-judge )?(?:reviews
 def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268,
             recovered: frozenset[tuple[int, str]] = frozenset()
             ) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
-    """Return (verdicts, findings, followups, unparsed) in stable order."""
+    """Return (verdicts, findings, followups, unparsed) in stable order. `recovered` names the
+    (pr, head) whose findings come from the session log."""
     by_pr: dict[int, list[dict]] = defaultdict(list)
     followups: list[dict] = []
     unparsed: list[dict] = []

@@ -68,7 +68,8 @@ def test_same_input_same_output() -> None:
     (report(head="b2" * 20), "not the head"),
     (report(extra="HEAD: " + "b2" * 20), "more than one HEAD"),
     (report(extra="x" * 70000), "65536"),
-])
+], ids=["no-block", "two-blocks", "bad-json", "unknown-class", "contradicting", "unknown-verdict", "no-verdict",
+        "approve-blocking", "no-blocking", "no-head", "short-head", "other-head", "two-heads", "too-long"])
 def test_refusals(text: str, message: str) -> None:
     with pytest.raises(rf.FindingsError, match=message):
         rf.verdict_comment(text.encode(), HEAD)

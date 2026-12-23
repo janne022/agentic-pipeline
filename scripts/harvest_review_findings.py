@@ -7,7 +7,8 @@ Check:   python scripts/harvest_review_findings.py --missing-since YYYY-MM-DD
          (lists verdict comments without a findings block, exit 1 if any)
 Rows of pull requests outside --min-pr..--max-pr are kept as they are. Where --out
 has a labels.jsonl, the default starts at PR 269, raw.jsonl keeps the labelled
-findings and every other finding goes to later.jsonl.
+findings and every other finding goes to later.jsonl. Rows of recovered.jsonl whose head now has
+a verdict comment with its block are dropped.
 The offline fixture is JSON lines with id, html_url, issue_url, created_at, body
 (the shape `gh api repos/OWNER/NAME/issues/comments` returns).
 """
@@ -64,8 +65,16 @@ def main(argv: list[str] | None = None) -> int:
     labelled = {x["id"] for x in rf.read_jsonl(args.out / "labels.jsonl")}
     if args.min_pr is None:
         args.min_pr = 269 if labelled else 120
-    recovered = frozenset((r["pr"], r["head"][:12]) for r in rf.read_jsonl(args.out / "recovered.jsonl"))
+    rows = rf.read_jsonl(args.out / "recovered.jsonl")
+    # A head stays recovered after its rows are superseded, so its summary comment is not read again.
+    recovered = frozenset([(r["pr"], r["head"][:12]) for r in rows]
+                          + [(v["pr"], v["head"]) for v in rf.read_jsonl(args.out / "verdicts.jsonl")
+                             if v.get("findings_block") == "recovered"])
     verdicts, findings, followups, unparsed = rf.harvest(comments, args.min_pr, args.max_pr, recovered)
+    posted = {(v["pr"], v["head"]) for v in verdicts if v["findings_block"] == "present"}
+    kept = [r for r in rows if (r["pr"], r["head"][:12]) not in posted]
+    if kept != rows:  # the block was posted after the import: the comment's findings replace these
+        rf.write_jsonl(args.out / "recovered.jsonl", kept)
     def merged(names: tuple[str, ...], rows: list[dict], pr_of=lambda r: r["pr"]) -> list[dict]:
         return _merge([args.out / f"{n}.jsonl" for n in names], rows, pr_of, args.min_pr, args.max_pr)
 
