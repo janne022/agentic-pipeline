@@ -6,8 +6,8 @@ status: current
 covers:
   - src/agentic_pipeline/run_trace.py
 file_hashes:
-  - b7c1db6057b8 src/agentic_pipeline/run_trace.py
-fingerprint: sha256:411916bacbae97e6e38d26fc64125fd730384e8ce11094148626e049ec040afe
+  - 3c6a8f2f72f1 src/agentic_pipeline/run_trace.py
+fingerprint: sha256:5e26282b8f6bf0b18c026e155e6a99c4c7e9591b056e628258177f250e2ec98e
 ---
 
 # Run trace and intervention log

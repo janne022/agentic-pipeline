@@ -6,10 +6,14 @@ status: current
 covers:
   - src/agentic_pipeline/install_claude.py
   - src/agentic_pipeline/guard_hook.py
+  - src/agentic_pipeline/guard_adapter.py
+  - src/agentic_pipeline/guard_plugin.py
 file_hashes:
+  - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - ec8233e8403c src/agentic_pipeline/guard_hook.py
+  - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
   - 073d9681647a src/agentic_pipeline/install_claude.py
-fingerprint: sha256:1e4334b637b85392a0f6f32db86b1dd6e68f64a6a3d8360d9ae1f58292bc0840
+fingerprint: sha256:aaefaf0dadbbeaeac1c36b1e8b93e4c5a63c6a36ecb318fc37ea660f0feba1b7
 ---
 
 # Install the Claude Code mode on another repo

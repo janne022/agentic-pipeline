@@ -6,8 +6,8 @@ status: current
 covers:
   - src/agentic_pipeline/local_board.py
 file_hashes:
-  - 53ed0f8e9e74 src/agentic_pipeline/local_board.py
-fingerprint: sha256:0f1de31dbf1f1ac2c9e507e1cdd2783f087f6a0a4142a34ca504a7b8dea3a30b
+  - b40e3e8e6866 src/agentic_pipeline/local_board.py
+fingerprint: sha256:6926f21f878f6f63e4a99cfcf87f9437ded254c69dbf136dc6d9a50f5dde7bd0
 ---
 
 # Local board

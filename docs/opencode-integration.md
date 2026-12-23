@@ -7,8 +7,9 @@ covers:
   - src/agentic_pipeline/agent_render.py
   - src/agentic_pipeline/opencode_adapter.py
 file_hashes:
+  - aedce7ad2792 src/agentic_pipeline/agent_render.py
   - 4a465c1f97f4 src/agentic_pipeline/opencode_adapter.py
-fingerprint: sha256:679a534fa8f7267506b55a527b172503b9ab02f8e1308a3d0afbe59121ec594b
+fingerprint: sha256:4a40a16ed83fe790dfb31d14e3d46dc90a4d0a2870da5e3886963a9a5d22f80d
 ---
 
 # OpenCode integration

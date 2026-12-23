@@ -8,8 +8,10 @@ covers:
   - src/agentic_pipeline/testing_contracts.py
   - src/agentic_pipeline/pytest_plugin/apipe_cases.py
 file_hashes:
+  - 6dbd4dca673b src/agentic_pipeline/pytest_plugin/apipe_cases.py
   - 750120cf2cfa src/agentic_pipeline/spec_lint.py
-fingerprint: sha256:c1200ea6943fe41c824b762478c50b73f4d4bfe7031225be4458683d20257d3a
+  - 858871306bd0 src/agentic_pipeline/testing_contracts.py
+fingerprint: sha256:c7149a020ad61d624512c75223f960aa6e1709bc20482b71f389944e591647b5
 ---
 
 # Writing requirements the pipeline can check

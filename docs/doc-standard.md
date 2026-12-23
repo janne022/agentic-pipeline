@@ -9,9 +9,9 @@ covers:
   - docs/_template.md
 file_hashes:
   - 29481a7bf71f docs/_template.md
-  - b107d013b9b2 scripts/doc-stale.py
-  - 139b7f94eaaa tests/test_doc_stale.py
-fingerprint: sha256:fa632a2d61c357f37544a1b26fb81f9135f88e359bcabdda049812b38a8f75a4
+  - 408429417a20 scripts/doc-stale.py
+  - d5468672d2ce tests/test_doc_stale.py
+fingerprint: sha256:54323d88e4c53a18683d02f7561e757ffa22191e0f4bdc3bb5c864d29d9b4265
 ---
 
 # Feature documentation standard
