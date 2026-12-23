@@ -26,10 +26,11 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 from urllib.parse import quote
 
 from . import gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
+from .manifest import DEFAULT_OWNER_PATHS
 from .mergeauth import SourceError
 from .mergereview import ReviewGhError
 from .mergerepo import PullNumberError
@@ -580,6 +581,7 @@ def merge_exec(
     sleep: Callable[[float], None] = _fallback_sleep,
     review_source: mergeprovenance.ControllerReview | None = None,
     expected_base: str | None = None,
+    owner_paths: Sequence[str] | None = None,
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
 
@@ -603,7 +605,8 @@ def merge_exec(
     `expected_base` likewise pins the branch merged into (#829). With it (the
     merge nobody watches) a diff on a path that the base also changed since the
     branch left it is refused too: the rebased file would differ from the
-    reviewed one, and the landing could not be verified.
+    reviewed one, and the landing could not be verified. It also leaves
+    ``owner_paths`` (``release.owner_paths``; None is the default list) to the owner.
 
     ``needs_owner`` marks a refusal that another run cannot get past.
 
@@ -690,6 +693,18 @@ def merge_exec(
             )
             return out
         out["conflict_assertion"] = "clean"
+
+    if expected_base is not None:
+        theirs = _left_to_owner(enforcement["paths"], DEFAULT_OWNER_PATHS if owner_paths is None else owner_paths)
+        if theirs:
+            out["needs_owner"] = True
+            out["refused"] = (
+                f"release.owner_paths in .apipe/pipeline.yaml (or another spelling of a D-M2 path) leaves this "
+                f"merge to the owner: the diff touches "
+                f"{', '.join(theirs[:5])}{f' and {len(theirs) - 5} more' if len(theirs) > 5 else ''}; "
+                f"nothing was merged"
+            )
+            return out
 
     if expected_base is not None:
         try:
@@ -893,6 +908,21 @@ def _is_enforcement_path(path: str) -> bool:
     if path.startswith(ENFORCEMENT_PREFIXES + EXTENSION_PREFIXES):
         return True
     return path in ENFORCEMENT_FILES
+
+
+def _left_to_owner(paths: list[str], owner_paths: Sequence[str]) -> list[str]:
+    """Which of ``paths`` the merge nobody watches leaves to the owner (#829): those ``release.owner_paths``
+    names, and those of the fixed D-M2 list in another spelling. Case is folded on both sides, because Windows
+    and macOS open ``claude.md`` as ``CLAUDE.md``."""
+    entries = [entry.casefold() for entry in owner_paths]
+
+    def named(path: str, entry: str) -> bool:
+        if entry.endswith("/"):  # a folder from the root, or a link in its place
+            return path.startswith(entry) or path == entry[:-1]
+        return (path if "/" in entry else path.rsplit("/", 1)[-1]) == entry
+
+    return [path for path in paths if _is_enforcement_path(path.casefold())
+            or any(named(path.casefold(), entry) for entry in entries)]
 
 
 def enforcement_diff_paths(

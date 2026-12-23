@@ -1953,9 +1953,12 @@ class Belt:
             return self._stop("owner_decision", None,
                               f"the decision is about PR #{pr}, the controller's PR is #{f.get('pr_number')}; "
                               f"nothing was merged", "find out which pull request belongs to the feature")
+        # entries of the start too: a list shortened while the run works does not count for this run
+        owner_paths = tuple(dict.fromkeys(self._auto_at_start.owner_paths + policy.owner_paths))
         try:
             self.ctl.submit_release(self.fid, expected_head_sha=head, expected_revision=f["revision"],
-                                    idempotency_key=self._release_key(head), expected_base=policy.base)
+                                    idempotency_key=self._release_key(head), expected_base=policy.base,
+                                    owner_paths=owner_paths)
         except ControllerError as exc:
             if exc.code == "release_in_progress":
                 return self._release_running()
