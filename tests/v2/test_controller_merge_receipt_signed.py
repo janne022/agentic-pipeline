@@ -16,16 +16,18 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import test_controller_merge_receipt as receipt  # noqa: E402
 import test_signed_approvals as signing  # noqa: E402
 from agentic_pipeline import mergedecide  # noqa: E402
-from agentic_pipeline._controller_approvals import payload_for  # noqa: E402
+from agentic_pipeline._controller_approvals import demanding_roots, payload_for  # noqa: E402
 from agentic_pipeline.controller import ControllerError, controller_cli_main  # noqa: E402
 from test_belt_repair import FID as REPAIR_FID, _QA as _VerdictQA, _repair_rig  # noqa: E402
 from test_controller import ATTESTING, TEST_REPO, _controller  # noqa: E402
 from test_controller_merge_receipt import (  # noqa: E402
-    GitHub, _b, _copy, _decide, _refused, _sql, approved_db)  # noqa: F401  (approved_db is a fixture)
+    FID, GitHub, _b, _copy, _decide, _refused, _sql)
 
 pytestmark = pytest.mark.real_spec_verification
+approved_db = receipt.approved_db  # the module-scoped fixture: a feature in QA_APPROVED
 
 
 @pytest.fixture(params=["fake", "real"])
@@ -37,11 +39,12 @@ def keys(request, tmp_path, monkeypatch):
     return signing.FakeKeys(tmp_path, monkeypatch)
 
 
-def _demand(tmp_path: Path, monkeypatch, keys, *pairs) -> Path:
-    """A pipeline root that demands signed verdicts, as the directory ``apipe`` is run from."""
+def _demand(tmp_path: Path, keys, *pairs, ctrl=None) -> Path:
+    """A pipeline root that demands signed verdicts; with ``ctrl`` it is that controller's root (``--repo``)."""
     root = tmp_path / "station"
     signing._configure(root, keys, "review_verdict", *pairs)
-    monkeypatch.chdir(root)
+    if ctrl is not None:
+        ctrl.root = root
     return root
 
 
@@ -88,26 +91,20 @@ def _refusal(code, fn, *a, **kw):
     return refused.value
 
 
-def _judge(db: Path, ctrl, feature=REPAIR_FID):
+def _judge(db: Path, ctrl, feature=REPAIR_FID, *, root=None):
+    """The decision as ``submit_release`` and the belt take it: with the controller's root."""
     pr = ctrl.get_feature(feature)["pr_number"]
-    return mergedecide.decide(TEST_REPO, pr, repo_path=db.parent, sleep=lambda _: None,
-                              review_source=mergedecide.mergeprovenance.ControllerReview(db, feature))
+    source = mergedecide.mergeprovenance.ControllerReview(db, feature, root=root or ctrl.root)
+    return mergedecide.decide(TEST_REPO, pr, repo_path=db.parent, sleep=lambda _: None, review_source=source)
 
 
 # -- the writes -------------------------------------------------------------------
 
-def test_an_unsigned_targeted_verification_is_refused(targeted, tmp_path, monkeypatch, keys):
+def test_an_unsigned_targeted_verification_is_refused(targeted, tmp_path, keys):
     _, ctrl, head = targeted
-    _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     _refusal("approval_signature_required", _verify, ctrl, head)
     assert ctrl.get_feature(REPAIR_FID)["qa_state"] == "TARGETED_REVIEW"
-
-
-def test_the_controller_roots_own_setting_demands_it_too(targeted, tmp_path, keys):
-    _, ctrl, head = targeted
-    signing._configure(tmp_path / "root", keys, "review_verdict", ("qa-judge", "judge-key"))
-    ctrl.root = tmp_path / "root"
-    _refusal("approval_signature_required", _verify, ctrl, head)
 
 
 def test_without_the_setting_an_unsigned_targeted_verification_is_unchanged(targeted, monkeypatch):
@@ -119,7 +116,7 @@ def test_without_the_setting_an_unsigned_targeted_verification_is_unchanged(targ
 
 def test_a_signed_targeted_verification_is_accepted_and_meets_the_receipt(targeted, tmp_path, monkeypatch, keys):
     db, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     signature = keys.sign(_payload(root, ctrl, head), "judge-key")
     out = _verify(ctrl, head, signature)
     assert out["signed_by"]["signer"] == "qa-judge"
@@ -132,41 +129,41 @@ def test_a_signed_targeted_verification_is_accepted_and_meets_the_receipt(target
 @pytest.mark.parametrize("override", [
     {"head_sha": "d" * 40}, {"contract_sha256": "e" * 64}, {"verdict": "DEFECTS_FOUND"},
     {"feature_id": "another"}, {"signer": "someone"}])
-def test_a_signature_over_something_else_is_refused(targeted, tmp_path, monkeypatch, keys, override):
+def test_a_signature_over_something_else_is_refused(targeted, tmp_path, keys, override):
     _, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     signature = keys.sign(_payload(root, ctrl, head, **override), "judge-key")
     _refusal("approval_signature_invalid", _verify, ctrl, head, signature)
 
 
-def test_a_failed_verification_needs_its_own_signature(targeted, tmp_path, monkeypatch, keys):
+def test_a_failed_verification_needs_its_own_signature(targeted, tmp_path, keys):
     _, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     approved = keys.sign(_payload(root, ctrl, head), "judge-key")
     _refusal("approval_signature_invalid", _verify, ctrl, head, approved, passed=False)
     failed = keys.sign(_payload(root, ctrl, head, verdict="DEFECTS_FOUND"), "judge-key")
     assert _verify(ctrl, head, failed, passed=False)["signed_by"]["signer"] == "qa-judge"
 
 
-def test_a_signature_by_another_key_is_refused(targeted, tmp_path, monkeypatch, keys):
+def test_a_signature_by_another_key_is_refused(targeted, tmp_path, keys):
     _, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     signature = keys.sign(_payload(root, ctrl, head), "agent-key")
     _refusal("approval_signature_invalid", _verify, ctrl, head, signature)
 
 
-def test_a_review_signature_is_not_a_targeted_verification(targeted, tmp_path, monkeypatch, keys):
+def test_a_review_signature_is_not_a_targeted_verification(targeted, tmp_path, keys):
     _, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     signature = keys.sign(_payload(root, ctrl, head, kind="review_verdict"), "judge-key")
     _refusal("approval_signature_invalid", _verify, ctrl, head, signature)
 
 
-def test_a_targeted_signature_is_not_a_review(tmp_path, monkeypatch, keys):
+def test_a_targeted_signature_is_not_a_review(tmp_path, keys):
     ctrl, run, _ = _repair_rig(tmp_path, {"no_verdict": "reviewer did not complete"})
     run.run(REPAIR_FID)
     head = ctrl.get_feature(REPAIR_FID)["head_sha"]
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     signature = keys.sign(_payload(root, ctrl, head), "judge-key")
     _refusal("approval_signature_invalid", ctrl.record_review_verdict, REPAIR_FID, head_sha=head,
              verdict="APPROVED", reviewer="qa-judge", signature=signature, idempotency_key="rev")
@@ -174,7 +171,8 @@ def test_a_targeted_signature_is_not_a_review(tmp_path, monkeypatch, keys):
 
 def test_the_cli_prints_the_payload_and_takes_the_signature(targeted, tmp_path, monkeypatch, keys, capsys):
     db, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"))
+    monkeypatch.chdir(root)  # the CLI's default --repo
     module = _controller()
     monkeypatch.setattr(module, "Controller", functools.partial(module.Controller, supervisor=ATTESTING))
     argv = ["--db", str(db), "verify-targeted", "--feature", REPAIR_FID, "--head-sha", head, "--reviewer",
@@ -196,7 +194,7 @@ def test_an_unsigned_targeted_verification_from_before_the_setting_is_refused(ta
     db, ctrl, head = targeted
     _verify(ctrl, head)
     GitHub(monkeypatch, head)
-    _demand(tmp_path, monkeypatch, keys)
+    _demand(tmp_path, keys, ctrl=ctrl)
     verdict = _judge(db, ctrl)
     condition = _b(verdict)
     assert verdict.decision != mergedecide.MERGEABLE and "without a signature" in condition.evidence
@@ -205,8 +203,8 @@ def test_an_unsigned_targeted_verification_from_before_the_setting_is_refused(ta
 def test_an_unsigned_review_from_before_the_setting_is_refused(approved_db, tmp_path, monkeypatch, keys):
     db = _copy(approved_db[0], tmp_path)
     GitHub(monkeypatch, approved_db[1])
-    _demand(tmp_path, monkeypatch, keys)
-    _refused(_decide(db), "without a signature")
+    root = _demand(tmp_path, keys)
+    _refused(_judge(db, _open(db), FID, root=root), "without a signature")
 
 
 @pytest.mark.parametrize("statement", [
@@ -214,7 +212,7 @@ def test_an_unsigned_review_from_before_the_setting_is_refused(approved_db, tmp_
     "UPDATE journal_events SET details_json = json_set(details_json, '$.reviewer', 'owner')"])
 def test_a_signature_the_receipt_cannot_verify_again_is_refused(targeted, tmp_path, monkeypatch, keys, statement):
     db, ctrl, head = targeted
-    root = _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"), ("owner", "owner-key"))
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ("owner", "owner-key"), ctrl=ctrl)
     _verify(ctrl, head, keys.sign(_payload(root, ctrl, head), "judge-key"))
     _sql(db, statement + " WHERE event_type = 'TARGETED_VERIFICATION_RECORDED'")  # g0:allow:secrets #794 public event enum, not a credential
     GitHub(monkeypatch, head)
@@ -230,7 +228,7 @@ def test_a_signature_by_a_key_the_demanding_root_does_not_allow_is_refused(targe
     ctrl.root = own
     _verify(ctrl, head, keys.sign(_payload(own, ctrl, head), "agent-key"))
     GitHub(monkeypatch, head)
-    _demand(tmp_path, monkeypatch, keys, ("qa-judge", "judge-key"))
+    _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
     condition = _b(_judge(db, ctrl))
     assert not condition.met and "does not verify" in condition.evidence, condition.evidence
 
@@ -255,12 +253,12 @@ def test_the_main_checkout_of_the_worktree_demands_it(targeted_db, tmp_path, mon
 def test_a_demand_that_cannot_be_read_blocks(approved_db, tmp_path, monkeypatch, broken):
     db = _copy(approved_db[0], tmp_path)
     GitHub(monkeypatch, approved_db[1])
-    if broken == "worktree":
-        _sql(db, "UPDATE features SET canonical_worktree = ?", str(tmp_path / "gone"))
-    else:
-        (tmp_path / ".apipe").mkdir()
-        (tmp_path / ".apipe" / "pipeline.yaml").write_text("approvals: 3\n", encoding="utf-8")
-        monkeypatch.chdir(tmp_path)
+    target = tmp_path / "target"
+    if broken == "config":
+        (target / ".apipe").mkdir(parents=True)
+        (target / ".apipe" / "pipeline.yaml").write_text("approvals: 3\n", encoding="utf-8")
+        signing._git(target, "init", "-q")
+    _sql(db, "UPDATE features SET canonical_worktree = ?", str(target))
     _refused(_decide(db), "signature", blocked=True)
 
 
@@ -273,10 +271,14 @@ def test_a_process_without_the_belts_supervisor_cannot_record_after_its_workers(
     _refusal("worktree_writer_unverified", _verify, other, head)
 
 
-def test_apipe_run_stops_for_both_kinds_and_goes_on_after_each_signed_record(tmp_path, monkeypatch, keys):
-    ctrl, run, _ = _repair_rig(tmp_path, "APPROVED")
+def test_apipe_run_stops_for_both_kinds_and_goes_on_after_each_signed_record(tmp_path, keys):
+    """The setting is the target's alone: the controller of ``apipe run`` has no ``--repo``, so its root is the
+    installation, which does not demand a signature. Only the main checkout of the worktree does."""
+    ctrl, run, root = _repair_rig(tmp_path, "APPROVED", prepare=lambda repo: signing._configure(
+        repo, keys, "review_verdict", ("owner", "owner-key")))
     qa = run.qa = _VerdictQA("APPROVED")
-    root = _demand(tmp_path, monkeypatch, keys, ("owner", "owner-key"))
+    assert demanding_roots("review_verdict", root=ctrl.root, worktree=None) == []
+    assert demanding_roots("review_verdict", root=ctrl.root, worktree=str(root)) == [root.resolve()]
 
     def stops(command: str):
         for _ in range(3):  # a restart gives the same stop: no reviewer run and no try is used up

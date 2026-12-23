@@ -32,6 +32,7 @@ from .testing_contracts import (
 )
 
 
+from ._controller_approvals import demanding_roots  # noqa: F401  (public: the belt asks before it starts a reviewer, #794)
 from ._controller_ci import _CIMixin
 from ._controller_core import _CoreMixin
 from ._controller_dispatch import _DispatchMixin

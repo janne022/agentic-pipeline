@@ -60,11 +60,11 @@ def main_checkout(worktree: str) -> Path | None:
 def demanding_roots(kind: str, *, root: Path | None, worktree: str | None) -> list[Path]:
     """The pipeline roots whose ``require_signature`` demands a signature for a QA verdict of ``kind`` (#794).
 
-    Read: ``root`` (the controller's), the current directory and the main checkout of the feature's worktree.
+    Read: ``root`` (the controller's, as for a test correction) and the main checkout of the feature's worktree.
     ``apipe run`` builds its controller without ``--repo``, so ``root`` alone would not see the target's setting.
-    One demand is enough; the feature's own worktree can only add one. A broken config raises."""
+    One demand is enough; the manifest of a linked worktree (the candidate) is not read. A broken config raises."""
     found: list[Path] = []
-    for candidate in (root, Path.cwd(), main_checkout(worktree) if worktree else None):
+    for candidate in (root, main_checkout(worktree) if worktree else None):
         if candidate is None or (path := Path(candidate).resolve()) in found:
             continue
         if _KINDS[kind][1] in _config(path).required:

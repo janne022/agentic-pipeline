@@ -120,8 +120,7 @@ from typing import Any, Callable, Protocol
 from . import agent_render, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
-from ._controller_approvals import demanding_roots
-from .controller import Controller, ControllerError
+from .controller import Controller, ControllerError, demanding_roots
 from .mergeprovenance import ControllerReview
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")

@@ -26,7 +26,7 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 | `_controller_features.py:record_spec_verification` (`verifier`) + `spec_verification.conflicting_roles` | Spec verified by an actor distinct from planner and workers | Independent spec-verifier | SSH signature over the spec hash, or a separate verifier process with its own credential | gap |
 | `_controller_features.py:request_test_correction` (`requester`) | Who asked for a protected-test change; basis of the self-approval refusal | Worker | Launcher credential (#132) naming the worker | gap |
 | `_controller_features.py:resolve_failure_decision` (`decider`) | Grants a new attempt budget, resolves an owner-decision block | Owner | SSH signature over `{feature, milestone, resolution}` | gap |
-| `_controller_release.py:record_targeted_verification` (`reviewer`, `original_reviewer` ignored) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature, as for review verdicts | gap |
+| `_controller_release.py:record_targeted_verification` (`reviewer`, `original_reviewer` ignored) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature over `{head_sha, contract_sha256, verdict}` | **implemented** (kind `targeted_verification`, demanded by `review_verdict`, #794) |
 | `_controller_base.py:_require_request_actor` / `REQUEST_ACTOR_ROLES = {worker, human-board}`; `native_adapter` `actor_role`; `local_board.py` | `human-board` actor on native compat requests: board moves that the controller treats as the human's | Human on the board | Launcher credential (#132): the board process holds a secret the worker process does not; or a signed request | gap |
 | `_controller_core.py:_append_journal` `actor_role` | Role recorded on every event (`worker`, `controller`, `planner`, reviewer role) | Controller | The controller derives it from the credential, not the caller | gap (here only the signed events carry a verified signer) |
 | `_controller_dispatch.py` lease `worker_id`, `run_id` | Which worker holds a lease; basis for all "not a worker" independence checks | Launcher | Launcher credential (#132) | gap |
@@ -48,6 +48,8 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
   `approval_signature_invalid` (it fails closed; it never turns the requirement off).
 - The config is read from `Controller.root` (the controller's own checkout), not from the
   candidate worktree, so a worker cannot switch the requirement off by editing the manifest in its branch.
+  For the two QA verdict kinds the main checkout of the feature's worktree can demand a signature too (#794):
+  `docs/portable-lifecycle-contract.md`.
 - Refusals: `approval_signature_required` (none given), `approval_signature_invalid` (not a valid
   signature of exactly this payload by an allowed key), `approval_signer_mismatch` (a valid signer, but
   not the name the caller claimed).

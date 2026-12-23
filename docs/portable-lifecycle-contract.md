@@ -546,6 +546,31 @@ run. No automatic reset of review history or inferred successful cleanup.
   reviewer and head. GitHub does not authenticate it: reviewer names are plain
   strings and whoever runs as the same OS user can write the database or call
   the controller CLI's review commands.
+  Another feature in the same database that is bound to the same repository, PR
+  and head, and whose latest QA verdict is a defect or a failed verification,
+  blocks too; the evidence names it.
+  **`submit_release` therefore merges on the controller receipt** when no
+  `merge_exec_fn` is injected: it no longer needs a posted approval comment with
+  kanban provenance. While review verdicts are unsigned (the default), a process
+  with a shell that records a review under a name that held no lease can produce
+  that receipt, and nothing on GitHub has to agree; a negative comment naming the
+  head still blocks.
+- With `approvals.require_signature: [review_verdict]` both QA verdict writes
+  need a signature by an allowed signer named as the reviewer: `record-review`
+  (payload kind `review_verdict`) and `verify-targeted` (payload kind
+  `targeted_verification`, which also names the contract), each with
+  `--print-payload` and `--signature-file`. The receipt verifies the signature of
+  the approval again, so an approval recorded before the setting does not count,
+  and it blocks when git cannot read the feature's worktree or a manifest is
+  invalid. The setting and the allowed signers are read from the controller's
+  root and from the main checkout of the feature's worktree (`apipe run` has no
+  `--repo`, so its root is the installation); the candidate worktree's own
+  manifest is not read. A setting kept only in another `--repo` root is not seen
+  by `apipe run`, `merge-decision` or `merge-exec`, and a bare repository has no
+  main checkout to read. `apipe run` cannot sign: it stops before it starts a
+  reviewer and prints the command. After a worker ran under `apipe run`, another
+  process is refused with `worktree_writer_unverified` (#168), so the signed
+  verdict of such a feature cannot be recorded yet.
 
 Cross-feature dependencies are journaled and shown on the local board. They
 currently hold scheduling, acquisition, verification, successful CI admission,
