@@ -66,12 +66,12 @@ def test_review_repair_and_targeted_verification_are_linked_by_what_was_recorded
                "found_at": "qa-review", "disposition": "sent-back", "summary": "gate passes\x1b on a string",
                "evidence": ["a.py:3"]}
     db = old_database(tmp_path / "c.db", [
-        {"event_type": "SUBSTANTIVE_DEFECT_RECORDED", "source_head_sha": "a" * 40,
+        {"event_type": "SUBSTANTIVE_DEFECT_RECORDED", "source_head_sha": "a" * 40,  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
          "details": {"defects": [finding, "legacy text"], "review_url": "https://github.com/o/r/pull/7#c"}},
         {"event_type": "REPAIR_RECORDED", "source_head_sha": "b" * 40,
          "details": {"old_head_sha": "a" * 40, "new_head_sha": "b" * 40, "affected_paths": ["a.py"],
                      "cited_defects": ["F1"]}},
-        {"event_type": "TARGETED_VERIFICATION_RECORDED", "source_head_sha": "b" * 40},
+        {"event_type": "TARGETED_VERIFICATION_RECORDED", "source_head_sha": "b" * 40},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     ])
     result = read(db)
     structured, legacy = by_kind(result, "finding")
@@ -119,11 +119,11 @@ def test_refusals_attempts_verdicts_and_notes(tmp_path):
 
 def test_durations_come_only_from_recorded_pairs(tmp_path):
     db = old_database(tmp_path / "c.db", [
-        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1", "lease_id": "l1"},
-        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "lease_id": "l1",
+        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1", "lease_id": "l1"},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "lease_id": "l1",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
          "source_head_sha": "a" * 40},
         {"event_type": "MILESTONE_VERIFIED", "milestone_id": "M1", "source_head_sha": "a" * 40},
-        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M2", "lease_id": "l2"},
+        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M2", "lease_id": "l2"},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     ])
     result = read(db)
     timed = {e.id: (e.timed, e.seconds) for e in result.events if e.seconds is not None}
@@ -137,7 +137,7 @@ def test_a_defect_of_a_failed_targeted_review_is_a_finding(tmp_path):
     finding = {"id": "F1", "severity": "blocking", "class": "docs-drift", "escaped_from": "worker",
                "found_at": "qa-review", "disposition": "sent-back", "summary": "s", "evidence": []}
     db = old_database(tmp_path / "c.db", [
-        {"event_type": "TARGETED_VERIFICATION_FAILED", "source_head_sha": "a" * 40, "details": {"defects": [finding]}},
+        {"event_type": "TARGETED_VERIFICATION_FAILED", "source_head_sha": "a" * 40, "details": {"defects": [finding]}},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
         {"event_type": "REPAIR_RECORDED", "source_head_sha": "b" * 40,
          "details": {"old_head_sha": "a" * 40, "new_head_sha": "b" * 40, "cited_defects": ["F1"]}},
     ])
@@ -151,7 +151,7 @@ def test_an_older_failed_targeted_review_takes_the_defects_from_its_repair(tmp_p
     finding = {"id": "F1", "severity": "blocking", "class": "logic-bug", "escaped_from": "worker",
                "found_at": "qa-review", "disposition": "sent-back", "summary": "s", "evidence": []}
     db = old_database(tmp_path / "c.db", [
-        {"event_type": "TARGETED_VERIFICATION_FAILED", "source_head_sha": "a" * 40},
+        {"event_type": "TARGETED_VERIFICATION_FAILED", "source_head_sha": "a" * 40},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
         {"event_type": "REPAIR_RECORDED", "source_head_sha": "b" * 40,
          "details": {"old_head_sha": "a" * 40, "new_head_sha": "b" * 40, "cited_defects": ["F1"],
                      "defects": [finding]}},
@@ -164,7 +164,7 @@ def test_an_older_failed_targeted_review_takes_the_defects_from_its_repair(tmp_p
 def test_refusals_belong_to_their_feature_and_a_failure_to_the_request_of_its_head(tmp_path):
     db = old_database(tmp_path / "c.db", [
         {"event_type": "FEATURE_CREATED"},
-        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "source_head_sha": "a" * 40},
+        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "source_head_sha": "a" * 40},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     ])
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE refusals (refusal_id INTEGER PRIMARY KEY, occurred_at TEXT, code TEXT, method TEXT,"
@@ -201,7 +201,7 @@ def test_without_the_refusals_table_no_rule_is_called_never_fired(tmp_path, caps
 def test_station_time_is_the_median_and_the_90th_percentile_of_recorded_pairs(tmp_path, capsys):
     rows = []
     for n in range(1, 11):  # n seconds from lease to request
-        for kind, second in (("MILESTONE_LEASE_ACQUIRED", 0), ("REQUEST_MILESTONE_VERIFICATION", n)):
+        for kind, second in (("MILESTONE_LEASE_ACQUIRED", 0), ("REQUEST_MILESTONE_VERIFICATION", n)):  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
             rows.append({"event_type": kind, "milestone_id": f"M{n}", "lease_id": f"l{n}",
                          "occurred_at": f"2026-12-01T{n:02d}:00:{second:02d}+00:00"})
     db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"

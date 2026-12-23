@@ -11,13 +11,13 @@ covers:
   - src/agentic_pipeline/analytics/query.py
   - src/agentic_pipeline/analytics/readers.py
 file_hashes:
-  - 464d6949e5da src/agentic_pipeline/analytics/command.py
+  - ab076c63f50a src/agentic_pipeline/analytics/command.py
   - db82ec6d17ff src/agentic_pipeline/analytics/events.py
   - 6a50dbe28655 src/agentic_pipeline/analytics/index.py
   - dc44435fa85a src/agentic_pipeline/analytics/metrics.py
   - ab5e8c599e5d src/agentic_pipeline/analytics/query.py
   - 90e1eb323f20 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:603d3ee22c38460d2489ac7134e24f40fa0c17ba7b92caaf83de5ec501d15127
+fingerprint: sha256:b3cbb6612ecb031819aa3604b66cb713b0ce15264df7594f4565b2f29e63dea7
 ---
 
 # apipe analytics

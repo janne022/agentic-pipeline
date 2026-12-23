@@ -68,7 +68,7 @@ def _last_day(until: str) -> str:
 
 def _readers(repo: Path, dbs: list[Path]) -> list:
     default = repo / run_trace.DEFAULT_DB
-    out: list = [readers.FindingsReader(repo / "data" / "review-findings", "data/review-findings")]
+    out: list = [readers.FindingsReader(repo / "data" / "review-findings", "data/review-findings")]  # g0:allow:secrets docs/review-findings.md dataset path, not a secret
     for number, path in enumerate(dbs or [default]):
         tag = f"@{number}" if number else ""
         # elsewhere only the file name: the rest of the path says where somebody keeps their files

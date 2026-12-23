@@ -101,9 +101,9 @@ def mixed(tmp_path: Path) -> Path:
     db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
     db.parent.mkdir(parents=True)
     old_database(db, [
-        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1", "lease_id": "l1"},
-        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "lease_id": "l1"},
-        {"event_type": "CI_NOTIFICATION_PROCESSED", "details": {"ci_state": "FAILED"}},
+        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1", "lease_id": "l1"},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "lease_id": "l1"},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        {"event_type": "CI_NOTIFICATION_PROCESSED", "details": {"ci_state": "FAILED"}},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
         {"event_type": "RUN_TRACE_NOTE", "details": {"kind": "intervention", "station": "gate:secrets",
                                                      "reason": "by hand"}},
     ])
@@ -195,7 +195,7 @@ def test_fifty_thousand_events_refresh_and_answer_in_time(tmp_path, capsys):
 
     db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
     db.parent.mkdir(parents=True)
-    old_database(db, [{"event_type": "CI_NOTIFICATION_PROCESSED", "feature_id": f"f{n % 500}",
+    old_database(db, [{"event_type": "CI_NOTIFICATION_PROCESSED", "feature_id": f"f{n % 500}",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
                        "occurred_at": "2026-12-01T00:00:00Z", "details": {"ci_state": "FAILED"}}
                       for n in range(50_000)])
     took = {}
@@ -441,7 +441,7 @@ def test_a_database_elsewhere_and_a_home_directory_are_not_printed(tmp_path, cap
     db = old_database(home / "kept.db", [
         {"event_type": "REVIEW_APPROVED", "details": {"reviewer": "Somebody Real"}},
         {"event_type": "REVIEW_APPROVED", "details": {"reviewer": "qa-judge"}},
-        {"event_type": "CI_NOTIFICATION_PROCESSED", "details": {"ci_state": "FAILED"}},
+        {"event_type": "CI_NOTIFICATION_PROCESSED", "details": {"ci_state": "FAILED"}},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     ])
     args = ["--repo", str(repo), "--db", str(db)]
     out = ""
