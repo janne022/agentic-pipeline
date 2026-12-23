@@ -339,7 +339,7 @@ def _running(pid: int) -> bool:
     if os.name == "posix":
         try:
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # reaped while it was read
             return False
         return stat.rsplit(")", 1)[1].split()[0] not in {"Z", "X"}  # a zombie has ended
     return belt_claude.pid_alive(pid)

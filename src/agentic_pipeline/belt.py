@@ -1385,7 +1385,8 @@ class Belt:
                 left = deadline - self.clock()
                 if left <= 0:
                     break
-                wait.pause(left, soon=res.get("observed_state") not in ("pending", "passed", "failed"))
+                # a broken read is retried soon also when its state says "pending" (an unrecognised error)
+                wait.pause(left, soon=bool(broken) or res.get("observed_state") not in ("pending", "passed", "failed"))
         why = f"CI for PR #{pr} is still pending"
         return RunResult("waiting", waiting_on=f"{why}; last diagnostic: {diagnostic}" if diagnostic else why)
 

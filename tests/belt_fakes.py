@@ -375,7 +375,8 @@ class FakeController:
         state, head = receipt.get("state"), receipt.get("head")
         if state not in ("passed", "failed") or (state == "passed" and head != self.feature["head_sha"]):
             return self._leave("observe_ci", {"admitted": False, "observed_state": state,
-                                              "reason": "no_admissible_receipt"})
+                                              "reason": "no_admissible_receipt",
+                                              "unrecognised_error": receipt.get("unrecognised_error") is True})
         key = f"observe-ci:{feature_id}:{head}:{state}:{self.feature['revision']}"
         cached = self._cached(key)
         if cached is not None:

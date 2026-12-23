@@ -4,11 +4,14 @@ The real Belt, Controller and ``ci_verdict.verdict``; only GitHub reads and the 
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from agentic_pipeline import belt, ci_verdict
+from agentic_pipeline import belt, ci_events, ci_verdict
 from agentic_pipeline.mergeauth import SourceError
 from belt_fakes import FakeTime
+from test_belt_ci_events import FakeListen
 from test_belt_real_e2e import FID, _rig
 
 pytestmark = pytest.mark.real_spec_verification
@@ -72,6 +75,20 @@ def test_three_unreadable_observations_stop_the_belt_with_the_diagnostic(tmp_pat
     assert expected in evidence["diagnostic"] and expected in "\n".join(result.render())
     assert TOKEN not in "\n".join(result.render()) and TOKEN not in str(result.to_dict())
     assert reviews == [] and ctrl.get_feature(FID)["ci_state"] != "SUCCESS"
+
+
+@pytest.mark.parametrize("reads", [9, 400], ids=["wait_240s", "wait_hours"])
+@pytest.mark.parametrize("error", [UNKNOWN_FLAG, f"HTTP 401 bad credentials {TOKEN}"], ids=["unrecognised", "auth"])
+def test_an_attached_listener_does_not_slow_the_reads_of_a_broken_reader(tmp_path, monkeypatch, error, reads):
+    time = FakeTime()
+    listen = FakeListen(SimpleNamespace(time=time))  # attached, no events
+    _, _, run = _rig(tmp_path, sleep=time.sleep, clock=time.clock, listen=listen,
+                     ci_wait_seconds=(reads - 1) * belt.POLL_SECONDS)
+    run.ci = _Scripted(monkeypatch, run.ci, [error])
+    result = run.run(FID)
+    assert result.decision is not None and result.decision.evidence["stop"] == "ci_unreadable", result.render()
+    assert run.ci.observed == belt.CI_READ_ERROR_LIMIT and len(listen.starts) == 1 and listen.open == 0
+    assert time.now == ci_events.TICK_SECONDS + 2 * belt.POLL_SECONDS  # attach, then two pauses
 
 
 def test_two_errors_then_passed_ci_go_on_to_qa(tmp_path, monkeypatch):

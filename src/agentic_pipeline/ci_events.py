@@ -120,12 +120,15 @@ class CiWait:
 
     def pause(self, left: float, *, soon: bool = False) -> None:
         """Return when the next read is due; ``left`` is what remains of the wait. ``soon``: the last read
-        failed, so do not wait longer than without a listener."""
+        failed, so wait as long as without a listener. Events do not shorten that; the read at its end covers what
+        arrived."""
         events = self.events
-        if self._listener is None:
+        if soon or self._listener is None:
             events.sleep(min(events.poll_seconds, left))
+            if not self._broken():
+                self._seen = self._listener.size()
             return
-        due = events.clock() + min(events.poll_seconds if soon else EVENT_FALLBACK_SECONDS, left)
+        due = events.clock() + min(EVENT_FALLBACK_SECONDS, left)
         events.sleep(min(EVENT_GAP_SECONDS, left))
         while not self._broken():  # a listener that just ended: read now, events may be lost
             size, rest = self._listener.size(), due - events.clock()

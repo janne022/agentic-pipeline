@@ -74,15 +74,19 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   least one hour). Set the worker wait for the longest milestone you expect. Both
   limits are elapsed time on a monotonic clock, however long each read takes; a
   wait can end one read after its limit. On Linux that clock stands still while
-  the machine is suspended.
+  the machine is suspended. `apipe run` needs Linux, so on a Windows PC it runs
+  under WSL; whether a sleeping Windows PC stops that clock in the same way has
+  not been observed.
 - **How the CI wait works (#795).** The belt starts
   `gh event listen --follow` for the pull request (check suite completed, PR state
   changed, head changed) and reads CI once the listener has said it is attached.
   It then reads again when the listener writes anything, at most once in 10 s,
   and without an event after 5 minutes. Events only wake the belt: it takes
   results from the same read as before. Events are not replayed, so after a lost
-  connection or a sleeping PC the 5 minute read catches up. A read that failed is
-  repeated after 30 s. Events need `gh` 2.105.0 or later, an account that has
+  connection or a sleeping PC the 5 minute read catches up. A required commit
+  status that is not a check suite sends no event, so its result can take 5
+  minutes. A read that failed is repeated after 30 s, whether or not an event
+  arrives in that time. Events need `gh` 2.105.0 or later, an account that has
   them, and a `github.com` repository. If the listener cannot be started, does
   not attach, ends or writes more than 1 MiB, the belt says so once
   (`CI events are not used`) and reads every 30 s for the rest of the run; an

@@ -14,6 +14,7 @@ import textwrap
 import time
 from pathlib import Path
 
+import listen_guard
 import pytest
 
 from agentic_pipeline import belt, ci_events, gh_run
@@ -32,8 +33,10 @@ EVENT_TYPES = ",".join(f"com.github.pull_request.{kind}.v1" for kind in (
 class FakeListen:
     """``listen(repo, pr, seconds)``: output arrives at ``events`` (fake-clock times); it may end at ``ends``."""
 
-    def __init__(self, rig: Rig, events=(), *, attaches=True, ends=None, size_per_event=100, raises=None):
+    def __init__(self, rig: Rig, events=(), *, attaches=True, ends=None, size_per_event=100, raises=None,
+                 attach_at=0.0):
         self.rig, self.events, self.attaches, self.ends = rig, list(events), attaches, ends
+        self.attach_at = attach_at
         self.size_per_event, self.raises = size_per_event, raises
         self.starts: list[tuple[str, int, float]] = []
         self.open = 0
@@ -54,7 +57,8 @@ class FakeListen:
 
     def size(self):
         arrived = sum(1 for t in self.events if t <= self.rig.time.now)
-        return (80 if self.attaches else 0) + arrived * self.size_per_event
+        attached = self.attaches and self.rig.time.now >= self.attach_at
+        return (80 if attached else 0) + arrived * self.size_per_event
 
     def last_line(self):
         return "unknown command \"event\" for \"gh\""
@@ -209,6 +213,53 @@ def test_a_read_that_failed_is_repeated_after_the_poll_interval(tmp_path):
     assert res.outcome == "stopped" or res.decision, res.render()
     assert "3 consecutive failed reads" in "\n".join(res.render())
     assert _gaps(reads) == [30, 30]
+
+
+@pytest.mark.parametrize("events", [[5], [3 + 4 * i for i in range(30)]], ids=["one", "many"])
+def test_an_event_does_not_shorten_the_pause_after_a_failed_read(tmp_path, events):
+    rig = _rig(tmp_path, events=events)
+    reads = []
+
+    def observe(repo, pr):
+        reads.append(rig.time.now)
+        return {"state": "auth_error", "diagnostic": "HTTP 401"}
+
+    rig.ci.observe = observe
+    res = _run(rig)
+    assert "3 consecutive failed reads" in "\n".join(res.render())
+    assert _gaps(reads) == [belt.POLL_SECONDS, belt.POLL_SECONDS]
+
+
+def test_an_event_after_a_failed_read_is_covered_by_the_read_at_the_end_of_the_pause(tmp_path):
+    rig = _rig(tmp_path, events=[5])
+    reads = []
+
+    def observe(repo, pr):
+        reads.append(rig.time.now)
+        return {"state": "auth_error" if len(reads) == 1 else "pending", "diagnostic": "not yet"}
+
+    rig.ci.observe = observe
+    assert _run(rig, limit=600).outcome == "waiting"
+    assert _gaps(reads)[:2] == [belt.POLL_SECONDS, ci_events.EVENT_FALLBACK_SECONDS]
+
+
+@pytest.mark.parametrize("listen_kw, first", [
+    ({"attach_at": 12}, 12 + ci_events.TICK_SECONDS),  # one tick for the rest of the message
+    ({"attaches": False}, ci_events.ATTACH_SECONDS),
+], ids=["attached", "not_attached"])
+def test_the_first_read_comes_after_the_attach_message_or_its_limit(tmp_path, listen_kw, first):
+    rig = _rig(tmp_path, **listen_kw)
+    _run(rig, limit=120)
+    assert rig.ci.reads[0] == first
+
+
+def test_the_guard_refuses_a_real_listener(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no gh to find, should the guard not work
+    with pytest.raises(RuntimeError, match="real gh event listen"):
+        with ci_events.start_gh("owner/repo", 7, 1):
+            pass
+    (line,) = listen_guard.drain()
+    assert PR_URL in line
 
 
 def test_slow_reads_end_at_the_ci_time_limit(tmp_path):

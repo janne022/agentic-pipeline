@@ -287,6 +287,7 @@ def test_the_state_of_live_run_4_with_older_roles_resumes_with_the_repair(tmp_pa
     monkeypatch.setattr(belt, "Controller", lambda db, **kw: type(ctrl)(db, supervisor=ATTESTING, **kw))
     monkeypatch.setattr(belt, "check_gh", lambda: None)
     monkeypatch.setattr(belt, "check_claude", lambda: None)  # no real claude
+    monkeypatch.setattr(belt.ci_events, "start_gh", None)  # no real `gh event listen`
     args = SimpleNamespace(db=tmp_path / "c.db", feature=FID, project=None, harness="claude", as_json=True,
                            worker_wait_hours=1, ci_wait_hours=1)
     ports = SimpleNamespace(implementer=run.implementer, verifier=run.verifier, ci=run.ci, qa=run.qa, merge=run.merge)
