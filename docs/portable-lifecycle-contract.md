@@ -14,12 +14,12 @@ covers:
 file_hashes:
   - c158e03e6127 src/agentic_pipeline/_controller_base.py
   - 015aea0e6870 src/agentic_pipeline/_controller_ci.py
-  - aacae79b8041 src/agentic_pipeline/_controller_dispatch.py
-  - e523ea291777 src/agentic_pipeline/_controller_release.py
+  - c26fcb4a67bb src/agentic_pipeline/_controller_dispatch.py
+  - 9b7c35dc08a9 src/agentic_pipeline/_controller_release.py
   - 5bda572747d0 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 6a14cd5c94f9 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:a761528fc9a002cb699c0a07a96b15846c1ff74176030b8a506902e2592da105
+fingerprint: sha256:2d650f63114a03590bca79ba5a37d407829cfe2c5dbf810a4c5c1565b59058f8
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -499,8 +499,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   authority. Targeted verification checks the reviewer against the recorded
   defect receipt; it authenticates that identity only where `approvals.require_signature` demands a signed
   verdict (above).
-  Repair admission checks the recorded defect references and current head, but
-  does not independently verify the claimed diff or changed paths. Adding the
+  Repair admission checks the recorded defect references and current head, and
+  reads the change and its paths from the feature's worktree (#384). Adding the
   diff to the idempotency payload makes retries of older repair receipts fail
   closed with a payload conflict; they need explicit recovery, not silent replay.
 - `verify_landing` reads the merged GitHub PR and target branch independently
@@ -593,8 +593,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   a defect the only approval left is the targeted verification of a repair, which needs a new head. To clear
   the block, answer that feature (record its repair, which moves it off this head, then verify it) or push a
   new commit. A new commit takes the negative verdict off the PR head, but the decision then needs an approval
-  on that new head, and a feature that already holds an approval cannot record another review
-  (`qa_budget_exhausted`).
+  on that new head; a feature that already holds an approval gets one only as "Review after a new head" below
+  says.
   **`submit_release` therefore merges on the controller receipt** when no
   `merge_exec_fn` is injected: it no longer needs a posted approval comment with
   kanban provenance. While review verdicts are unsigned (the default), a process
@@ -745,8 +745,48 @@ to `QA_APPROVED`.
 An `INCONCLUSIVE` review verdict keeps the feature in `QA_READY`, sets
 `qa_state` to `INCONCLUSIVE` and spends no substantive QA budget. A further
 `record_review_verdict` is refused (`review_not_eligible`) until
-`request_final_qa` re-admits the feature, which sets `qa_state` back to
-`ELIGIBLE`.
+`request_final_qa`, or a `SUCCESS` CI result for the same head, re-admits the
+feature, which sets `qa_state` back to `ELIGIBLE`.
+
+### Review after a new head (#763)
+
+A feature has one substantive review. It can have a further one only when a new
+head replaced an approval. `record_review_verdict` decides this from the journal
+and the feature row, never from an argument, and refuses with
+`qa_budget_exhausted` unless all of these hold:
+
+- the latest verdict of the feature is an approval (`REVIEW_APPROVED` or
+  `TARGETED_VERIFICATION_RECORDED`); defects and a failed targeted verification
+  are not, and an inconclusive review is not a verdict (it neither opens nor
+  closes this);
+- that approval was recorded under the current contract, so re-approving a
+  changed contract opens nothing;
+- its head is not the current head;
+- the feature has not landed;
+- fewer than two further reviews were recorded under this contract
+  (`MAX_REVIEWS_AFTER_APPROVAL` in `_controller_release.py`).
+
+The new review is a full review with the usual conditions (eligible final QA,
+CI `SUCCESS`, a signature where one is demanded), and every milestone needs
+current verification evidence on the new head (`review_evidence_not_current`).
+The old approval counts for nothing on that head: the controller receipt and the
+release checks name the head. The way there is `invalidate-mutation` with the
+new head, `verify-milestone` for every milestone in dependency order, CI on the
+new head, then the review. `apipe run` does not take these steps by itself.
+
+**Defects in the new review.** The repair budget is not reset. A feature that
+has not used its repair round gets it: repair lease, `record_repair`, targeted
+verification by the reviewer who recorded the defects. A feature that used it is
+refused (`repair_budget_exhausted`), stays `QA_DEFECTS` and gets no further
+review through a later head.
+
+**Recorded defects wait for their repair.** While `record_repair` can still
+answer them (`QA_DEFECTS`, defects recorded on the current head and contract,
+repair round unused), `schedule_next_milestone` and an `acquire_lease` without
+`repair=True` are refused with `repair_lease_required`: either would move the
+feature out of `QA_DEFECTS`, after which no repair can be recorded. This rule
+covers those two operations only. `invalidate-mutation`, a refused
+`request_final_qa` for a new head and `approve-contract` still leave the state.
 
 ### Error classes
 

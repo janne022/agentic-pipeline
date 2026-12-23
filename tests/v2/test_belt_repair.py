@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
 
 from claude_fake import FakeClaudeTransport  # noqa: E402
 
-from agentic_pipeline import belt, belt_claude, lease_clock
+from agentic_pipeline import _controller_dispatch, belt, belt_claude, lease_clock
 from agentic_pipeline.claude_adapter import MAX_REPORT_CHARS, ClaudeAdapter, ClaudeAdapterError
 from agentic_pipeline.controller import Controller, ControllerError
 from belt_fakes import FakeController
@@ -120,10 +120,12 @@ def test_defect_repair_reverification_ci_targeted_review_merge_decision(tmp_path
 def test_the_state_of_live_run_4_resumes_with_the_repair(tmp_path, monkeypatch):
     ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", "APPROVED")
     _to_qa_defects(tmp_path, monkeypatch, run)
-    for n in range(3):  # the old belt's empty schedules
-        f = ctrl.get_feature(FID)
-        res = ctrl.schedule_next_milestone(FID, expected_revision=f["revision"], idempotency_key=f"old-{n}")
-        assert res["scheduled_milestone_id"] is None
+    with monkeypatch.context() as patch:  # the old belt's empty schedules, accepted by the controller before #763
+        patch.setattr(_controller_dispatch, "_refuse_unanswered_defects", lambda *a: None)
+        for n in range(3):
+            f = ctrl.get_feature(FID)
+            res = ctrl.schedule_next_milestone(FID, expected_revision=f["revision"], idempotency_key=f"old-{n}")
+            assert res["scheduled_milestone_id"] is None
     state = tmp_path / "belt" / f"{FID}.json"
     saved = json.loads(state.read_text(encoding="utf-8"))
     state.write_text(json.dumps({**saved, "qa_rounds": 1}), encoding="utf-8")
@@ -350,7 +352,7 @@ def test_the_repair_lease_is_only_for_recorded_defects(tmp_path, monkeypatch):
             lease(*args, **kw)
         assert exc.value.code == code
 
-    refused("illegal_milestone_transition", "plain")
+    refused("repair_lease_required", "plain")  # #763: it would move the feature out of QA_DEFECTS
     refused("stale_revision", "stale", revision=1, repair=True)
     with ctrl._connect() as conn:
         conn.execute("UPDATE features SET head_sha = ? WHERE feature_id = ?", ("a" * 40, FID))
@@ -436,7 +438,8 @@ def test_fake_and_real_controller_agree_in_qa_defects(tmp_path, monkeypatch):
     assert _view(fake.get_feature("feat")) == _view(ctrl.get_feature(FID))
     real = _script(ctrl, FID, commit)
     assert _script(fake, "feat", lambda: "3" * 40) == real
-    assert real[0][:2] == ("schedule", None) and real[0][2][0] == "QA_DEFECTS"
+    assert [step[:3] for step in real[:3]] == [(name, "refused", "repair_lease_required")
+                                             for name in ("schedule", "schedule again", "plain lease")]
 
 
 # -- the reviewer's verdict: ClaudeQA over the real adapter, a fake transport --------------------------------

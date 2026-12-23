@@ -95,6 +95,21 @@ def _require_repair_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> 
                               category="ACCEPTANCE_GAP", retryable=False)
 
 
+def _refuse_unanswered_defects(conn: sqlite3.Connection, feature: sqlite3.Row) -> None:
+    """Refuse ordinary work while ``record_repair`` still has to answer recorded defects (#763): a plain lease or
+    schedule moves the feature out of QA_DEFECTS, and after that no operation records the repair."""
+    if feature["feature_state"] != "QA_DEFECTS":
+        return
+    try:
+        _require_repair_eligible(conn, feature)
+    except ControllerError:
+        return  # no repair can be recorded any more, so there is nothing to strand
+    raise ControllerError(
+        "repair_lease_required", "$.repair", "a repair lease while recorded defects wait for record_repair", feature["feature_state"],
+        category="ACCEPTANCE_GAP", retryable=False,
+        required_action="lease with acquire_lease(..., repair=True), as `apipe run` does, then record_repair")
+
+
 def _require_ci_fix_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> None:
     """Refuse a CI fix lease unless the latest CI result recorded for the current head is FAILED, no review has
     started and every milestone is verified on that head (#756)."""
@@ -190,6 +205,7 @@ class _DispatchMixin:
                         "READY, ACTIVE, or QA_DEFECTS",
                         row["feature_state"],
                     )
+                _refuse_unanswered_defects(conn, row)
                 next_mid = self._earliest_ready_milestone(conn, feature_id)
                 if next_mid is not None:
                     milestone = conn.execute("SELECT * FROM milestones WHERE feature_id = ? AND milestone_id = ?",
@@ -314,7 +330,8 @@ class _DispatchMixin:
 
         ``repair=True`` (#746) is the only way to lease a VERIFIED milestone: the feature must be QA_DEFECTS with
         recorded defects and the repair budget unused. The feature stays QA_DEFECTS and its head is unchanged, so
-        ``record_repair`` still applies once the lease is released.
+        ``record_repair`` still applies once the lease is released. While it applies, a plain lease and
+        ``schedule_next_milestone`` are refused as ``repair_lease_required`` (#763).
 
         ``ci_fix=True`` (#756) leases a VERIFIED milestone after failed CI on the current head, before any review.
         The result goes through ``request_milestone_verification`` like any worker's: a new head invalidates the old
@@ -367,6 +384,8 @@ class _DispatchMixin:
                                           f_row["feature_state"])
                 if repair:
                     _require_repair_eligible(conn, f_row)
+                elif not ci_fix:
+                    _refuse_unanswered_defects(conn, f_row)
                 if ci_fix:
                     _require_ci_fix_eligible(conn, f_row)
                 self._require_worktree_available(conn, f_row["canonical_worktree"])  # no owner exemption: a second lease is a second writer
