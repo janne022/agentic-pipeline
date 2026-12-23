@@ -37,8 +37,8 @@ threads, so a pointer that escapes is enough.
    not reap) accumulates them.
 3. **If you see exit code 137 or 143, read it as `128 + signal`:** 143 = SIGTERM(15), 137 =
    SIGKILL(9) - the latter usually the OOM killer. That distinction is the difference between
-   "we asked it to stop" and "the kernel killed it"; check `devops/memory-limit-diagnostics`
-   for the limits that produce 137.
+   "we asked it to stop" and "the kernel killed it"; check the memory limits
+   that produce 137.
 4. **If a handler "did not run" or ran once for many signals, remember coalescing:** at most
    one signal of a type is pending, so N sends can collapse into one delivery. Count events
    in the sender, never infer them from handler invocations.
