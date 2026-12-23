@@ -56,6 +56,29 @@ def test_a_reported_finding_on_the_planted_run_passes_the_smoke(tmp_path):
     assert "planted finding: gate failed as expected" in proc.stdout
 
 
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_a_finding_followed_by_a_large_output_is_not_read_as_a_crash(tmp_path):
+    """A matcher that stops reading early must not fail the writer under pipefail."""
+    proc = _run_with_stub_uvx(
+        tmp_path,
+        'echo "FAIL: secrets"\necho "  leak.txt: aws key"\nyes padding | head -n 200000\nexit 1\n')
+    assert proc.returncode == 0, proc.stdout[:2000] + proc.stderr[:2000]
+    assert "planted finding: gate failed as expected" in proc.stdout
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("body", [
+    'echo "FAIL: secrets"\nexit 1\n',                              # planted file not named
+    'echo "  leak.txt: aws key"\nexit 1\n',                        # no report line
+    'echo "FAIL: secrets"\necho "  leak.txt: aws key"\nexit 2\n',  # report, wrong exit code
+])
+def test_a_partial_finding_report_is_still_a_crash(tmp_path, body):
+    proc = _run_with_stub_uvx(tmp_path, body)
+    assert proc.returncode != 0
+    assert "crashed" in proc.stdout
+    assert "gate failed as expected" not in proc.stdout
+
+
 @pytest.mark.skipif(not shutil.which("uv"), reason="needs uv")
 def test_installed_wheel_finds_the_testing_skills_for_a_target_without_any(tmp_path):
     """#666: outside a checkout, the belt's strategy reads the skills packaged in the wheel."""
