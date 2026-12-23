@@ -82,6 +82,7 @@ class TestMissingVendoredFile:
         _init(tmp_path)
         err = _ci_template(tmp_path, capsys)
         assert ".apipe/pipeline/ownstep.py" in err
+        assert "apipe init" not in err
         assert "run_gate.py" not in err
 
     def test_no_warning_when_the_files_are_there(self, tmp_path, capsys):
