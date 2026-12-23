@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import handoff
+from agentic_pipeline import activity_ledger, handoff
 from agentic_pipeline.cli import main as apipe_main
 
 SHA_A = "a" * 40
@@ -76,15 +76,21 @@ def pr(number, title, branch, sha, draft=False):
 
 
 def write_ledger(repo: Path, session: str, entries: list[dict | str]) -> None:
+    """Append lines the writer never produces (noise, foreign events)."""
     runs = repo / ".apipe" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     lines = [e if isinstance(e, str) else json.dumps(e) for e in entries]
-    (runs / f"{session}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with open(runs / f"{session}.jsonl", "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
 
 
-def refusal(rule_id, shape):
-    return {"ts": "2026-11-21T00:00:00+00:00", "session": "s1", "rule_id": rule_id,
-            "command_shape": shape}
+def refuse(repo: Path, session: str, rule_id: str, command: str) -> str:
+    """Record one refusal as the guard does; returns the shape that was stored."""
+    tool_input = {"command": command}
+    shape = activity_ledger.command_shape("Bash", tool_input)
+    activity_ledger.record_refusal(
+        {"session_id": session, "tool_name": "Bash", "tool_input": tool_input}, rule_id, shape, repo)
+    return shape
 
 
 # --- collect -----------------------------------------------------------------
@@ -143,17 +149,25 @@ def test_collect_reports_current_branch_and_head(repo):
 
 
 def test_refusals_counted_per_rule_sorted(repo):
+    push = refuse(repo, "s1", "G-A", "git push origin main")
+    refuse(repo, "s1", "G-B3", "git -C /elsewhere status")
     write_ledger(repo, "s1", [
-        refusal("G-A", "git push <remote> <ref>"),
-        refusal("G-B3", "git -C <path> status"),
         {"ts": "x", "event": "PostToolUse", "actor": "main", "tool": "Edit", "path": "a.py"},
         "not json at all",
-        refusal("G-A", "git push <remote> <ref>"),
     ])
-    write_ledger(repo, "s2", [refusal("G-A", "git push"), {"rule_id": 7}, ["list"]])
+    refuse(repo, "s1", "G-A", "git push origin main")
+    refuse(repo, "s2", "G-A", "git commit -m x")
+    write_ledger(repo, "s2", [{"rule_id": 7}, ["list"]])
     brief = handoff.collect(repo, runner=FakeGh())
     assert [(r["rule_id"], r["count"]) for r in brief["refusals"]] == [("G-A", 3), ("G-B3", 1)]
-    assert brief["refusals"][0]["top_shapes"][0] == {"shape": "git push <remote> <ref>", "count": 2}
+    assert brief["refusals"][0]["top_shapes"][0] == {"shape": push, "count": 2}
+
+
+def test_brief_names_the_refused_command(repo):
+    shape = refuse(repo, "s1", "G-A", "git push origin main")
+    assert "git push" in shape
+    text = handoff.render(handoff.collect(repo, runner=FakeGh()))
+    assert f"- G-A 1: {shape} (1)" in text
 
 
 def test_no_ledger_is_not_an_error(repo):
@@ -174,12 +188,15 @@ def test_gh_failure_is_reported_not_fatal(repo, mode):
 
 
 def test_ledger_never_leaks_unlisted_fields_and_caps_shape(repo):
-    long_shape = "git push " + "x" * 500
-    entry = refusal("G-A", long_shape)
+    refuse(repo, "s1", "G-A", "git push origin main")
+    path = repo / ".apipe" / "runs" / "s1.jsonl"
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    entry["shape"] = "git push " + "x" * 500  # longer than the writer's own cap
     entry["command"] = "curl -H 'Authorization: SECRET_TOKEN_abc123'"
-    write_ledger(repo, "s1", [entry])
+    path.write_text(json.dumps(entry) + "\n", encoding="utf-8")
     brief = handoff.collect(repo, runner=FakeGh())
     shape = brief["refusals"][0]["top_shapes"][0]["shape"]
+    assert shape.startswith("git push ")
     assert len(shape) <= handoff.MAX_SHAPE_CHARS <= 120
     for out in (handoff.render(brief), json.dumps(brief)):
         assert "SECRET_TOKEN_abc123" not in out
@@ -190,7 +207,7 @@ def test_ledger_never_leaks_unlisted_fields_and_caps_shape(repo):
 
 def test_render_shows_prs_worktrees_refusals(repo):
     add_worktree(repo, "feature-y")
-    write_ledger(repo, "s1", [refusal("G-A", "git push <remote> <ref>")])
+    refuse(repo, "s1", "G-A", "git push origin main")
     fake = FakeGh(prs=[pr(12, "Fix guard", "fix-guard", SHA_B)],
                   issues=[{"number": 314, "title": "Roadmap", "labels": []}])
     text = handoff.render(handoff.collect(repo, runner=fake))
@@ -211,7 +228,9 @@ def test_render_keeps_each_item_on_one_line(repo):
 def test_render_never_exceeds_cap(repo, cap):
     prs = [pr(n, "é" * 150 + f" title {n}", f"branch-{n}", SHA_A) for n in range(400)]
     issues = [{"number": n, "title": "issue " + "ü" * 120, "labels": []} for n in range(400)]
-    write_ledger(repo, "s1", [refusal(f"G-{i}", f"shape {j}") for i in range(30) for j in range(5)])
+    for i in range(30):
+        for j in range(5):
+            refuse(repo, "s1", f"G-{i}", f"tool{j} run")
     text = handoff.render(handoff.collect(repo, runner=FakeGh(prs=prs, issues=issues)), max_bytes=cap)
     assert len(text.encode("utf-8")) <= cap
     text.encode("utf-8").decode("utf-8")  # never cut inside a multi-byte character

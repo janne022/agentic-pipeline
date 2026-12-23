@@ -10,10 +10,10 @@ covers:
   - src/agentic_pipeline/guard_plugin.py
 file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
-  - ec8233e8403c src/agentic_pipeline/guard_hook.py
+  - 5e8991ba356d src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - cd08f73426e4 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:1d91cd885e81b69af4522a6f418d390d9b14b326ce51f64c4854533c400450cd
+  - 485a4556f935 src/agentic_pipeline/install_claude.py
+fingerprint: sha256:55b1e694ca3d1700917bbf8446103313866596f1620a55bba195d2831130af3f
 ---
 
 # Install the Claude Code mode on another repo
@@ -29,7 +29,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 
 | File | Content |
 | --- | --- |
-| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit`) running the `$APIPE_HOME` virtualenv's `python -P -m agentic_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Adds `mcp__apipe` (the read-only server) to `permissions.allow`. Other keys and hooks are kept. |
+| `.claude/settings.json` | A `PreToolUse` hook (`Bash\|PowerShell\|Write\|Edit\|MultiEdit\|NotebookEdit\|Agent\|Task`) running the `$APIPE_HOME` virtualenv's `python -P -m agentic_pipeline.guard_hook` (no `uv run`). Sets `"agent": "planner"`: the main session runs as the planner role; a differing value is a conflict until `--force`, and a personal override goes in `.claude/settings.local.json`. Adds `mcp__apipe` (the read-only server) to `permissions.allow`. Other keys and hooks are kept. |
 | `.mcp.json` | `apipe` and `apipe-dev` servers, `uv run --project ${APIPE_HOME} ...`. Other servers are kept. |
 | `.claude/agents/` | The six canonical roles (same code as `apipe agent init --harness claude`). The `planner` is the main-session orchestrator: its file also carries Bash, Edit/Write, the apipe-dev tools and an `Agent(...)` allow-list; as a subagent it stays read-only. |
 | `.claude/skills/` | The first-party skills (`FIRST_PARTY_SKILLS` in `install_claude`): the `testing-*` set, `pipeline-init` and the general ones (`frontend-ux`, `repo-graph`, `doc-index` and others). Kanban-only skills are not copied; vendored design skills come with `--design`, and the installer and doctor name the missing ones. See "Your own skills" below. |
@@ -257,7 +257,8 @@ The main session orchestrates; workers implement. Before the other rules, the
 hook refuses (exit 2) a main-session `Write`/`Edit`/`MultiEdit`/`NotebookEdit`
 whose path is inside the project's git work tree (including `.worktrees/**`),
 and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
-`Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
+`Explore`, `Plan`, `claude-code-guide`, `web-fetch`, `impeccable-*` and the roles
+the repository adds (below) (a bare
 `general-purpose` spawn is refused). The main session is a call without
 `agent_id`; a session started with `--agent` or the `agent` setting carries that
 agent's name as `agent_type` and is still the main session. A session started
@@ -265,9 +266,24 @@ as a worker role (`--agent backend-worker` or `frontend-worker`, as the belt
 starts its write worker) is a worker and may edit; the planner (the `agent`
 setting) is still fenced, and the spawn rule is unchanged. Accepted gap: an
 owner who starts `claude --agent backend-worker` by hand can edit, by choice.
-Subagent calls are never affected. Writes outside the repository (a scratchpad) are allowed. The
-spawn rule only fires for a hook whose matcher includes `Agent`: the installed matcher (see
-"What it writes in the target") does not, so with the installed entry spawns are not checked.
+Subagent calls are never affected. Writes outside the repository (a scratchpad) are allowed.
+
+To let the main session spawn a role of your own, list it under `roles:` in
+`.apipe/pipeline.yaml` at the work tree root ([extending.md](extending.md)). For a spawn, the
+guard reads that file only when the name is outside the fixed list. The name must be kebab-case and none of
+Claude Code's own agents (`general-purpose`, `statusline-setup`, `output-style-setup`,
+`fork`, `claude`), and its entry a mapping without a `remove` key. No manifest, invalid
+YAML or a `roles:` of another shape adds no role. The guard checks no other key of the
+entry; `apipe ext validate` does. Removing a role on the fixed list does not take it off
+that list. `apipe agent init` and `apipe install claude` add the roles to the planner's
+`Agent(...)` allow-list, so run one of them after adding a role (an edited rendered file is
+a conflict until `--force`). Everything else is refused: a spawn that names no role, Claude
+Code's other built-in agents, and agents you define only in `.claude/agents/` or a plugin.
+The rule needs the installed matcher (see
+"What it writes in the target") to name `Agent` and `Task`. A repository installed before it
+did keeps the old matcher: `apipe install doctor` reports it as outdated, and
+`apipe install claude --force`, run outside the session, replaces the guard entry and keeps
+your other hooks. The opt-out below turns off both the write and the spawn rule.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
 scripts) are not fenced, because a pattern guard cannot reliably tell a file

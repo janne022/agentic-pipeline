@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES
+from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES, is_added_role_name
 
 DATA = Path(__file__).resolve().parent / "agent_roles_data"
 ACCESS_VALUES = ("read-only", "write")
@@ -312,6 +312,13 @@ def merged_roles(
         }
         _validate(name, entry)  # a user role never holds a write tool read-only, nor delegates
         out[name] = (entry, body)
+    # #809: the main-session role may delegate to the added roles, as the guard allows.
+    added = [n for n in ext.roles if n not in roles and is_added_role_name(n)]
+    for name, (entry, body) in out.items():
+        spec = entry.get("main_session")
+        if spec and added:
+            out[name] = ({**entry, "main_session": {
+                **spec, "delegates_to": spec["delegates_to"] + added}}, body)
     return out
 
 
