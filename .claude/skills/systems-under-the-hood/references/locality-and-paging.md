@@ -54,9 +54,8 @@ memory image regardless of where it really sits in physical memory (9.4).
    appears at the write, not at `malloc`/`calloc`. Never reason about "memory used" from the
    size of an allocation.
 4. **If RSS is far below the machine's RAM and the process was still OOM-killed, the pager is
-   not the story.** That is a cgroup or host limit: read `devops/memory-limit-diagnostics`
-   (limits, ballooning) and `devops/container-runtime-diagnostics` (the host half). This file
-   is the mechanism *inside* those numbers; do not restate their runbook.
+   not the story.** That is a cgroup or host limit: check the limits
+   and ballooning. This file is the mechanism *inside* those numbers.
 5. **If a random walk touches more distinct pages than fit in physical memory, every first
    touch is a fault.** Bound the walk (external sort, block-ordered iteration, an on-disk
    index) or map the file and let the kernel page it (`mmap`, 9.8.4) instead of reading it

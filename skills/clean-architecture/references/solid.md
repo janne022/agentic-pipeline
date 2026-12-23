@@ -76,9 +76,7 @@ Decisions that follow:
 DIP violations cannot be removed entirely and should not be chased (Ch. 11): something has to
 construct concrete things, and the standard library and OS are concrete and stable. Collect what
 remains into a small number of outer modules, one per configuration, so the violation is contained
-where you expect it. How those modules get what they construct belongs to the `dependency-injection`
-skill; the direction is the subject here. The folder-scale realisation in Python web code is
-`vertical-slice-architecture` — this file is the *why* behind that shape, not a second copy of it.
+where you expect it.
 
 ## Reviewer's Questions
 

@@ -131,9 +131,7 @@ at runtime.
   language's access control so the forbidden arrow cannot compile, and split source trees where the
   language cannot express it, budgeting that maintenance knowingly.
 - **The module that constructs everything sits outermost, and nothing depends on it** — the one place
-  where concrete dependencies are expected to remain, one per configuration (Ch. 26). How that module
-  receives what it constructs is the subject of the `dependency-injection` skill; the direction claim
-  is all this file makes.
+  where concrete dependencies are expected to remain, one per configuration (Ch. 26).
 - **A service is a boundary mode, not a virtue** (Ch. 27). It buys independent deployment; it does not
   buy decoupling. A service that must change whenever another service changes is not a boundary.
 

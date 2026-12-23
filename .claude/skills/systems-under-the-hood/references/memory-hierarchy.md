@@ -1,8 +1,8 @@
 # The memory hierarchy as a cost model
 
 Source: Bryant & O'Hallaron, *CS:APP* 2nd ed., Ch. 6.1-6.3, 9.3.1, 9.6.2.
-Every fact below is from the extracted text of that book (see `README` of this card's PR
-for the extraction receipt). Nothing here is a latency table invented from memory.
+Every fact below is from the extracted text of that book. Nothing here is a latency table
+invented from memory.
 
 ## The model in one paragraph
 
