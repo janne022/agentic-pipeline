@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterator
 import uuid
 import warnings
 
-from ._controller_approvals import require_signed_approval, signature_binding
+from ._controller_approvals import require_signed_verdict, signature_binding
 from .acceptance_executor import verify_artifacts
 from .mergeauth import NotUnmerged, SourceError, unmerged_reads
 from .testing_contracts import SHA
@@ -444,9 +444,10 @@ class _ReleaseMixin:
                     return cached
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
-                signed = require_signed_approval(
-                    self.root, "review_verdict", name=reviewer.strip(), signature=signature, feature_id=feature_id,
-                    head_sha=head_sha, verdict=verdict, findings=defects or [])
+                signed = require_signed_verdict(
+                    self.root, f_row["canonical_worktree"], "review_verdict", name=reviewer.strip(),
+                    signature=signature, feature_id=feature_id, head_sha=head_sha, verdict=verdict,
+                    findings=defects or [])
 
                 # Reject self-review if reviewer held a worker lease
                 l_workers = conn.execute(
@@ -564,7 +565,8 @@ class _ReleaseMixin:
                         "review_url": review_url,
                         "defects": defects or [],
                         "visual_evidence": visual_evidence or {},
-                        **({"signed_by": signed} if signed is not None else {}),
+                        # the signature itself, so that the receipt can verify it again (#794)
+                        **({"signed_by": signed, "approval_signature": signature} if signed is not None else {}),
                     },
                     result_snapshot=res,
                 )
@@ -741,8 +743,12 @@ class _ReleaseMixin:
         metadata: dict[str, Any] | None = None,
         expected_revision: int | None = None,
         idempotency_key: str,
+        signature: str | None = None,
     ) -> dict[str, Any]:
         """Record targeted verification of a repaired candidate by the original reviewer.
+
+        When ``approvals.require_signature`` lists ``review_verdict``, ``signature`` must be an SSH signature by an
+        allowed signer named ``reviewer`` over this head, contract and verdict (kind ``targeted_verification``, #794).
 
         The original reviewer is read from the journaled defect receipt. The caller-supplied
         ``original_reviewer`` is deprecated and never used as authority; it is only checked
@@ -775,6 +781,8 @@ class _ReleaseMixin:
         }
         if original_reviewer is not None:
             idem_payload["original_reviewer"] = original_reviewer.strip()
+        if signature:
+            idem_payload["signature_sha256"] = signature_binding(signature)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -788,6 +796,10 @@ class _ReleaseMixin:
                     return cached
                 if expected_revision is not None:
                     self._require_revision(f_row, expected_revision)
+                signed = require_signed_verdict(
+                    self.root, f_row["canonical_worktree"], "targeted_verification", name=reviewer.strip(),
+                    signature=signature, feature_id=feature_id, head_sha=head_sha,
+                    contract_sha256=f_row["contract_sha256"], verdict="APPROVED" if passed else "DEFECTS_FOUND")
 
                 if head_sha != f_row["head_sha"]:
                     raise ControllerError(
@@ -869,6 +881,8 @@ class _ReleaseMixin:
                 }
                 if original_reviewer is not None:
                     res["original_reviewer"] = original_reviewer
+                if signed is not None:
+                    res["signed_by"] = signed
                 self._append_journal(
                     conn,
                     feature_id=feature_id,
@@ -884,7 +898,7 @@ class _ReleaseMixin:
                     evidence_ids=[],
                     idempotency_key=idempotency_key,
                     payload_for_idempotency=idem_payload,
-                    details=res,
+                    details={**res, "approval_signature": signature} if signed is not None else res,
                     result_snapshot=res,
                 )
                 conn.execute("COMMIT")
@@ -1073,7 +1087,7 @@ class _ReleaseMixin:
                 from .mergedecide import merge_exec
                 from .mergeprovenance import ControllerReview
                 merge_exec_fn = partial(merge_exec, review_source=ControllerReview(  # #794: this feature's receipt
-                    self.db_path, feature_id, releasing=True))
+                    self.db_path, feature_id, releasing=True, root=self.root))
             try:
                 out = merge_exec_fn(repository, pr_number, repo_path=Path(worktree), confirm=True,
                                     expected_head_sha=expected_head_sha)

@@ -17,6 +17,8 @@ class ProvenanceError(Exception):
 
 #: Journal events after which an earlier approval no longer stands. Only the first two can BE the approval.
 _APPROVALS = ("REVIEW_APPROVED", "TARGETED_VERIFICATION_RECORDED")  # g0:allow:secrets #794 public event enum, not a credential
+#: A feature whose latest one of these is not an approval holds a negative verdict that nothing answered.
+_VERDICTS = (*_APPROVALS, "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")  # g0:allow:secrets #794 public event enum, not a credential
 QA_EVENTS = frozenset({
     *_APPROVALS, "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets #794 public event enum, not a credential
     "REPAIR_RECORDED", "FINAL_QA_ELIGIBLE", "CONTRACT_APPROVED", "EVIDENCE_INVALIDATED_BY_MUTATION"})  # g0:allow:secrets #794 public event enum, not a credential
@@ -26,16 +28,20 @@ QA_EVENTS = frozenset({
 class ControllerReview:
     """Names where the review of a controller feature is recorded. It carries no verdict: the database is read
     when the merge decision is taken. ``releasing`` is set only by ``submit_release``, whose feature is
-    ``MERGING`` while merge-exec decides."""
+    ``MERGING`` while merge-exec decides. ``root`` is the controller's root, one of the places whose
+    ``require_signature`` is read."""
 
     db: Path
     feature_id: str
     releasing: bool = False
+    root: Path | None = None
 
 
 def controller_receipt(source: ControllerReview, repo: str, number: int, head: str) -> tuple[bool, str]:
     """``(True, evidence)`` when the feature's final QA receipt approves exactly this repository, PR and head
     and nothing later supersedes it; else ``(False, why)``. ``ProvenanceError`` when it cannot be read."""
+    from ._controller_base import ControllerError  # here: the controller imports mergedecide, which imports this
+
     db = Path(source.db).resolve()
     if not db.is_file():
         raise ProvenanceError("controller receipt unreadable: no database file")
@@ -47,7 +53,8 @@ def controller_receipt(source: ControllerReview, repo: str, number: int, head: s
             return _receipt(conn, source, repo, number, head)
         finally:
             conn.close()
-    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError,
+            ControllerError) as exc:
         raise ProvenanceError(f"controller receipt unreadable: {type(exc).__name__}: {exc}") from exc
 
 
@@ -87,6 +94,13 @@ def _receipt(conn: sqlite3.Connection, source: ControllerReview, repo: str, numb
     reviewer = details.get("reviewer")
     if not isinstance(reviewer, str) or not reviewer.strip():
         return False, f"the final QA receipt of feature {fid} names no reviewer"
+    unsigned = _unverified_signature(source, f, event["event_type"], details, reviewer.strip())
+    if unsigned:
+        return False, unsigned
+    negative = _negative_twins(conn, fid, repo, number, head)
+    if negative:
+        return False, (f"feature {', '.join(negative)} is bound to the same repository, PR and head and its latest "
+                       f"QA verdict is negative")
     implementers = {row["worker_id"].strip().lower() for row in
                     conn.execute("SELECT worker_id FROM leases WHERE feature_id = ?", (fid,))}
     if not implementers:
@@ -96,6 +110,51 @@ def _receipt(conn: sqlite3.Connection, source: ControllerReview, repo: str, numb
     return True, (f"controller final QA receipt: feature {fid}, revision {event['new_revision']}, reviewer "
                   f"{reviewer}, head {head}; read from the local controller database, GitHub did not "
                   f"authenticate it")
+
+
+def _negative_twins(conn: sqlite3.Connection, fid: str, repo: str, number: int, head: str) -> list[str]:
+    """Other features on this repository, PR and head whose latest QA verdict is a defect or a failed verification."""
+    marks = ",".join("?" * len(_VERDICTS))
+    found = []
+    for row in conn.execute("SELECT feature_id FROM features WHERE feature_id != ? AND lower(repository) = lower(?) "
+                            "AND pr_number = ? AND head_sha = ? ORDER BY feature_id", (fid, repo, number, head)):
+        last = conn.execute(f"SELECT event_type FROM journal_events WHERE feature_id = ? AND event_type IN ({marks}) "
+                            f"ORDER BY seq DESC LIMIT 1", (row["feature_id"], *_VERDICTS)).fetchone()
+        if last is not None and last["event_type"] not in _APPROVALS:
+            found.append(row["feature_id"])
+    return found
+
+
+def _unverified_signature(source: ControllerReview, f: sqlite3.Row, event_type: str, details: dict,
+                          reviewer: str) -> str | None:
+    """Why the approval does not satisfy a demanded signature, or None. It is verified again against every root
+    that demands one, so a record made before the setting, or under another root's keys, does not count."""
+    from ._controller_approvals import demanding_roots, main_checkout, require_signed_approval
+    from ._controller_base import ControllerError
+
+    kind = "review_verdict" if event_type == "REVIEW_APPROVED" else "targeted_verification"
+    worktree = f["canonical_worktree"]
+    if main_checkout(worktree) is None:
+        raise ProvenanceError(f"controller receipt unreadable: git cannot read the worktree {worktree!r}, so it is "
+                              f"not known whether approvals.require_signature demands a signature")
+    roots = demanding_roots(kind, root=source.root, worktree=worktree)
+    if not roots:
+        return None
+    fid, signature = f["feature_id"], details.get("approval_signature")
+    if not isinstance(signature, str) or not signature:
+        return (f"approvals.require_signature lists review_verdict, but the {event_type} of feature {fid} was "
+                f"recorded without a signature that can be verified")
+    fields = {"feature_id": fid, "head_sha": f["head_sha"], "verdict": "APPROVED"}
+    if kind == "review_verdict":
+        fields["findings"] = details.get("defects") or []
+    else:
+        fields["contract_sha256"] = f["contract_sha256"]
+    for root in roots:
+        try:
+            require_signed_approval(root, kind, name=reviewer, signature=signature, **fields)
+        except ControllerError as exc:
+            return f"the signature of the {event_type} of feature {fid} does not verify: {exc.code}"
+    return None
 
 
 def _pr_matches(value: object, repo: str, number: int) -> bool:

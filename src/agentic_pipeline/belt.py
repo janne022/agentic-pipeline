@@ -120,6 +120,7 @@ from typing import Any, Callable, Protocol
 from . import agent_render, testing_contracts, verify_sequence
 from .belt_prompt import worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
+from ._controller_approvals import demanding_roots
 from .controller import Controller, ControllerError
 from .mergeprovenance import ControllerReview
 
@@ -1702,6 +1703,9 @@ class Belt:
         if pr is None:
             return self._no_pr()
         head = f["head_sha"]
+        unsigned = self._signature_stop(f)
+        if unsigned is not None:
+            return unsigned
         tried = self.st.get("no_verdict") or {}
         tries = tried["tries"] if tried.get("head") == head else 0
         if tries >= REVIEW_TRIES:
@@ -1730,6 +1734,26 @@ class Belt:
             defects=r.get("defects") or None, review_content=r.get("review_content", ""),
             expected_revision=f["revision"], idempotency_key=self._key("review", head, f["revision"]))
         return None
+
+    def _signature_stop(self, f: dict) -> RunResult | None:
+        """#794: the belt cannot sign. Where a signed verdict is demanded it stops before a reviewer starts."""
+        targeted = f.get("qa_state") == "TARGETED_REVIEW"
+        kind = "targeted_verification" if targeted else "review_verdict"
+        if not demanding_roots(kind, root=getattr(self.ctl, "root", None), worktree=f.get("canonical_worktree")):
+            return None
+        head = f["head_sha"]
+        command = (f"apipe controller verify-targeted --feature {self.fid} --head-sha {head} --reviewer <original "
+                   f"reviewer> [--passed]" if targeted else
+                   f"apipe controller record-review --feature {self.fid} --head-sha {head} --verdict <verdict> "
+                   f"--reviewer <signer>") + " --idempotency-key <key>"
+        return self._stop(
+            "owner_decision", None,
+            f"approvals.require_signature lists review_verdict, so the belt records no QA verdict on head {head[:12]}",
+            f"review head {head} (qa-judge), then: {command} --print-payload > payload.json; the owner signs it "
+            f"(ssh-keygen -Y sign -n apipe-approval); run the same command with --signature-file payload.json.sig "
+            f"instead of --print-payload; then run apipe run again. If a worker of this feature ran under apipe run, "
+            f"that command is refused with worktree_writer_unverified (the worktree hold of #168) and there is no "
+            f"supported way to record the verdict: review and merge this PR outside the controller receipt")
 
     def _no_verdict_stop(self, head: str, tries: int, why: str) -> RunResult:
         spent = tries >= REVIEW_TRIES
@@ -1818,7 +1842,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
         ci_hours = getattr(args, "ci_wait_hours", DEFAULT_WAIT_HOURS)
         ports = factory(project, state_dir=state_dir, spawn=supervised_spawn(controller),
                         worker_wait_seconds=float(worker_hours) * 3600,
-                        review_source=ControllerReview(args.db.resolve(), args.feature))  # #794
+                        review_source=ControllerReview(args.db.resolve(), args.feature,
+                                                       root=getattr(controller, "root", None)))  # #794
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir,
                     preflight=lambda *_: report, max_observe_polls=_polls(worker_hours),

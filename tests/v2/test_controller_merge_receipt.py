@@ -278,6 +278,10 @@ def test_a_malformed_receipt_blocks(approved):
     ("janne022", "Request changes: {short} still fails"),
     ("janne022", "```\nVERDICT: REQUEST_CHANGES\nHEAD: {head}\n```"),
     ("reviewer", "## QA review\n2 blocking\nHead {upper}"),
+    ("janne022", "```\n## VERDICT: REQUEST_CHANGES\nHEAD: {head}\n```"),
+    ("janne022", "`## VERDICT: REQUEST_CHANGES`\nHEAD: {head}"),
+    ("janne022", "Request changes: _{short}_ still fails"),
+    ("janne022", "VERDICT: REQUEST_CHANGES\nHEAD: __{head}__"),
 ])
 def test_a_negative_comment_naming_the_head_still_blocks(approved, login, body):
     db, head, github = approved
@@ -289,6 +293,58 @@ def test_a_negative_comment_naming_the_head_still_blocks(approved, login, body):
 def test_a_negative_comment_about_another_head_does_not_block(approved):
     db, _, github = approved
     github.comments = [_comment(f"REQUEST CHANGES at {OTHER}", "reviewer")]
+    assert _decide(db).decision == mergedecide.MERGEABLE
+
+
+@pytest.mark.parametrize("body", ["## VERDICT: APPROVE\nHEAD: _{short}_", "```\n## VERDICT: APPROVE\n```\n{head}",
+                                  "```\n## VERDICT: REQUEST_CHANGES\nHEAD: _{other}_\n```"])
+def test_an_approval_or_a_negative_comment_about_another_head_in_those_forms_does_not_block(approved, body):
+    db, head, github = approved
+    github.comments = [_comment(body.format(head=head, short=head[:8], other=OTHER[:8]), "reviewer")]
+    assert _decide(db).decision == mergedecide.MERGEABLE
+
+
+# -- another feature on the same PR and head ----------------------------------------
+
+def _twin(db: Path, events=("SUBSTANTIVE_DEFECT_RECORDED",), **columns) -> None:  # g0:allow:secrets #794 public event enum, not a credential
+    """A second feature bound to the same repository, PR and head (``columns`` changes the binding)."""
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    with conn:
+        row = {**dict(conn.execute("SELECT * FROM features WHERE feature_id = ?", (FID,)).fetchone()),
+               "feature_id": "feat-twin", **columns}
+        conn.execute(f"INSERT INTO features ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                     tuple(row.values()))
+        for n, event in enumerate(events):
+            conn.execute("INSERT INTO journal_events (event_id, feature_id, event_type, occurred_at, actor_role, "
+                         "expected_revision, new_revision, source_head_sha, contract_hash, evidence_ids_json, "
+                         "idempotency_key, payload_sha256, details_json, result_snapshot_json) "
+                         "VALUES (?, 'feat-twin', ?, 't', 'x', 1, 2, ?, 'h', '[]', ?, 'h', '{}', '{}')",
+                         (f"twin-{n}", event, row["head_sha"], f"twin-{n}"))
+    conn.close()
+
+
+@pytest.mark.parametrize("events", [
+    ("SUBSTANTIVE_DEFECT_RECORDED",),  # g0:allow:secrets #794 public event enum, not a credential
+    ("REVIEW_APPROVED", "TARGETED_VERIFICATION_FAILED"),  # g0:allow:secrets #794 public event enum, not a credential
+    ("SUBSTANTIVE_DEFECT_RECORDED", "REPAIR_RECORDED", "FINAL_QA_ELIGIBLE"),  # g0:allow:secrets #794 public event enum, not a credential
+    ("SUBSTANTIVE_DEFECT_RECORDED", "REVIEW_INCONCLUSIVE")])  # g0:allow:secrets #794 public event enum, not a credential
+def test_a_negative_record_of_another_feature_on_the_pr_and_head_blocks(approved, events):
+    db, _, _ = approved
+    _twin(db, events, repository=TEST_REPO.upper())
+    _refused(_decide(db), "feat-twin")
+
+
+@pytest.mark.parametrize("events, columns", [
+    (("REVIEW_APPROVED",), {}),  # g0:allow:secrets #794 public event enum, not a credential
+    (("SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_RECORDED"), {}),  # g0:allow:secrets #794 public event enum, not a credential
+    ((), {}),
+    (("SUBSTANTIVE_DEFECT_RECORDED",), {"head_sha": OTHER}),  # g0:allow:secrets #794 public event enum, not a credential
+    (("SUBSTANTIVE_DEFECT_RECORDED",), {"pr_number": 8}),  # g0:allow:secrets #794 public event enum, not a credential
+    (("SUBSTANTIVE_DEFECT_RECORDED",), {"repository": "someone/else"})])  # g0:allow:secrets #794 public event enum, not a credential
+def test_another_feature_without_a_negative_record_on_the_pr_and_head_does_not_block(approved, events, columns):
+    db, _, _ = approved
+    _twin(db, events, **columns)
     assert _decide(db).decision == mergedecide.MERGEABLE
 
 
