@@ -51,10 +51,6 @@ shared across requests is the failure this decision exists to prevent.
 - **Test doubles** — the substitution point is a parameter or a captured environment, not a
   process-wide swap.
 
-**Boundary:** which object gets constructed, its lifetime, and the wiring of the composition is
-`dependency-injection`; this reference is only the mechanism by which code retains the bindings it
-reads.
-
 ## Receipts
 
 | Claim | Section heading | EPUB member |

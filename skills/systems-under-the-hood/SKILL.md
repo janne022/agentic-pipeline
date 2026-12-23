@@ -18,11 +18,6 @@ Distilled from Bryant & O'Hallaron, *Computer Systems: A Programmer's Perspectiv
 or "this died" into one decision, using the memory hierarchy as a cost model, locality
 and demand paging, Amdahl's law, and the linking/loading/process boundary.
 
-`devops/memory-limit-diagnostics` and `devops/container-runtime-diagnostics` are the
-runbooks *above* this file — cgroup limits, ballooning, the host half. This skill is why
-those numbers move. Do not restate them here, and do not read this file for a question
-that the runbook already answers.
-
 ## When to Use
 
 - Speed doesn't match the operation count: the data is living at a slower level than the code assumes.
@@ -34,7 +29,7 @@ that the runbook already answers.
 
 ## Prerequisites
 
-Nothing to read. To measure, `terminal` plus the probe set in
+Nothing to read. To measure, a shell plus the probe set in
 `references/cheatsheet.md`; the Linux-only probes there are labelled, and the cost model
 and the laws apply unchanged wherever you are.
 
@@ -66,7 +61,7 @@ Every reference file ends in a decision rule, not a summary: if the observation 
 - **Operations are not time.** An O(n) pass in cache order can lose to an O(n log n) sort-planned pass that reads sequentially, and it very often does.
 - **A profile is a claim, not a proof.** Profile, then change one thing, then re-measure. The book's own method is profile-first (Ch 5.14); a change whose measured gain is far below Amdahl's prediction means your α was wrong.
 - **RSS is not "allocated".** Demand paging materializes a page on first touch, so a large allocation that is never written is nearly free, and the first write to a large buffer is not.
-- **"Slow" and "swapping" look identical from inside the process.** Only the probe distinguishes them; if the working set exceeds physical memory you are thrashing, and loop tuning cannot win (see `devops/memory-limit-diagnostics` for the cgroup/host limits above this mechanism).
+- **"Slow" and "swapping" look identical from inside the process.** Only the probe distinguishes them; if the working set exceeds physical memory you are thrashing, and loop tuning cannot win (cgroup and host limits sit above this mechanism).
 - **A zombie cannot be killed.** It is already dead and awaiting `waitpid`; `kill -9` is a no-op that hides the real defect in the parent.
 - **In a container, nobody reaps for you.** The book's guarantee that `init` (PID 1) reaps orphans assumes a real init; in a container PID 1 is your program.
 

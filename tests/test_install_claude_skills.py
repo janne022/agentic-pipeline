@@ -74,24 +74,26 @@ def _skills_named_by_roles() -> set[str]:
     return {a or b for a, b in named} & _all_skills()
 
 
-#: First-party skills no role or generated instruction names; cleaning them is #766.
-LEFT_OUT = {"abstraction-and-evaluation", "clean-architecture", "doc-index",
-            "frontend-inspiration-sources", "frontend-ux", "repo-graph", "systems-under-the-hood"}
+#: First-party skills that are not fit for a target. A new one is listed here or shipped.
+LEFT_OUT: set[str] = set()
+#: The skills #766 cleaned and added to the list.
+CLEANED = ("abstraction-and-evaluation", "clean-architecture", "doc-index",
+           "frontend-inspiration-sources", "frontend-ux", "repo-graph", "systems-under-the-hood")
 
 
-def test_the_list_is_the_testing_set_and_pipeline_init():
+def test_every_first_party_skill_is_shipped_or_listed_as_left_out():
     """A new skills/ folder must be shipped, listed as left out, Kanban-only or vendored."""
     shipped = set(install_claude.FIRST_PARTY_SKILLS)
-    assert shipped == {*install_claude.RUN_SKILLS, "pipeline-init"}
+    assert shipped == {*install_claude.RUN_SKILLS, "pipeline-init", *CLEANED}
     assert list(install_claude.FIRST_PARTY_SKILLS) == sorted(shipped)
     assert not shipped & LEFT_OUT
     assert _all_skills() - _vendored() - _kanban_only() == shipped | LEFT_OUT
 
 
-def unmet_references(skill: str, shipped: set[str]) -> list[str]:
+def unmet_references(skill: str, shipped: set[str], folder: Path | None = None) -> list[str]:
     """Skills, scripts and reference files the rendered text of `skill` sends the agent to
     that a plain install does not deliver, unless the sentence marks them optional."""
-    folder = REPO / ".claude" / "skills" / skill
+    folder = folder or REPO / ".claude" / "skills" / skill
     unmet = []
     for doc in sorted(folder.rglob("*.md")):
         text = doc.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -116,10 +118,59 @@ def test_a_shipped_skill_only_sends_the_agent_to_what_is_shipped(skill):
     assert unmet_references(skill, set(install_claude.FIRST_PARTY_SKILLS)) == []
 
 
-def test_the_reference_check_catches_a_skill_that_cannot_be_followed():
-    unmet = unmet_references("frontend-ux", set(install_claude.FIRST_PARTY_SKILLS))
+def test_the_reference_check_catches_a_skill_that_cannot_be_followed(tmp_path):
+    (tmp_path / "SKILL.md").write_text(
+        "Load `impeccable` for critique, run `web-ui-screenshots` and the `dogfood` pass.\n\n"
+        "Run `scripts/check_contrast.py`. Use `frontend-polish`'s tooling.\n\n"
+        "`gatekeeper` is optional.\n", encoding="utf-8")
+    unmet = unmet_references("demo", set(install_claude.FIRST_PARTY_SKILLS), tmp_path)
     assert {"impeccable", "frontend-polish", "web-ui-screenshots", "dogfood",
             "scripts/check_contrast.py"} <= set(unmet)
+    assert "gatekeeper" not in unmet
+
+
+#: What works only under Hermes, its Kanban board or this repository (#766).
+ONLY_THERE = re.compile(
+    r"hermes|kanban|\bterminal\(|`terminal`|web_extract|@[a-z]+-worker\b"
+    r"|\b(?:pipeline-worker|pipeline-intake|gatekeeper|completion_contract)\b"
+    r"|(?<![\w./-])skills/[a-z]|\bdevops/|\bJanne\b|\bthis (?:host|card|profile)\b"
+    r"|\bcard's\b|\btask card\b|\b(?:worker|live|across) profiles?\b"
+    r"|\b(?:backend|frontend)-worker profile\b", re.IGNORECASE)
+
+
+def only_there(folder: Path) -> list[str]:
+    """Every banned word in the rendered files of one skill; the banner comment is not text."""
+    found = []
+    for doc in sorted(folder.rglob("*.md")):
+        text = re.sub(r"<!--.*?-->", "", doc.read_text(encoding="utf-8"), flags=re.DOTALL)
+        found += [f"{doc.name}: {m.group(0)}" for m in ONLY_THERE.finditer(text)]
+    return found
+
+
+@pytest.mark.parametrize("skill", install_claude.FIRST_PARTY_SKILLS)
+def test_a_shipped_skill_has_no_hermes_or_kanban_words(skill):
+    assert only_there(REPO / ".claude" / "skills" / skill) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Run it with `terminal(command=\"ls\")`.", "Intake pins the Kanban card.",
+    "Ask @backend-worker.", "Do not edit `skills/impeccable`.", "`pipeline-worker` owns it.",
+    "See `devops/memory-limit-diagnostics`.", "Installed on the worker profiles.",
+    "A Hermes tool.",
+])
+def test_the_word_check_refuses(tmp_path, text):
+    (tmp_path / "SKILL.md").write_text(text, encoding="utf-8")
+    assert only_there(tmp_path)
+
+
+def test_the_cleaned_skills_are_installed_once_and_the_doctor_is_clean(target):
+    with_manifest(target)
+    for name in CLEANED:
+        assert (target / ".claude" / "skills" / name / "SKILL.md").is_file(), name
+    before = snapshot(target)
+    assert install(target) == 0
+    assert snapshot(target) == before
+    assert doctor(target) == 0
 
 
 def test_shipped_skills_hold_nothing_that_only_this_repository_or_one_product_has():

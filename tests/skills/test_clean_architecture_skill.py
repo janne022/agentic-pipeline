@@ -5,10 +5,8 @@ install half of `skill delivery` is covered by `tests/skills/test_skill_sync.py`
 against the manifest, so nothing here needs a worker profile to exist and
 nothing here reaches the network.
 
-The skill is the *principle* layer above the two sibling skills that already
-teach the mechanics: `dependency-injection` (composition, lifetime) and
-`vertical-slice-architecture` (Python/FastAPI slicing). Two of the checks below
-exist specifically to keep it from drifting into a second copy of either.
+The skill is the *principle* layer: it carries no wiring or lifetime mechanics,
+and one check below keeps it that way.
 """
 
 from __future__ import annotations
@@ -36,9 +34,6 @@ REFERENCE_FILES = (
     "cheatsheet.md",
     "glossary.md",
 )
-
-# Siblings this skill must point at instead of re-teaching.
-SIBLING_SKILLS = ("dependency-injection", "vertical-slice-architecture")
 
 # Vocabulary that belongs to `dependency-injection` (Seemann). Container choice,
 # lifetime management and interception are that skill's subject; carrying them
@@ -177,11 +172,6 @@ def test_no_sibling_duplication() -> None:
         assert token not in lowered, (
             f"{token!r} belongs to the dependency-injection skill; cross-reference "
             "it in prose instead of re-teaching it"
-        )
-    for sibling in SIBLING_SKILLS:
-        assert sibling in lowered, (
-            f"the boundary with {sibling} must be stated in prose, because "
-            "neither skill is resolvable through related_skills"
         )
 
 

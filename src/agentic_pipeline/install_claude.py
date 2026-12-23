@@ -88,10 +88,11 @@ AGENTS_DIR = ".claude/agents"
 
 #: Skills `apipe run` resolves for a strategy (testing_contracts.resolve_strategy).
 RUN_SKILLS = tuple(f"testing-{layer}" for layer in ("foundations", *testing_contracts.LAYERS))
-#: First-party skills a plain install copies (#335). A reviewed list: only what an installed
-#: role or the installer's own instructions name, plus the testing set, and only if a target can
-#: follow it. A test fails for a skill that is neither here nor listed there as left out (#766).
-FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init")))
+#: First-party skills a plain install copies (#335). A reviewed list: only skills a target can
+#: follow (#766). A test fails for a skill that is neither here nor listed there as left out.
+FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init", "abstraction-and-evaluation",
+                                   "clean-architecture", "doc-index", "frontend-inspiration-sources",
+                                   "frontend-ux", "repo-graph", "systems-under-the-hood")))
 #: Hex characters of a skill hash in station.json: short enough for the target's secrets gate.
 SKILL_HASH_CHARS = 16
 #: The bit of a Windows reparse tag saying the entry stands for another name.

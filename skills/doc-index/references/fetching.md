@@ -2,17 +2,15 @@
 
 ## The tool that looks broken
 
-`web_extract` **cannot** fetch these URLs on this host. It runs on the `ddgs` search-only
-backend and hard-fails on a direct URL fetch with:
+A web extraction tool backed only by search **cannot** fetch these URLs. It hard-fails on a
+direct URL fetch with an error such as:
 
 ```
-DuckDuckGo (ddgs) is a search-only backend and cannot extract URL content.
-Set web.extract_backend to firecrawl, tavily, keenable, exa, or parallel.
+... is a search-only backend and cannot extract URL content.
 ```
 
 The error reads like a network fault, so the natural reaction is to retry it or to conclude the
-site is down. It is neither. Two independent agents hit this before it was written down here.
-Do not spend a run rediscovering it: reach for the transport below first.
+site is down. It is neither. Reach for the transport below first.
 
 ## The transport that works
 
@@ -24,8 +22,7 @@ curl -sSL -m 20 -o /dev/null \
   https://example.com/llms.txt
 ```
 
-Run it through the `terminal` tool: `terminal(command="curl -sSL -m 20 -o /dev/null -w '...\\n' <url>", timeout=30)`.
-The browser tool also works and is the fallback when `curl` is unavailable.
+A browser tool is the fallback when `curl` is unavailable.
 
 ## Three assertions that keep a fetch honest
 
@@ -42,7 +39,7 @@ curl -sSL -m 20 -o /dev/null -w '%{http_code} %{content_type}\n' https://example
 ```
 
 **3. Treat a 404 body as absent, never as content.** This is the trap that costs the most. The
-missing-index case on this stack returns a **large HTML error page** — one measured at
+missing-index case can return a **large HTML error page** — one measured at
 89 598 bytes. A script that pipes the body into a grep for links finds no links, and the
 conclusion "this library ships no documentation" is wrong. Branch on the status code *first*:
 
@@ -62,7 +59,7 @@ Indices are inconsistent about link form, and the two habits below prevent most 
 - **Absolute** (`https://host/path`) — use as-is.
 - **Markdown vs HTML** — follow the URL exactly as the index writes it. Whether the `.md`
   variant exists is a per-site property, and the index does not reliably advertise it: one
-  site in `known-indices.md` lists 240 links and serves markdown for **none** of them (the
+  measured site lists 240 links and serves markdown for **none** of them (the
   `.md` 404s), another lists 111 and serves markdown for **all** of them at roughly 1/75th the
   bytes. So when a page comes back as a large HTML document, try the `.md` variant once before
   reading it — that single request is often the difference between 12 KB and 942 KB.
