@@ -269,7 +269,7 @@ class _CoreMixin:
             worktree_hold = "This database has unknown legacy verifier history; trusted supervision is not yet supported."
         elif worktree_conflict is not None:
             worktree_hold = ("An overlapping worktree has an active lease." if worktree_conflict["status"] == "ACTIVE"
-                             else "A previous worker may still write here; trusted worker supervision is not yet supported.")
+                             else "A previous worker may still write here; its end is not proven to this controller.")
 
         missing_requirements: list[str] = []
         approved_rows: dict[str, Any] = {"coverage": [], "invariants": []}  # the belt's case and invariant layers (#663)

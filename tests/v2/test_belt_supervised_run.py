@@ -11,13 +11,19 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from agentic_pipeline import belt
+from agentic_pipeline import process_supervisor as ps
 from agentic_pipeline.cli import main as apipe_main
+from agentic_pipeline.controller import ControllerError
 from test_controller import TEST_REPO, _controller, _init_git_repo
 from test_verify_slug_cases import REFUSED, SAVED, TESTS, _contract
 
@@ -58,7 +64,8 @@ def _two_milestones() -> dict:
 
 
 class Rig:
-    def __init__(self, tmp_path: Path, contract: dict, calls: list[dict], *, skills: bool = True) -> None:
+    def __init__(self, tmp_path: Path, contract: dict, calls: list[dict], *, skills: bool = True,
+                 reviews: list[str] | None = None) -> None:
         self.tmp, self.repo, self.db = tmp_path, tmp_path / "repo", tmp_path / "c.db"
         _init_git_repo(self.repo)
         if skills:  # the target carries its own skills/; without them the pipeline's own are used
@@ -82,7 +89,7 @@ class Rig:
         exe = self.bin / "claude"
         exe.write_text(f"#!{sys.executable}\n" + (TESTS_DIR / "belt_stub_claude.py").read_text())
         exe.chmod(0o755)
-        (self.scratch / "config.json").write_text(json.dumps({"dir": str(self.scratch), "calls": calls}))
+        (self.scratch / "config.json").write_text(json.dumps({"dir": str(self.scratch), "calls": calls, "reviews": reviews}))
         self.cleanup: list[int] = []
 
     @property
@@ -90,13 +97,16 @@ class Rig:
         marker = self.scratch / "worker-calls"
         return int(marker.read_text()) if marker.exists() else 0
 
-    def run(self, **driver) -> subprocess.CompletedProcess:
+    def command(self, **driver) -> tuple[list[str], dict]:
         cfg = {"worktree": str(self.repo), "db": str(self.db), "feature": FID, "base_sha": self.base, **driver}
         (self.tmp / "driver.json").write_text(json.dumps(cfg))
         env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                "STUB_CONFIG": str(self.scratch / "config.json")}
-        done = subprocess.run([sys.executable, str(TESTS_DIR / "belt_supervised_driver.py"), str(self.tmp / "driver.json")],
-                              cwd=self.tmp, env=env, capture_output=True, text=True, timeout=900)
+        return [sys.executable, str(TESTS_DIR / "belt_supervised_driver.py"), str(self.tmp / "driver.json")], env
+
+    def run(self, **driver) -> subprocess.CompletedProcess:
+        argv, env = self.command(**driver)
+        done = subprocess.run(argv, cwd=self.tmp, env=env, capture_output=True, text=True, timeout=900)
         state = self.tmp / "belt" / f"{FID}.json"  # the belt's write-ahead file holds the recorded failure
         if done.returncode != 0 and state.exists():
             done.stderr += "\n-- belt state --\n" + state.read_text()
@@ -106,7 +116,7 @@ class Rig:
         return _controller().Controller(self.db).get_feature(FID)
 
     def kill_leftovers(self) -> None:
-        for name in ("worker.pid", "descendant.pid"):
+        for name in ("worker.pid", "descendant.pid", "verifier.pid"):
             marker = self.scratch / name
             if marker.exists():
                 try:
@@ -210,9 +220,161 @@ def test_restarting_the_belt_reports_the_hold_and_starts_no_second_worker(rig):
     first = r.run(args={"worker_wait_hours": 0.00002})
     assert first.returncode == 3, first.stdout + first.stderr
     assert "WAITING" in first.stdout and "#168" in first.stdout  # leaving now leaves the hold: say so
+    # the run may leave before the worker process has got as far as counting itself (worker.pid comes after that)
+    _wait_for((r.scratch / "worker.pid").exists, "the hanging worker never wrote worker.pid")
     assert r.worker_calls == 1
     second = r.run(args={"worker_wait_hours": 0.00002})
     assert second.returncode == 3, second.stdout + second.stderr
     assert "cannot be released by a new belt process" in second.stdout and "#168" in second.stdout
     assert r.worker_calls == 1
     assert r.feature()["milestones"]["M1"]["state"] == "RUNNING"
+
+
+REPAIR = {"mode": "commit", "files": {"repair.txt": "repaired\n"}}
+
+
+def _defects_run(rig) -> Rig:
+    """A first ``apipe run`` that ends after its review found defects, its worker having ended normally."""
+    r = rig(_one_milestone(), [FIRST, REPAIR], reviews=["REQUEST_CHANGES", "APPROVE"])
+    first = r.run(stop_at_defects=True)
+    assert first.returncode != 0 and "stopped at the defects" in first.stdout, first.stdout + first.stderr
+    assert r.feature()["feature_state"] == "QA_DEFECTS" and r.worker_calls == 1
+    return r
+
+
+def test_after_a_restart_a_new_controller_releases_the_ended_workers_hold_and_leases_the_repair(rig):
+    r = _defects_run(rig)
+    supervisor = belt.make_supervisor()
+    try:
+        ctrl = _controller().Controller(r.db, process_supervisor=supervisor)
+        with ctrl._connect() as conn:
+            (lease,) = [dict(x) for x in conn.execute("SELECT * FROM leases")]
+            (row,) = [dict(x) for x in conn.execute("SELECT * FROM owned_resources")]
+        # the record of live run 4
+        assert (lease["status"], lease["fenced_reason"]) == ("RELEASED", "verification_requested")
+        meta = json.loads(row["metadata_json"])
+        assert row["status"] == "CLEANED" and meta["termination"]["outcome"] == "terminated_verified"
+        assert meta["termination"]["root_status"] == "exited_before_recovery"
+
+        def repair(key):
+            return ctrl.acquire_lease(FID, "M1", worker_id="w", run_id=key, repair=True, idempotency_key=key,
+                                      expected_revision=ctrl.get_feature(FID)["revision"])
+
+        with pytest.raises(ControllerError) as held:
+            repair("held")
+        assert held.value.code == "worktree_writer_unverified"
+        (released,) = ctrl.release_stranded_worker_holds(FID, actor="belt")
+        assert released["lease_id"] == lease["lease_id"]
+        assert repair("repair")["lease"]["lease_id"]
+    finally:
+        supervisor.close()
+
+
+def test_a_second_apipe_run_continues_with_the_repair_to_the_merge_decision(rig):
+    r = _defects_run(rig)
+    second = r.run()
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "released the worktree hold of lease" in second.stderr
+    assert "merge decision: mergeable" in second.stdout
+    f = r.feature()
+    assert f["feature_state"] == "QA_APPROVED" and f["counters"]["source_repair_rounds"] == 1
+    assert f["milestones"]["M1"]["state"] == "VERIFIED" and r.worker_calls == 2
+
+
+def test_a_pr_lookup_that_fails_once_does_not_stop_the_run(rig):
+    r = rig(_one_milestone(), [FIRST])
+    done = r.run(pr_list_down={"after": "base", "times": 1})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "merge decision: mergeable" in done.stdout and r.worker_calls == 1
+    assert not _controller().Controller(r.db).failure_attempts(FID)
+
+
+@pytest.mark.parametrize("stage", ["milestone", "ci_fix"])
+def test_a_second_apipe_run_continues_from_the_pushed_commit_after_the_pr_lookup_kept_failing(rig, stage):
+    """#792: nothing is filed or verified while the PR cannot be read; no second worker does the work again."""
+    fix = stage == "ci_fix"
+    r = rig(_one_milestone(), [{**FIRST, "push": True}, {**REPAIR, "push": True}])
+    driver = {"ci_fails_once": True} if fix else {}
+    first = r.run(pr_list_down={"after": "fix" if fix else "base", "times": -1}, **driver)
+    pushed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=r.repo, text=True).strip()
+    assert first.returncode == 3, first.stdout + first.stderr
+    assert "WAITING" in first.stdout and pushed[:12] in first.stdout and "off head" not in first.stdout
+    ctrl = _controller().Controller(r.db)
+    assert len(ctrl.failure_attempts(FID)) == (1 if fix else 0)  # only the failed CI itself
+    assert r.feature()["milestones"]["M1"]["state"] == "VERIFIED" and r.feature()["head_sha"] == pushed
+    assert r.feature()["ci_state"] != "SUCCESS" and r.worker_calls == (2 if fix else 1)
+
+    second = r.run(**driver)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "merge decision: mergeable" in second.stdout
+    assert r.worker_calls == (2 if fix else 1) and r.feature()["head_sha"] == pushed
+    assert len(ctrl.failure_attempts(FID)) == (1 if fix else 0)
+
+
+# The verify command's first run blocks until the test releases it; later runs do not block.
+BLOCKING_CONFTEST = """import os
+import time
+from pathlib import Path
+
+PID = Path({pid!r})
+if not PID.exists():
+    PID.write_text(str(os.getpid()))
+    while not Path({release!r}).exists():
+        time.sleep(0.05)
+"""
+
+
+def _wait_for(done, what: str) -> None:
+    deadline = time.monotonic() + 600
+    while not done():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.05)
+
+
+def _verifier_pid_recorded(db: Path, worktree: Path) -> bool:
+    """Whether the run has stored the verifier's pid; it does so after the spawn, so the verifier may run first."""
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        rows = conn.execute("SELECT metadata_json FROM verification_runs WHERE canonical_worktree = ?",
+                            (str(worktree.resolve()),)).fetchall()
+    return any("pid" in json.loads(row[0]) for row in rows)
+
+
+def test_a_run_killed_during_verification_starts_no_worker_while_the_verifier_lives(rig):
+    """#818 F2: the reservation lapses, the orphaned verifier does not."""
+    r = rig(_one_milestone(), [FIRST, REPAIR], reviews=["REQUEST_CHANGES", "APPROVE"])
+    pid_file, release = r.scratch / "verifier.pid", r.scratch / "verifier.release"
+    conftest = BLOCKING_CONFTEST.format(pid=str(pid_file), release=str(release))
+    (r.scratch / "config.json").write_text(json.dumps({
+        "dir": str(r.scratch), "reviews": ["REQUEST_CHANGES", "APPROVE"],
+        "calls": [{**FIRST, "files": {**FIRST["files"], "conftest.py": conftest}}, REPAIR]}))
+    argv, env = r.command()
+    with open(r.tmp / "killed.log", "wb") as log:
+        first = subprocess.Popen(argv, cwd=r.tmp, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            _wait_for(lambda: (pid_file.exists() and pid_file.read_text()) or first.poll() is not None,
+                      "the verification never started")
+            _wait_for(lambda: _verifier_pid_recorded(r.db, r.repo) or first.poll() is not None,
+                      "verification_runs.metadata_json never held the verifier's pid for this worktree")
+        finally:
+            first.kill()
+            first.wait(timeout=60)
+    assert pid_file.exists(), (r.tmp / "killed.log").read_text()
+    pid = int(pid_file.read_text())
+    assert _alive(pid), "the verifier must outlive the killed run for this test to mean anything"
+    with sqlite3.connect(r.db) as conn:  # the reservation lapses
+        conn.execute("DELETE FROM boot_deadlines WHERE holder_id LIKE 'vres-%'")
+        assert conn.execute("UPDATE verification_reservations SET reserved_at = 1, expires_at = 2").rowcount == 1
+
+    second = r.run()
+    assert second.returncode == 3, second.stdout + second.stderr
+    assert "hold is kept" in second.stderr and "never recorded as finished" in second.stderr, second.stderr
+    assert "released the worktree hold" not in second.stderr
+    assert r.worker_calls == 1 and _alive(pid)
+
+    session = os.getsid(pid)  # the recorded verifier leads it; the blocked pytest is a descendant
+    release.write_text("")
+    _wait_for(lambda: all(i.sid != session for i in ps._snapshot().values()), "the verifier did not end")
+    third = r.run()
+    assert third.returncode == 0, third.stdout + third.stderr
+    assert "released the worktree hold of lease" in third.stderr
+    assert r.worker_calls == 2

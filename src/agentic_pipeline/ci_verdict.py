@@ -24,6 +24,7 @@ class CIVerdict:
     #: #744: the state is ``pending`` only because ``_classify`` did not recognise a read error.
     unrecognised_error: bool = False
     #: #756: of a ``failed`` receipt, the required checks that ran to a result, as ``{name, conclusion, url}``.
+    #: #792: a ``cancelled`` one whose own job has a failed step also carries ``failed_step``.
     required_failures: tuple[dict, ...] = ()
 
     def to_dict(self) -> dict:
@@ -137,6 +138,53 @@ def _classify(message: str, repo: str = "") -> str:
     return "pending"
 
 
+def _failed_step(job: dict | None, name: str, check_id: int, head: str) -> str | None:
+    """The first failed step of ``job``, if it is the cancelled job behind check ``check_id`` of ``name`` at ``head``.
+
+    A job's id is its check-run id. Anything missing or different gives None: the check stays "cancelled"."""
+    if (not job or job.get("head_sha") != head or job.get("name") != name or job.get("status") != "completed"
+            or job.get("conclusion") != "cancelled"
+            or not str(job.get("check_run_url")).endswith(f"/check-runs/{check_id}")):
+        return None
+    steps = job.get("steps")
+    for step in steps if isinstance(steps, list) else ():
+        if isinstance(step, dict) and step.get("conclusion") == "failure" and isinstance(step.get("name"), str):
+            text = " ".join(_safe_error(Exception(step["name"])).split())[:200]
+            if text:
+                return text
+    return None
+
+
+def _cancelled_after_failure(name: str, required, checks, jobs: dict, head: str) -> tuple[str, str] | None:
+    """(failed step, job url) when the cancelled required check ``name`` failed before it was cancelled (#792).
+
+    ``ci.cancel_run_on_failure`` makes a failing job cancel its own run. The newest job of the check decides: an
+    older one that a later run superseded says nothing, and a newer success, running job or job cancelled from
+    outside leaves the check "cancelled". Reads nothing: ``jobs`` is the listing the verdict already has."""
+    found = None
+    for item in required:
+        context, app_id = item if isinstance(item, tuple) else (item, None)
+        if context != name:
+            continue
+        matches = [c for c in checks if c.get("name") == name
+                   and (app_id is None or (c.get("app") or {}).get("id") == app_id)]
+        if app_id is None:
+            matches += [j for j in jobs.values() if j.get("name") == name]
+        if not matches or not all(mergeauth._positive_id(m.get("id")) for m in matches):
+            return None
+        newest = max(matches, key=lambda m: m["id"])
+        if any(m.get("status") != "completed" for m in matches) or newest.get("conclusion") == "success":
+            return None
+        if newest.get("conclusion") != "cancelled":
+            continue  # its own row names that conclusion
+        job = jobs.get(newest["id"])
+        step = _failed_step(job, name, newest["id"], head)
+        if step is None:
+            return None
+        found = step, _safe_error(Exception(str(job.get("html_url") or "")))
+    return found
+
+
 def _pr_state(repo: str, number: int) -> str:
     return mergeauth.gh_api(f"repos/{repo}/pulls/{number}", attempts=1)["state"]
 
@@ -197,13 +245,22 @@ def verdict(repo: str, number: int) -> dict:
                 "stale", "neutral", "skipped",
             ))
             state = "failed" if terminal_failure else "pending"
-            receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs,
-                                _safe_evidence(condition.evidence, required),
+            diagnostic = _safe_evidence(condition.evidence, required)
+            required_failures = []
+            jobs = {job["id"]: job for rows in jobs_by_run.values() for job in rows
+                    if mergeauth._positive_id(job.get("id"))}
+            for row in getattr(condition, "failures", ())[:50] if state == "failed" else ():
+                clean = {k: (_safe_error(v) if k == "url" else _NAME_TOKEN.sub("[redacted]", v))
+                         for k, v in row.items()}
+                after = (_cancelled_after_failure(row["name"], required, checks, jobs, head)
+                         if row["conclusion"] == "cancelled" else None)
+                if after:
+                    clean["failed_step"], clean["url"] = after[0], after[1] or clean["url"]
+                    diagnostic += f"; {clean['name'][:100]} was cancelled after step {after[0]!r} failed"
+                required_failures.append(clean)
+            receipt = CIVerdict(state, head, base, references, run_refs, failed_jobs, diagnostic,
                                 60 if state == "pending" else None,
-                                required_failures=tuple(
-                                    {k: (_safe_error(v) if k == "url" else _NAME_TOKEN.sub("[redacted]", v))
-                                     for k, v in row.items()}
-                                    for row in getattr(condition, "failures", ())[:50]) if state == "failed" else ())
+                                required_failures=tuple(required_failures))
         if (mergerepo.pr_oid(repo, number) != head or
                 mergeauth.pr_base_branch(repo, number) != base):
             return CIVerdict("pending", head, base, diagnostic="PR head/base changed during CI read", retry_after=30).to_dict()

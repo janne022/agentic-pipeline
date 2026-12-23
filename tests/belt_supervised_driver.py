@@ -22,6 +22,9 @@ if cfg.get("supervisor_unavailable"):
 
     process_supervisor._set_subreaper = lambda value: "prctl refused by the test"
 
+if cfg.get("stop_at_defects"):  # #817: the first run of live run 4 ended after its review found defects
+    belt.Belt._repair = lambda self, f: self._stop("owner_decision", None, "stopped at the defects", "run again")
+
 belt.POLL_SECONDS = 0.05
 belt.check_claude = lambda: None  # no real claude; tested in test_belt_claude_version.py
 belt.check_gh = lambda: None  # GitHub is answered here; the check itself is tested in test_belt_gh_check.py
@@ -33,8 +36,29 @@ def head() -> str:
                           text=True).stdout.strip()
 
 
+down = cfg.get("pr_list_down") or {}  # #792: {"after": "base" or "fix", "times": n}; -1: every time
+left = [down.get("times", 0)]
+failed_heads = Path(sys.argv[1]).with_name("ci-failed-head")
+
+
+def ci(repo, number):
+    """With ``ci_fails_once`` the first head CI is asked about fails; every other head passes."""
+    if cfg.get("ci_fails_once"):
+        if not failed_heads.exists():
+            failed_heads.write_text(head())
+        if failed_heads.read_text() == head():
+            return {"state": "failed", "head": head(), "diagnostic": "unit failed",
+                    "required_failures": [{"name": "unit", "conclusion": "failure", "url": "https://ci/1"}]}
+    return {"state": "passed", "head": head()}
+
+
 def run(argv, cwd):
     if argv[0] == "gh":  # an open PR exists once the worker moved the branch off the base
+        broken = head() != cfg["base_sha"] if down.get("after") == "base" else failed_heads.exists() and (
+            head() != failed_heads.read_text())
+        if broken and left[0]:
+            left[0] -= left[0] > 0
+            return 1, ""
         return 0, json.dumps([] if head() == cfg["base_sha"] else [{"number": 7, "headRefOid": head()}])
     return belt_claude.default_run(argv, cwd)
 
@@ -42,7 +66,7 @@ def run(argv, cwd):
 def factory(project, state_dir=None, **kw):
     return belt_claude.claude_ports(
         project, state_dir=state_dir, run=run, repo="owner/repo", sleep=lambda s: time.sleep(min(s, 0.05)),
-        ci_observe=lambda repo, number: {"state": "passed", "head": head()},
+        ci_observe=ci,
         merge_decide=lambda repo, number, **k: {"pr": number, "repo": repo, "head_sha": head(),
                                                 "decision": mergedecide.MERGEABLE, "conditions": []}, **kw)
 

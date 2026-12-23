@@ -62,13 +62,18 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   `process_supervision_unavailable` before any worker starts.
 - **One process from the first worker to the merge decision.** Workers that hold a
   milestone lease are started through `Controller.spawn_supervised_process`, and
-  only the process that started them can verify that they ended. A belt that
-  exits while a worker may still run (exit 3, `WAITING`), or is started again
-  after a worker ran, cannot release that worker's worktree hold: it says so
-  (owner decision on #168, "Operating worktree holds" in
-  `docs/portable-lifecycle-contract.md`), starts no second worker and does not go
-  on. There is no supported way to continue after a restart: the hold stays, and
-  you do not clear it by hand. Stay in the foreground, or under `tmux`/`screen`.
+  only the process that started them can verify that they ended. Stay in the
+  foreground, or under `tmux`/`screen`.
+- **What a restart can continue from (#735, #817).** Run the same `apipe run`
+  command again. It releases a worktree hold only when it can prove now, on Linux,
+  that every recorded worker of the lease and the earlier `apipe run` have ended.
+  That covers a worker that finished normally (also a feature waiting in
+  `QA_DEFECTS` for its repair worker) and one whose run crashed or was stopped.
+  Otherwise it prints the lease and the reason (worker still running, earlier
+  `apipe run` still running, a verify command an earlier run left running,
+  incomplete record), starts no second worker and does
+  not go on. You do not clear a hold by hand. The full rule is in "Releasing a
+  stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
   least one hour). Set the worker wait for the longest milestone you expect. Both
@@ -165,8 +170,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   recorded as a defect instead. A run is counted before it starts; after three on
   one head without a completed one the run stops with `budget_exhausted` and
   starts no further reviewer. A usage limit gives the count back.
-- **Failed CI (#756).** Only a required check that concluded `failure` is given to
-  a worker. The run files a failed attempt on the last milestone and starts one
+- **Failed CI (#756).** A required check that concluded `failure` is given to a
+  worker, and so is one that ended `cancelled` after a step of its own job failed
+  (`ci.cancel_run_on_failure` ends a failing job like that; #792). The worker is
+  told the check and the step, and messages say "cancelled after step X failed".
+  The newest job of the check decides: a job without a failed step, a job whose
+  steps cannot be read or tied to the check on this head, and a newer job that
+  passed or is still running leave it "cancelled". The run files a failed attempt on the last milestone and starts one
   worker under `acquire_lease(ci_fix=True)` with the check names, links and a
   bounded excerpt, all marked as data. A pushed new head is verified and goes
   through CI again before any review; nothing recorded for the old head counts
@@ -181,13 +191,26 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   exhausted one is granted only by the Python call
   `Controller.resolve_failure_decision`; no CLI command does it.
   No worker starts, and the run stops with `owner_decision`, when a required
-  check was cancelled, timed out, skipped or ended in another way than `failure`,
+  check was cancelled without a failed step, timed out, skipped or ended in another
+  way than `failure`,
   when no required check is named, or when the head came out of the QA repair
   (the targeted review accepts no further commit). A check that never ran is a
   wait. If the CI fix run leaves the worktree off the head (unpushed commit,
   changed file), nothing is verified until you restore it. When the fix lease
   expired after a push on a milestone with dependencies, the stop says which
   `git reset --keep` commands to run.
+- **A push whose pull request cannot be read (#792).** After a worker ends, the
+  lookup of its PR is read up to three times. If it still does not show the
+  worker's commit and the remote-tracking ref `refs/remotes/origin/<branch>` does,
+  the run goes on from that commit: it is verified, and before CI is read the run
+  looks for the PR again. Until GitHub shows the commit on an open PR of that
+  branch there is no CI admission, review or merge decision. When `gh` does not
+  answer, the run exits waiting (3): run `apipe run` again. When `gh` answers
+  without it, the run stops with `owner_decision` (`pr_unconfirmed`): open or
+  update the PR, then run `apipe run`. A milestone worker on a feature with no PR
+  yet, for which GitHub answers that there is none, is a failed run as before, so
+  that the retry opens one. A push that did not move the remote-tracking ref (a
+  push to a URL, or a remote not named `origin`) is treated as not pushed.
 - **New code after failed CI.** A commit pushed by hand is not picked up, and
   `approve-contract` is refused in this state. Only when no milestone depends on
   another and no QA review ran does a stop name
@@ -440,7 +463,8 @@ apipe controller verify-targeted --help
 ```
 
 (use their `--help` for the exact arguments, and see the operator runbook for the
-budget: one substantive review and one source repair round). `record-repair` needs
+budget: one substantive review, up to two more after a new commit replaced an
+approved head, and one source repair round). `record-repair` needs
 the real commits: the controller reads old head..new head in the feature worktree and
 refuses unless `--affected-path` is exactly the set of changed paths (repo-relative
 POSIX, no `./`, no duplicates); `--repair-diff` is a description. A push after the

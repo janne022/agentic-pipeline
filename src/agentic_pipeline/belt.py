@@ -33,11 +33,18 @@ GitHub stays the merge authority. The belt never merges or releases.
 
 Failed CI (#756)
 ----------------
-Only a required check that concluded ``failure`` is blamed on a worker. Each failed head is filed as a failed attempt
+Only a required check that concluded ``failure``, or that ended ``cancelled`` after a step of its own job failed
+(#792, ``failed_step`` of the CI receipt), is blamed on a worker. Each failed head is filed as a failed attempt
 of the last milestone and gets one worker run under ``acquire_lease(..., ci_fix=True)``. That run ends with
 ``request_milestone_verification``, on the new head or the old one, so a new head is verified and goes through CI
 again. At most ``CI_FIX_RUNS`` runs per feature, fewer if the retry budget says so. A head that came out of the QA
 repair gets no worker: the targeted review accepts only the recorded repair.
+
+A pushed commit without a confirmed PR (#792)
+---------------------------------------------
+A worker's commit that the remote-tracking ref shows as pushed, but whose pull request the adapter could not
+confirm, is handed to verification by the process that ran the worker. ``_confirm_pr`` asks again before every CI
+read; until GitHub shows the commit on a PR of the branch nothing goes to CI admission, review or merge decision.
 
 Repair (#746)
 -------------
@@ -58,10 +65,11 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        feature state, defects again after the targeted review (the repair budget is
                        spent), a repaired head that fails verification or CI, a second schedule that
                        returns nothing on an unchanged feature, a required check that did not run to a failure
-                       (cancelled, timed out, skipped, ...), failed CI that names no required check, failed CI after
+                       (cancelled without a failed step, timed out, skipped, ...), failed CI that names no required check, failed CI after
                        the QA repair, a worktree left off the head by a CI fix run, a worker's or repair worker's lease that is
                        no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
-                       ``CI_READ_ERROR_LIMIT`` times in a row (#744)
+                       ``CI_READ_ERROR_LIMIT`` times in a row (#744), or ``gh`` answers without the pushed commit on a
+                       PR of the branch (#792)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
@@ -85,9 +93,10 @@ Process supervision (#666)
 child subreaper) it stops before any worker starts. The adapter factory also receives ``spawn``, a
 ``Spawn`` over ``Controller.spawn_supervised_process``: a worker that holds a milestone lease is started through
 it, under that lease, and nothing else. Read-only runs (reviewers) hold no lease and are not supervised.
-The supervisor attests only for processes it spawned, so one ``apipe run`` must stay alive from the first worker
-to the merge decision. A belt that exits while a worker may still run, or is restarted after one ran, cannot
-release that worker's worktree hold (owner decision on #168); it says so, and starts no second worker.
+The supervisor attests only for processes it spawned, so one ``apipe run`` should stay alive from the first worker
+to the merge decision. A restarted run releases an earlier run's worktree hold only on proof that the worker and
+that run ended and that no verification of the worktree is left running (#735, #817). Without that proof it keeps
+the hold, says why, and starts no second worker.
 
 Resume model
 ------------
@@ -207,6 +216,12 @@ def _ci_fix_prompt(feature_id: str, head: str, pr: int, packages: list[dict], ch
     )
 
 
+def _failed_step(check: dict) -> str:
+    """The step named for a check that ended ``cancelled`` after it failed (#792, ``ci_verdict``), else ""."""
+    step = check.get("failed_step")
+    return step.strip()[:200] if check.get("conclusion") == "cancelled" and isinstance(step, str) else ""
+
+
 def _git_descends(worktree: Path, old_head: str, new_head: str) -> bool:
     done = subprocess.run(["git", "merge-base", "--is-ancestor", old_head, new_head], cwd=worktree,
                           capture_output=True, timeout=120, check=False)
@@ -249,6 +264,8 @@ def _repair_prompt(feature_id: str, head: str, packages: list[dict], defects: li
 class WorkerPort(Protocol):
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict: ...
     def observe(self, run: dict) -> dict: ...
+    # #792, optional: a port whose ``observe`` reports ``pushed_head`` also has
+    # ``find_pr(branch, head) -> (number | None, what was found instead, unread)``.
 
 
 @dataclass(frozen=True)
@@ -827,7 +844,11 @@ class Belt:
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
+            self.st.pop("pr_unconfirmed", None)
             self._save()
+        # #792: without a known PR, an answered "there is none" stays a failed run, so that a worker opens one
+        if obs.get("pushed_head") != f["head_sha"] and not (obs.get("pr_missing") and self._pr() is None):
+            obs = self._accept_pushed(obs)
         if obs.get("harness_limit"):  # #684: the harness refuses further work; no attempt, no second worker
             limit = str(obs["harness_limit"])
             return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
@@ -860,6 +881,38 @@ class Belt:
                 f"(if it stays active: apipe controller recover-worker); the next run dispatches {mid} under a new lease",
                 {"code": exc.code, "lease_id": d["lease_id"], "run_id": run_id})
         return None
+
+    def _accept_pushed(self, obs: dict) -> dict:
+        """#792: the worker pushed, but its pull request could not be confirmed. Go on from the pushed commit (this
+        process owns the worker, so only it can end the lease cleanly); ``_confirm_pr`` holds CI, and with it review
+        and merge decision, until GitHub shows that commit on a PR of this branch."""
+        if not obs.get("pushed_head"):
+            return obs
+        self.st["pr_unconfirmed"] = str(obs["pr_branch"])
+        self._save()
+        return {"state": "completed", "head_sha": obs["pushed_head"], "output": obs.get("output_of_worker", ""),
+                "usage": obs.get("usage"), "tests_run": [], "changed_paths": []}
+
+    def _confirm_pr(self, f: dict) -> RunResult | None:
+        branch = self.st.get("pr_unconfirmed")
+        if not branch:
+            return None
+        head = f["head_sha"]
+        number, problem, unread = self.implementer.find_pr(branch, head)
+        if number is not None and self._pr() in (None, number):
+            self.st["pr_number"] = number
+            del self.st["pr_unconfirmed"]
+            self._save()
+            return None
+        if number is not None:
+            problem = f"branch {branch!r} has PR #{number}, the feature's PR is #{self._pr()}"
+        why = f"the pushed commit {head[:12]} is not confirmed on a pull request: {problem}"
+        if unread:
+            return RunResult("waiting", waiting_on=f"{why}; run apipe run again: it looks again and goes on from "
+                                                   f"that commit")
+        return self._stop("owner_decision", None, why,
+                          f"make an open pull request of branch {branch} show commit {head}, then run apipe run again",
+                          {"stop": "pr_unconfirmed", "branch": branch, "head_sha": head})
 
     def _record_usage(self, usage: Any, key: str, milestone_id: str | None) -> None:
         """#670: record what the harness reported so the quota ceilings see it; idempotent per run (dedup key).
@@ -1025,6 +1078,8 @@ class Belt:
                               {"harness_limit": limit})
         new = obs.get("head_sha")
         rep["output"] = str(obs.get("output", ""))[:600]
+        if obs.get("pushed_head") and new != head:
+            obs = self._accept_pushed(obs)
         if obs.get("state") == "completed" and new and new != head:
             pr = obs.get("pr_number")
             if pr is not None and int(pr) != self._pr():
@@ -1354,6 +1409,9 @@ class Belt:
                           "open or identify the PR (a worker run must report pr_number), then resume")
 
     def _ci(self, f: dict) -> RunResult | None:
+        unconfirmed = self._confirm_pr(f)
+        if unconfirmed is not None:
+            return unconfirmed
         pr = self._pr()
         if pr is None:
             return self._no_pr()
@@ -1420,7 +1478,7 @@ class Belt:
         """The controller recorded FAILED CI for the current head: start the one fix run for it, or stop."""
         head = f["head_sha"]
         checks = [c for c in receipt.get("required_failures") or () if isinstance(c, dict)]
-        failed = [c for c in checks if c.get("conclusion") == "failure"]
+        failed = [c for c in checks if c.get("conclusion") == "failure" or _failed_step(c)]
         listed = ", ".join(f"{str(c.get('name'))[:100]}={c.get('conclusion')}" for c in checks[:20])
         diagnostic = str(receipt.get("diagnostic") or "")[:1500]
         evidence = {"pr_number": pr, "head_sha": head, "checks": checks[:20], "diagnostic": diagnostic}
@@ -1431,7 +1489,10 @@ class Belt:
                 f"({listed or diagnostic or 'no check is named'}); no worker was started",
                 "find out why the check did not run to a result and get one for this head (re-run it, or fix the "
                 "CI setup), then run apipe run again", {"stop": "ci_not_run_to_a_result", **evidence})
-        names = ", ".join(str(c.get("name"))[:100] for c in failed[:20])
+        names = ", ".join(
+            str(c.get("name"))[:100]
+            + (f" (cancelled after step {_failed_step(c)!r} failed)" if _failed_step(c) else "")
+            for c in failed[:20])
         if f.get("qa_state") != "NOT_REQUESTED":
             spent = ("the QA repair round is spent and the targeted review accepts no further commit"
                      if f.get("qa_state") == "TARGETED_REVIEW" else f"qa_state is {f.get('qa_state')}")
@@ -1478,7 +1539,8 @@ class Belt:
             "head": head, "contract": contract, "epoch": epoch, "pr": pr, "milestone_id": mid, "lease_id": None,
             "run_id": f"belt-{self.fid}-cifix-{head[:12]}-r{self.ctl.get_feature(self.fid)['revision']}",
             "tier": "strong" if row["decision"] == "retry_strong" else None, "checks": [
-                {"name": str(c.get("name"))[:200], "conclusion": "failure", "url": str(c.get("url") or "")[:500]}
+                {"name": str(c.get("name"))[:200], "conclusion": c.get("conclusion"), "url": str(c.get("url") or "")[:500],
+                 **({"failed_step": _failed_step(c)} if _failed_step(c) else {})}
                 for c in failed[:20]],
             "excerpt": diagnostic, "names": names}
         self._save()
@@ -1649,6 +1711,8 @@ class Belt:
             return RunResult("waiting", waiting_on=why)
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         new = obs.get("head_sha")
+        if obs.get("pushed_head") and new != head and self.descends(self.project, head, new):
+            obs = self._accept_pushed(obs)
         rep.update(done=True, output=str(obs.get("output", ""))[:600], tests_run=list(obs.get("tests_run") or []))
         if obs.get("harness_limit"):
             rep["limit"] = str(obs["harness_limit"])
@@ -1795,9 +1859,11 @@ class Belt:
             f"approvals.require_signature lists review_verdict, so the belt records no QA verdict on head {head[:12]}",
             f"review head {head} (qa-judge), then: {command} --print-payload > payload.json; the owner signs it "
             f"(ssh-keygen -Y sign -n apipe-approval); run the same command with --signature-file payload.json.sig "
-            f"instead of --print-payload; then run apipe run again. If a worker of this feature ran under apipe run, "
-            f"that command is refused with worktree_writer_unverified (the worktree hold of #168) and there is no "
-            f"supported way to record the verdict: review and merge this PR outside the controller receipt")
+            f"instead of --print-payload; then run apipe run again. If that command is refused with "
+            f"worktree_writer_unverified (the worktree hold of #168 of a worker that ran under apipe run), run apipe "
+            f"run once first: it releases the hold on proof that the worker and the earlier run ended, and stops here "
+            f"again; then record the verdict. Where it keeps the hold it says why: clear that cause, or review and "
+            f"merge this PR outside the controller receipt")
 
     def _no_verdict_stop(self, head: str, tries: int, why: str) -> RunResult:
         spent = tries >= REVIEW_TRIES

@@ -83,7 +83,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 import uuid
 
 PR_SET_CHILD_SUBREAPER = 36
@@ -462,7 +462,8 @@ class ProcessSupervisor:
         return proc
 
     def run_isolated(self, argv: list[str], *, cwd: str | os.PathLike, env: dict[str, str],
-                     timeout: float) -> tuple[int, str, dict[str, Any]]:
+                     timeout: float, on_spawn: Callable[[dict[str, int] | None], None] | None = None,
+                     ) -> tuple[int, str, dict[str, Any]]:
         """Run ``argv`` in its own session and process group with exactly ``env`` (#276).
 
         Output (stdout and stderr combined) goes to an unlinked temp file, so a
@@ -487,6 +488,9 @@ class ProcessSupervisor:
         Returns ``(returncode, output, record)``; the record holds pgid, sid,
         the sorted env key names (never values) and ``escapees_killed``, the
         sorted pids of escapees that were killed.
+
+        ``on_spawn`` is called once the root exists, with its identity (None if unreadable); if it raises,
+        the group is killed like after any other error (#817).
         """
         import tempfile
 
@@ -509,6 +513,8 @@ class ProcessSupervisor:
             timed_out = False
             seen: dict[tuple[int, int], None] = {}
             try:
+                if on_spawn is not None:
+                    on_spawn(_identity(info))
                 # The root stays a zombie (not reaped) until the group is killed and the
                 # descent recorded, so its pid, pgid and sid cannot be reused meanwhile (#384).
                 timed_out = not self._wait_exit(popen.pid, timeout)
@@ -984,7 +990,14 @@ class ProcessSupervisor:
             for r in roots)
 
 
-def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int:
+def _identity(info: ProcInfo | None) -> dict[str, int] | None:
+    """The fields ``prove_root_ended`` needs, or None."""
+    return None if info is None else {"pid": info.pid, "start_time": info.start_time,
+                                      "sid": info.sid, "pgid": info.pgid}
+
+
+def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float,
+                           on_spawn: Callable[[dict[str, int] | None], None] | None = None) -> int:
     """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
 
     Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
@@ -1002,6 +1015,8 @@ def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float) -> int
     with subprocess.Popen(argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
                           start_new_session=posix) as proc:
         try:
+            if on_spawn is not None:
+                on_spawn(_identity(read_proc(proc.pid)))
             if posix:
                 exited = ProcessSupervisor._wait_exit(proc.pid, timeout)
             else:

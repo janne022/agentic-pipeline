@@ -120,6 +120,12 @@
   null
  ],
  [
+  "index",
+  "sqlite_autoindex_verification_runs_1",
+  "verification_runs",
+  null
+ ],
+ [
   "table",
   "boot_deadlines",
   "boot_deadlines",
@@ -238,6 +244,12 @@
   "verification_reservations",
   "verification_reservations",
   "CREATE TABLE verification_reservations (\n    reservation_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    canonical_worktree TEXT NOT NULL,\n    reserved_at REAL NOT NULL,\n    expires_at REAL NOT NULL\n)"
+ ],
+ [
+  "table",
+  "verification_runs",
+  "verification_runs",
+  "CREATE TABLE verification_runs (\n    reservation_id TEXT PRIMARY KEY,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    canonical_worktree TEXT NOT NULL,\n    metadata_json TEXT NOT NULL\n)"
  ],
  [
   "trigger",
