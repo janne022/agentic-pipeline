@@ -76,11 +76,6 @@ is usually the part that goes stale.
   form, not on source text (§4.1.1, `index_split_032:11`). Reparse in the evaluator and the split is
   gone.
 
-**Boundary:** what a program *means* is this skill. Which object gets constructed and how long it
-lives is `dependency-injection`. Building a small complete system before a general one is the same
-instinct as a small evaluator, but the folder and slice layout rules are
-`vertical-slice-architecture`.
-
 ## Receipts
 
 | Claim | Section heading | EPUB member |

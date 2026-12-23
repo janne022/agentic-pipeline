@@ -24,7 +24,7 @@ Portable first, then the platform-specific ones, each labelled.
 
 | Question | Probe | Platform |
 |---|---|---|
-| Where did the wall-clock time go? | `terminal(command="time <cmd>")`, or the project's own profiler | all |
+| Where did the wall-clock time go? | `time <cmd>`, or the project's own profiler | all |
 | Is the process paging? | `ru_minflt`/`ru_majflt` from `getrusage` (the book's own pointer, 9.3.6) | POSIX |
 | Resident set vs allocation | `/proc/<pid>/status` (`VmRSS`), `/proc/<pid>/smaps_rollup` | Linux |
 | Is the machine swapping? | `vmstat 1` (`si`/`so`), `free -m` | Linux |
@@ -44,7 +44,7 @@ Portable first, then the platform-specific ones, each labelled.
 3. **If major page faults climb while RSS tracks the working set size, treat it as
    thrashing**: shrink the working set, do not tune the loop (`locality-and-paging.md`).
 4. **If a process was OOM-killed while RSS sat below the machine's RAM, it is a cgroup or
-   host limit, not the pager** (`devops/memory-limit-diagnostics`).
+   host limit, not the pager**.
 5. **If you are about to optimize and cannot state `alpha` from a profile, stop and profile**
    (`amdahl.md`).
 6. **If `alpha` is at or below ~0.2, decline the optimization**: the ceiling is 1.25x

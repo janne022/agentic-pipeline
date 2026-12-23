@@ -54,10 +54,6 @@ evaluator abstracts.
 - **Serialized pipelines** — a stored description of steps is code-as-data; running it is
   data-as-code, with the same allow-list requirement.
 
-**Boundary:** how data *flows* between systems and what consistency it carries is
-`data-intensive-design`. This reference is only about the moment a data value becomes evaluated
-work.
-
 ## Receipts
 
 | Claim | Section heading | EPUB member |

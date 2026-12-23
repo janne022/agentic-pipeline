@@ -41,7 +41,6 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
 | Source | What it actually is | Use it for |
 |---|---|---|
 | `loadmo.re` | Curated archive of *alternative* mobile web design, tag-filterable (Brutalist, Tactile, Glitches, 3D, AI & Generative, Editorial…) | Breaking out of generic-app defaults. Read the tags, not just the hero shot. |
-| `popular-web-designs` (own skill) | 54 real design systems as HTML/CSS with exact values | When the target is literally "looks like Stripe/Linear/Vercel". Cheaper than any external site. |
 | `shapes.gallery` | 70+ hand-made SVG shapes, click-to-copy, bulk download | Original geometry instead of a generic blob/gradient. Zero deps. |
 | `radiant-shaders.com/gallery/all` | 88 production-ready WebGL/canvas shaders with live hover previews and per-shader parameter controls | Reading *what a good shader does* and its tunable parameters. Browsing, not installing. |
 | `ip-as-logo-skill` (MIT, 5.5k★) | A *prompting* skill for rounded neo-skeuomorphic IP mascots | Brand/mascot marks. See safety note — it gates on a top-tier image model. |
@@ -94,10 +93,9 @@ failure modes. Most "we need a fancy hero" tasks are solved at tier 0–1.
     If no licence is stated, do not copy.
   - *Keys:* the API key goes in a header (`Authorization: Bearer` or `x-api-key`),
     never in a URL. Never paste a key into a URL or a committed file.
-  - *Do not vendor the `21st-cli-use` skill.* It tells agents "Always search before
+  - *Do not vendor the 21st CLI skill.* It tells agents "Always search before
     hand-writing a component" and to "search 21st before hand-writing UI", which
-    conflicts with the design-first workflow in `docs/design-workflow.md`, and it
-    does no licence check.
+    conflicts with a design-first workflow, and it does no licence check.
 
 ### Tier 3 — heavy 3D / GPU
 
@@ -137,25 +135,24 @@ files rather than trusting the READMEs. Results:
   API key. That key request is the thing to watch, not the prompt text.
 - `vercel-labs/vgpu` `.claude/skills/vgpu-agent-flow` — benign, but it's a
   **multi-agent lead workflow** specific to vgpu's own subharness team. Porting it
-  into this profile would import an org chart for a library we don't use. Skip.
+  imports an org chart for one library. Skip.
 - `paper-design/shaders` (Apache-2.0, 3.5k★) is zero-dependency and safe to
   reach for. `paper-design/liquid-logo` is **NOASSERTION** — no detectable license,
   so read it, do not copy it.
 - `Alain00/blobatar` — ships 20+ agent skills (Matt Pocock's set: grilling, tdd,
   triage, wayfinder, ask-matt…). Individually the content is good quality, several
-  overlap skills we already have (`tdd` ≈ `test-driven-development`, `code-review`
-  ≈ `requesting-code-review`, `handoff`). A few reference `.env` and one shells
-  `chmod +x` in a setup wizard. Don't bulk-port: the overlap is the point.
+  overlap common workflow skills (test-driven development, code review, handoff). A few
+  reference `.env` and one shells `chmod +x` in a setup wizard. Don't bulk-port.
 - `BuilderIO/skills` `visual-recap` — hard dependency on Builder's hosted **Plan MCP
   connector**, and its core rule is "never inline, always publish to the hosted
-  plan DB". We have no such connector, so the skill's central instruction is
-  unfollowable here. Its local-files mode exists but depends on their CLI. Verdict:
-  unusable without the connector; do not port a rule that says "never inline" into
-  a profile that cannot publish.
+  plan DB". Without that connector the skill's central instruction is
+  unfollowable. Its local-files mode exists but depends on their CLI. Verdict:
+  unusable without the connector; do not port a rule that says "never inline" where
+  you cannot publish.
 
 - `Leonxlnx/taste-skill` (`https://github.com/Leonxlnx/taste-skill`; checked
   2026-12-01) — MIT licence, v2.5.1, last push 2026-11-26. Scope: company and
-  marketing websites, static by default. Its `scripts/icons.mjs` fetches brand SVGs
+  marketing websites, static by default. Its icon script fetches brand SVGs
   over the network; brand logos are third-party trademarks whatever the repo licence
   says, so do not reuse fetched brand icons in product UI. Verdict: reference for
   copy tells and gate design; not for app UI.
@@ -163,10 +160,8 @@ files rather than trusting the READMEs. Results:
 **Standing rule for porting any third-party skill:** read the raw file, check
 frontmatter shape (`name` + self-contained `description` trigger, no
 `allowed-tools` smuggling), grep for network/credential/exfil patterns, confirm any
-external service dependency is actually available in this profile, and confirm it
-doesn't duplicate a skill we already carry. `@backend-worker` is doing the
-enable/disable matrix across profiles; send candidates rather than editing shared
-state unilaterally.
+external service dependency is actually available to you, and confirm it
+doesn't duplicate a skill you already have.
 
 ## Evaluated, not adopted (checked 2026-12-01)
 
@@ -176,7 +171,7 @@ state unilaterally.
   forbid redistributing or republishing the prompt text, source code or library.
 - Annnimate (`https://annnimate.com`): paid GSAP motion components (Solo from
   €87/quarter); its terms forbid repackaging into other libraries, templates or
-  marketplaces and forbid sharing standalone snippets. See #402.
+  marketplaces and forbid sharing standalone snippets.
 
 ## Font sources and licences
 
@@ -185,13 +180,13 @@ ITF Free Font License (FFL) "Version 2.0 - 17 Aug 2026", checked 2026-12-02 at
 embed or otherwise make the Font Software available for use by third parties
 through any website ... or similar service."
 
-- **Never commit, subset or convert FFL font files** into this public repo.
+- **Never commit, subset or convert FFL font files** into a public repo.
 - Use an FFL family only through the Fontshare CSS API (privacy cost, no
   availability guarantee) or a private deploy artifact outside git.
 - OFL families may be committed with their `OFL.txt`.
 - Record the licence next to the token in `design/tokens/*.json` and in `DESIGN.md`.
-- `impeccable font-match` takes Fontshare names but only scores similarity: check
-  the licence first. Do not edit `skills/impeccable`.
+- If installed (optional), `impeccable font-match` takes Fontshare names but only scores
+  similarity: check the licence first. Without it, compare by eye.
 
 Details and re-verification: [references/font-licences.md](references/font-licences.md).
 
@@ -246,7 +241,7 @@ curl -sS https://api.github.com/repos/ruucm/shadergradient \
   own **29 items with no GPU dependency**, not the catalogue total.
 - A registry item is copied source, not a link. It lands in the repo's dependency
   tree and its supply chain, so the licence and the diff come before the thumbnail.
-- A third-party skill whose core instruction depends on a service this profile
+- A third-party skill whose core instruction depends on a service you
   cannot reach is not usable at all, however good the prose is. Check the external
   dependency before the writing.
 - Motion without a `prefers-reduced-motion` path is a journey defect, not a taste

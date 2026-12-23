@@ -32,8 +32,8 @@ EXPECTED_REFERENCES = (
     "cheatsheet.md",
 )
 
-# Siblings that live outside this repository (profile-local skills). They may be
-# named in prose; a frontmatter pointer at one would be a dangling reference.
+# Siblings that live outside this repository (profile-local skills). A frontmatter
+# pointer at one would be a dangling reference.
 OUT_OF_REPO_SIBLINGS = (
     "memory-limit-diagnostics",
     "container-runtime-diagnostics",
@@ -108,9 +108,6 @@ def test_out_of_repo_siblings_are_named_in_prose_not_frontmatter() -> None:
             f"{skill_name} is profile-local, not in-repo: a frontmatter pointer would dangle"
         )
         assert not (ROOT / "skills" / skill_name / "SKILL.md").exists()
-    # The two overlapping runbooks must be cross-referenced, not restated.
-    for skill_name in ("memory-limit-diagnostics", "container-runtime-diagnostics"):
-        assert skill_name in body, f"{skill_name} must be cross-referenced in the body"
 
 
 def test_routing_table_names_every_reference_file_and_no_others() -> None:

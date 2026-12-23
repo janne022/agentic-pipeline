@@ -30,7 +30,7 @@ your own websites and applications" and says use of the Fontshare API "is option
 Section 06 says the API is provided as a convenience and ITF "does not guarantee
 the availability, performance or continued operation" of it.
 
-## What follows for this repository, which is public
+## What follows for a public repository
 
 1. **Never commit FFL font files** (OTF, TTF, WOFF, WOFF2, variable fonts) to
    the repo: a public repository is a "repository" and a "publicly accessible
@@ -50,10 +50,9 @@ the availability, performance or continued operation" of it.
    the font family token in `design/tokens/*.json` (for example `ofl`, `itf_ffl`,
    `google-ofl`) and in `DESIGN.md`. A family with no recorded licence is not
    approved for use.
-5. **Candidates for `impeccable font-match`.** Fontshare names can be passed to
-   `impeccable font-match --rank ... --candidates` like any other name. A match
+5. **Candidates for `impeccable font-match` (optional; skip without it).** Fontshare
+   names can be passed to `impeccable font-match --rank ... --candidates`. A match
    is only a similarity score: check the licence here before adopting the result.
-   Do not edit the vendored `skills/impeccable` to add Fontshare knowledge.
 
 ## Re-verification
 

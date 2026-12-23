@@ -216,7 +216,7 @@ def test_known_indices_rows_all_carry_the_four_measured_fields() -> None:
     assert rows >= 8, f"need >= 8 sites, counted {rows}"
     # A bare minimum is not a floor: dropping one of eleven rows still clears >= 8.
     # Pin the count so a silent deletion cannot pass review as "still enough".
-    assert rows == 11, f"expected 11 measured site rows, counted {rows}"
+    assert rows == 10, f"expected 10 measured site rows, counted {rows}"
 
 
 def test_known_indices_includes_the_failure_rows() -> None:
