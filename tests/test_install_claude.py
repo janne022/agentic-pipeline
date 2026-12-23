@@ -384,6 +384,88 @@ def test_installed_hook_judges_a_main_session_spawn(target, tool):
     assert inner.returncode == 0, inner.stderr
 
 
+ADDED_ROLE = ("version: 1\nroles:\n  db-worker:\n    slot: implementer\n"
+              "    extends: backend-worker\n    description: Implements migrations.\n")
+
+
+def _write_manifest(target: Path, content: str | bytes) -> None:
+    path = target / ".apipe" / "pipeline.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+
+
+def test_installed_hook_lets_the_main_session_spawn_a_role_the_manifest_adds(target):
+    _write_manifest(target, ADDED_ROLE)
+    assert install(target) == 0
+    planner = (target / ".claude" / "agents" / "planner.md").read_text(encoding="utf-8")
+    tools = next(line for line in planner.splitlines() if line.startswith("tools: "))
+    assert "db-worker" in tools.partition("Agent(")[2]
+    added = _spawn_through_installed_hook(target, "Agent", "db-worker")
+    assert added.returncode == 0, added.stderr
+    for name in ("general-purpose", "other-agent"):
+        refused = _spawn_through_installed_hook(target, "Agent", name)
+        assert refused.returncode == 2, refused.stderr
+        assert "list it under `roles:` in `.apipe/pipeline.yaml`" in refused.stderr
+    inner = _spawn_through_installed_hook(target, "Agent", "other-agent", agent_id="abc")
+    assert inner.returncode == 0, inner.stderr
+
+
+@pytest.mark.parametrize("content", [
+    None,
+    "roles: [db-worker\n",
+    b"roles:\n  db-worker: {}\n# \xff\n",
+    "roles:\n  db-worker: {}\nx: 2020-13-01\n",
+    "- db-worker\n",
+    "version: 1\n",
+    "roles:\n",
+    "roles: db-worker\n",
+    "roles: [db-worker]\n",
+    "roles:\n  db-worker:\n",
+    "roles:\n  db-worker: backend-worker\n",
+    "roles:\n  db-worker: [backend-worker]\n",
+    "roles:\n  db-worker: {remove: true}\n",
+], ids=["no-manifest", "bad-yaml", "bad-encoding", "bad-date", "top-list", "no-roles",
+        "null-roles", "str-roles", "list-roles", "null-entry", "str-entry", "list-entry",
+        "removed"])
+def test_installed_hook_allows_no_added_role_from_a_bad_manifest(target, content):
+    assert install(target) == 0
+    if content is not None:
+        _write_manifest(target, content)
+    refused = _spawn_through_installed_hook(target, "Agent", "db-worker")
+    assert refused.returncode == 2, refused.stderr
+    assert "may only spawn" in refused.stderr
+
+
+@pytest.mark.parametrize("name", [
+    "general-purpose", "statusline-setup", "output-style-setup", "fork", "claude",
+    "Db-Worker", "db_worker", "1worker", "-worker", "db-worker\n", "plugin:agent",
+])
+def test_installed_hook_refuses_a_listed_name_that_is_not_an_added_role(target, name):
+    assert install(target) == 0
+    _write_manifest(target, json.dumps({"roles": {name: {}}}))
+    refused = _spawn_through_installed_hook(target, "Agent", name)
+    assert refused.returncode == 2, refused.stderr
+    assert "may only spawn" in refused.stderr
+
+
+def test_a_fixed_role_stays_allowed_when_the_manifest_removes_it(target):
+    assert install(target) == 0
+    _write_manifest(target, "roles:\n  frontend-worker: {remove: true}\n")
+    allowed = _spawn_through_installed_hook(target, "Agent", "frontend-worker")
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_an_allowed_spawn_does_not_read_the_manifest(target, monkeypatch):
+    def fail(*_args):
+        raise AssertionError("manifest read for an allowed name")
+
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
+    monkeypatch.setattr(guard_hook, "_read_manifest", fail)
+    payload = {"tool_name": "Agent", "tool_input": {"subagent_type": "backend-worker"},
+               "cwd": str(target)}
+    assert guard_hook.main_thread_fence(payload) is None
+
+
 def test_doctor_flags_the_old_matcher_and_force_keeps_the_users_hook(target, capsys):
     assert install(target) == 0
     commit_manifest(target)

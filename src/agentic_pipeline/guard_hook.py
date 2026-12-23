@@ -18,9 +18,11 @@ fails closed (exit 2) if it cannot load it.
 Main-thread fence (#311): before the adapter runs, ``main_thread_fence`` refuses
 (exit 2) a main-session ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` inside
 the project work tree (rule W) and a main-session ``Agent``/``Task`` spawn of
-anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
-(rule S). That list is fixed: roles a target adds under ``roles:`` and agents it
-defines itself are refused. The main session is a call without ``agent_id``; a session started
+anything but the pipeline roles, the read-only built-ins, ``impeccable-*`` and
+the roles the target adds under ``roles:`` in ``.apipe/pipeline.yaml``
+(rule S). Such a role needs a kebab-case name that is none of Claude Code's own
+agents and a mapping without ``remove``; an absent or unreadable manifest adds
+none. Other agents the target defines are refused. The main session is a call without ``agent_id``; a session started
 with ``--agent`` or the ``agent`` setting carries that agent's name as
 ``agent_type`` and is still the main session. Rule W lets a main session whose
 ``agent_type`` is a worker role (``WORKER_ROLES``, as the belt starts it with
@@ -58,7 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_pipeline import guard_adapter
-from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES
+from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES, is_added_role_name
 
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})
@@ -140,18 +142,32 @@ def _project_toplevel(payload: dict[str, Any]) -> Path | None:
     return top.resolve() if top is not None else None
 
 
-def _fence_opted_out(top: Path) -> bool:
+def _read_manifest(top: Path) -> dict[Any, Any]:
+    """The work tree's manifest; empty if absent, unreadable or not a mapping."""
     manifest = top / ".apipe" / "pipeline.yaml"
     if not manifest.is_file():
-        return False
+        return {}
     import yaml  # only a target with a manifest pays for it
 
     try:
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError):
-        return False  # unreadable manifest: fence stays on
-    claude = data.get("claude") if isinstance(data, dict) else None
+    except (OSError, ValueError, yaml.YAMLError):  # ValueError: bad encoding or date
+        return {}  # unreadable manifest: fence stays on, no role is added
+    return data if isinstance(data, dict) else {}
+
+
+def _opts_out(manifest: dict[Any, Any]) -> bool:
+    claude = manifest.get("claude")
     return isinstance(claude, dict) and claude.get("main_thread_writes") == "allow"
+
+
+def _adds_role(manifest: dict[Any, Any], name: str) -> bool:
+    """True if `roles:` adds `name`; any other shape, or a `remove` key, adds nothing."""
+    roles = manifest.get("roles")
+    if not isinstance(roles, dict) or not is_added_role_name(name):
+        return False
+    entry = roles.get(name)
+    return isinstance(entry, dict) and "remove" not in entry
 
 
 def _inside(path: Path, top: Path) -> bool:
@@ -174,7 +190,7 @@ def main_thread_fence(payload: Any) -> str | None:
         if payload.get("agent_type") in WORKER_ROLES:
             return None  # a session started as a worker role (the belt's --agent) may edit (#683)
         top = _project_toplevel(payload)
-        if top is not None and _fence_opted_out(top):
+        if top is not None and _opts_out(_read_manifest(top)):
             return None
         raw_path = tool_input.get("file_path", tool_input.get("notebook_path"))
         if not isinstance(raw_path, str) or not raw_path:
@@ -191,17 +207,20 @@ def main_thread_fence(payload: Any) -> str | None:
             return WRITE_REFUSAL
         return WRITE_REFUSAL if _inside(resolved, top) else None
     if tool in SPAWN_TOOLS:
-        top = _project_toplevel(payload)
-        if top is not None and _fence_opted_out(top):
-            return None
         subagent = tool_input.get("subagent_type")
         if isinstance(subagent, str) and (subagent in ALLOWED_SPAWNS
                                           or subagent.startswith("impeccable-")):
             return None
+        top = _project_toplevel(payload)
+        if top is not None:
+            manifest = _read_manifest(top)
+            if _opts_out(manifest) or (isinstance(subagent, str) and _adds_role(manifest, subagent)):
+                return None
         return (f"pipeline-guard: the main session may only spawn {', '.join(sorted(ALLOWED_SPAWNS))} "
                 "or impeccable-* subagents, not "
                 f"{subagent or 'general-purpose'!r}. Implementation goes to a "
-                "frontend-worker or backend-worker subagent with a concrete plan.")
+                "frontend-worker or backend-worker subagent with a concrete plan. To allow "
+                "a role of this repository, list it under `roles:` in `.apipe/pipeline.yaml`.")
     return None
 
 

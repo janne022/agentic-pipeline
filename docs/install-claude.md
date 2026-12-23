@@ -10,10 +10,10 @@ covers:
   - src/agentic_pipeline/guard_plugin.py
 file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
-  - 2a3891537f11 src/agentic_pipeline/guard_hook.py
+  - 5e8991ba356d src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
   - 485a4556f935 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:6cec6dcc3e20f215c74d75e66bcfba7a1fee1d375f59901fa6166a8537398a63
+fingerprint: sha256:55b1e694ca3d1700917bbf8446103313866596f1620a55bba195d2831130af3f
 ---
 
 # Install the Claude Code mode on another repo
@@ -257,7 +257,8 @@ The main session orchestrates; workers implement. Before the other rules, the
 hook refuses (exit 2) a main-session `Write`/`Edit`/`MultiEdit`/`NotebookEdit`
 whose path is inside the project's git work tree (including `.worktrees/**`),
 and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
-`Explore`, `Plan`, `claude-code-guide`, `web-fetch` and `impeccable-*` (a bare
+`Explore`, `Plan`, `claude-code-guide`, `web-fetch`, `impeccable-*` and the roles
+the repository adds (below) (a bare
 `general-purpose` spawn is refused). The main session is a call without
 `agent_id`; a session started with `--agent` or the `agent` setting carries that
 agent's name as `agent_type` and is still the main session. A session started
@@ -267,10 +268,18 @@ setting) is still fenced, and the spawn rule is unchanged. Accepted gap: an
 owner who starts `claude --agent backend-worker` by hand can edit, by choice.
 Subagent calls are never affected. Writes outside the repository (a scratchpad) are allowed.
 
-The spawn list is fixed. A spawn that names no role is refused, and so are Claude Code's
-other built-in agents, agents you define yourself in `.claude/agents/` or a plugin, and roles
-added under `roles:` in `.apipe/pipeline.yaml` ([extending.md](extending.md)); the planner's
-`Agent(...)` allow-list does not name those either. The rule needs the installed matcher (see
+To let the main session spawn a role of your own, list it under `roles:` in
+`.apipe/pipeline.yaml` at the work tree root ([extending.md](extending.md)). For a spawn, the
+guard reads that file only when the name is outside the fixed list. The name must be kebab-case and none of
+Claude Code's own agents (`general-purpose`, `statusline-setup`, `output-style-setup`,
+`fork`, `claude`), and its entry a mapping without a `remove` key. No manifest, invalid
+YAML or a `roles:` of another shape adds no role. The guard checks no other key of the
+entry; `apipe ext validate` does. Removing a role on the fixed list does not take it off
+that list. `apipe agent init` and `apipe install claude` add the roles to the planner's
+`Agent(...)` allow-list, so run one of them after adding a role (an edited rendered file is
+a conflict until `--force`). Everything else is refused: a spawn that names no role, Claude
+Code's other built-in agents, and agents you define only in `.claude/agents/` or a plugin.
+The rule needs the installed matcher (see
 "What it writes in the target") to name `Agent` and `Task`. A repository installed before it
 did keeps the old matcher: `apipe install doctor` reports it as outdated, and
 `apipe install claude --force`, run outside the session, replaces the guard entry and keeps
