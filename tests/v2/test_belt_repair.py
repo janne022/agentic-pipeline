@@ -59,7 +59,7 @@ class _QA:
     def __init__(self, *verdicts: str) -> None:
         self.verdicts, self.heads = list(verdicts), []
 
-    def review(self, feature_id, *, head_sha, pr_number):
+    def review(self, feature_id, *, head_sha, pr_number, prompt=None):
         self.heads.append(head_sha)
         verdict = self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
         if isinstance(verdict, dict):  # a port result as given, e.g. a reviewer run without a verdict
@@ -461,7 +461,7 @@ class _Reviewers:
             def launch(self, argv, cwd, env=None):
                 super().launch(argv, cwd, env)
                 outer.started += 1
-                head = re.search(r"HEAD: ([0-9a-f]{40})", " ".join(argv)).group(1)
+                head = re.search(r"exact head ([0-9a-f]{40})", argv[-1]).group(1)
                 if isinstance(step, str):
                     self.complete(step.replace("{head}", head))
                     return
