@@ -1,3 +1,19 @@
+---
+doc_id: portable-harness-delegation
+kind: feature
+title: "Portable harness delegation: investigation checkpoint"
+status: current
+covers:
+  - scripts/probe_codex_delegation.py
+  - scripts/probe_claude_delegation.py
+  - scripts/probe_opencode_delegation.py
+file_hashes:
+  - ba79f879c352 scripts/probe_claude_delegation.py
+  - 96254d724e42 scripts/probe_codex_delegation.py
+  - 8d8b56c280da scripts/probe_opencode_delegation.py
+fingerprint: sha256:216c7a9aa6f1eebababf5ca7f952a2b3360277b1f98fee8824802425bf84c2d8
+---
+
 # Portable harness delegation: investigation checkpoint
 
 This is a preliminary investigation for [issue #130](https://github.com/janne022/agentic-pipeline/issues/130), not an assertion that any harness is supported. Record the harness version, environment, commands and evidence for each probe. Run probes in disposable workspaces and do not publish credentials or session content.
@@ -21,7 +37,8 @@ The existing controller has a SQLite journal, revision checks, worktree leases, 
 | Claude Code | `2.1.315` | A temporary isolated installation ran. Both an isolated configuration and a read-only check of the default profile reported no authenticated account, so this did not exercise a subagent. | Real delegation, recovery, independence, and CI binding in an authenticated environment. |
 
 For the tested versions, basic Codex and OpenCode delegation can be explored in
-disposable prototypes. Claude delegation is unverified. Trusted production
+disposable prototypes. Claude delegation was unverified in this investigation; see
+`portable-lifecycle-contract.md` for the later adapter and live probe. Trusted production
 dispatch and independent review remain no-go for all three until native run
 identity, ownership, reviewer provenance and current-head CI can be enforced
 at a protected controller boundary.

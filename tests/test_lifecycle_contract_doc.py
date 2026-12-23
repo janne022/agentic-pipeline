@@ -58,7 +58,9 @@ def test_error_class_table_has_rows_and_stale_line_is_fixed():
 
 def test_contract_is_frozen_as_v1():
     text = DOC.read_text(encoding="utf-8")
-    assert "(v1)" in text.splitlines()[0]
+    # doc-stale front matter (#483) is metadata; the title is the first line after it.
+    body = re.sub(r"\A---\n.*?\n---\n\n", "", text, count=1, flags=re.S)
+    assert "(v1)" in body.splitlines()[0]
     status = text.split("**Status:**", 1)[1].split("\n\n", 1)[0]
     assert re.search(r"[0-9a-f]{40}", status)
     assert re.search(r"\d{4}-\d{2}-\d{2}", status)

@@ -1,3 +1,17 @@
+---
+doc_id: architecture-contracts
+kind: feature
+title: "Architecture contracts"
+status: current
+covers:
+  - src/agentic_pipeline/archgate.py
+  - src/agentic_pipeline/archexport.py
+file_hashes:
+  - 2182ec02aa83 src/agentic_pipeline/archexport.py
+  - 503c94745549 src/agentic_pipeline/archgate.py
+fingerprint: sha256:4719d98def1d1c54a1e909e2366fd4ac6c421772821807a7e7003c304a4ecd17
+---
+
 # Architecture contracts
 
 A repository states its structure in the `architecture:` section of
@@ -130,8 +144,8 @@ the plan and nothing changes.
 The gate is in the plan only when the manifest has the section, so a repository
 that states no architecture gets no job (and run by name it answers
 `architecture: no architecture contracts` and passes). It needs the graph
-extractor, which the flat `.apipe/pipeline/` copy does not ship: there it reports
-`skipped` loudly (status SKIP, never a pass). Run it where `apipe` is installed:
+extractor, which the flat `.apipe/pipeline/` copy does not ship, so there it
+fails as described above. Run it where `apipe` is installed:
 `apipe gate architecture` in a job, or a release `gate_source`, which runs the
 pinned wheel. The module command is
 `python -m agentic_pipeline.archgate [--all] [--strict] [--base REF]`.

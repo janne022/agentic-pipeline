@@ -1,3 +1,15 @@
+---
+doc_id: handoff
+kind: feature
+title: "apipe handoff"
+status: current
+covers:
+  - src/agentic_pipeline/handoff.py
+file_hashes:
+  - 0a08d31cc19e src/agentic_pipeline/handoff.py
+fingerprint: sha256:86cea5fd1a010ae1f3d25e49afbf9aa3f5ff4ff1ff41379cd3b3b403e10b5e5d
+---
+
 # apipe handoff
 
 See also: `docs/tickets.md` (durable task tickets for subagent handover).
@@ -12,6 +24,8 @@ prints a short Markdown brief for the next session.
 - Git worktrees: `worktrees.collect` with no fetch and no `gh`.
 - Guard refusals: `.apipe/runs/*.jsonl` lines that carry a string `rule_id`,
   grouped by rule with up to three top `command_shape` values (120 characters each).
+  Known gap: the guard writes that value as `shape` (see `docs/activity-ledger.md`),
+  so for lines it wrote every shape shows as `?`.
 
 ## What is never read or copied
 
