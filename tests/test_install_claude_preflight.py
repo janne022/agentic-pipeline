@@ -109,7 +109,7 @@ def test_an_up_to_date_target_with_read_only_folders_is_not_stopped(target, caps
     try:
         assert install(target) == 0, capsys.readouterr().err
     finally:
-        for folder, mode in zip(folders, old):
+        for folder, mode in zip(folders, old, strict=True):
             folder.chmod(mode)
 
 
@@ -265,7 +265,7 @@ def test_an_installed_target_with_every_file_read_only_installs_again(target, ca
         assert install(target, *extra) == 0, capsys.readouterr().err
         assert tree(target) == before
     finally:
-        for path, mode in zip(paths, old):
+        for path, mode in zip(paths, old, strict=True):
             path.chmod(mode)
 
 
