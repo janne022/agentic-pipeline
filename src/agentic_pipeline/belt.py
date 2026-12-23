@@ -175,7 +175,7 @@ def git_review_diff(worktree: Path, base: str, head: str) -> list[dict] | None:
     if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
         return None
     diff = ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-renames", "--no-ext-diff",
-            "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none"]
+            "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none"]  # g0:allow:secrets git flags, not a credential
 
     def read(*tail: str) -> bytes:
         return subprocess.run(["git", "--no-replace-objects", *diff, *tail], cwd=worktree, capture_output=True,
