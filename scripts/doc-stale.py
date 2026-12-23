@@ -16,6 +16,8 @@ already in git.
     covers:                    # files this doc is the documentation FOR
       - src/agentic_pipeline/repo_graph/service.py
       - src/agentic_pipeline/repo_graph/store.py
+    file_hashes:             # written by --stamp; names what changed
+      - 1f0c2a9b7d3e src/agentic_pipeline/repo_graph/service.py
     fingerprint: sha256:9f2c...  # written by --stamp
     ---
 
@@ -101,6 +103,34 @@ def fingerprint(paths, root="."):
     return "sha256:" + h.hexdigest()
 
 
+def _file_hashes(paths, root="."):
+    """`<short hash> <path>` per covered file, LF-normalised like the fingerprint.
+
+    Recorded so a stale doc can name what changed without git history (CI checks out
+    with depth 1). The fingerprint alone decides the state.
+    """
+    out = []
+    for p in sorted(paths):
+        full = os.path.join(root, p)
+        if os.path.isfile(full):
+            with open(full, "rb") as fh:
+                data = fh.read().replace(b"\r\n", b"\n")
+            out.append(f"{hashlib.sha256(data).hexdigest()[:12]} {p}")
+    return out
+
+
+def _changed(fm, covers, root):
+    """Covered files that differ from the recorded `file_hashes:`, or all of them
+    when the stamp predates that key."""
+    stated = fm.get("file_hashes")
+    if not isinstance(stated, list) or not stated:
+        return sorted(covers)
+    old = {path: digest for digest, _, path in (e.partition(" ") for e in stated)}
+    new = {path: digest for digest, _, path in
+           (e.partition(" ") for e in _file_hashes(covers, root))}
+    return sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
+
+
 def _covers(fm):
     """The `covers:` list, normalised: a bare scalar counts, empty entries drop."""
     covers = fm.get("covers") or []
@@ -148,7 +178,7 @@ def _read(path):
 
 def check_doc(path, root="."):
     fm, _body = _read(path)
-    rel = os.path.relpath(path, root)
+    rel = os.path.relpath(path, root).replace("\\", "/")
 
     if _is_template(path, fm):
         return {"doc": rel, "state": "template", "why": "template, not a doc"}
@@ -171,6 +201,7 @@ def check_doc(path, root="."):
     if actual != stated:
         return {"doc": rel, "state": "STALE", "covers": len(covers),
                 "stated": stated, "actual": actual,
+                "changed": _changed(fm, covers, root),
                 "why": "covered code changed since this doc was last verified"}
     return {"doc": rel, "state": "ok", "covers": len(covers)}
 
@@ -181,7 +212,8 @@ def stamp(path, root="."):
     A template is never written to: its `fingerprint:` placeholder is the only thing
     telling an agent not to hand-write a value there. Returns (None, None) for one.
     """
-    with open(path, encoding="utf-8") as fh:
+    # newline="" both ways: stamping must not convert the doc's line endings.
+    with open(path, encoding="utf-8", newline="") as fh:
         text = fh.read()
     fm, _ = split_frontmatter(text)
     if _is_template(path, fm):
@@ -197,14 +229,19 @@ def stamp(path, root="."):
     m = re.match(r"^(---\r?\n)(.*?)(\r?\n---\r?\n?)", text, re.S)
     if not m:
         return None, "no frontmatter block"
-    block = m.group(2)
-    if re.search(r"^fingerprint:.*$", block, re.M):
-        block = re.sub(r"^fingerprint:.*$", f"fingerprint: {value}", block,
-                       count=1, flags=re.M)
-    else:
-        block = block + f"\nfingerprint: {value}"
-    text = text[:m.start(2)] + block + text[m.end(2):]
-    with open(path, "w", encoding="utf-8") as fh:
+    eol = "\r\n" if "\r\n" in m.group(1) else "\n"
+    lines, skipping = [], False
+    for line in m.group(2).splitlines():
+        if skipping and line.lstrip().startswith("-"):
+            continue
+        skipping = line.startswith("file_hashes:")
+        if not skipping and not line.startswith("fingerprint:"):
+            lines.append(line)
+    lines.append("file_hashes:")
+    lines += [f"  - {entry}" for entry in _file_hashes(covers, root)]
+    lines.append(f"fingerprint: {value}")
+    text = text[:m.start(2)] + eol.join(lines) + text[m.end(2):]
+    with open(path, "w", encoding="utf-8", newline="") as fh:
         fh.write(text)
     return value, None
 
@@ -222,8 +259,11 @@ def main():
         if os.path.isdir(raw):
             for dirpath, _d, files in os.walk(raw):
                 docs += [os.path.join(dirpath, f) for f in files if f.endswith(".md")]
-        elif raw.endswith(".md"):
+        elif raw.endswith(".md") and os.path.isfile(raw):
             docs.append(raw)
+        else:
+            # A gate pointed at nothing must not pass.
+            ap.error(f"not a directory or a .md file: {raw}")
     docs.sort()
 
     results, bad = [], 0
@@ -260,6 +300,14 @@ def main():
                           f"{r['stamped'] or r['error']}")
             else:
                 print(f"{r['state']:9} {r['doc']}" + (f"  -- {r['why']}" if r.get("why") else ""))
+                for changed in r.get("changed", []):
+                    print(f"            changed: {changed}")
+                for missing in r.get("missing", []):
+                    print(f"            missing: {missing}")
+                if r["state"] in ("STALE", "UNPINNED"):
+                    root = "" if a.root == "." else f" --root {a.root}"
+                    print("            after reading it against the code: "
+                          f"uv run python scripts/doc-stale.py{root} --stamp {r['doc']}")
         if not a.stamp:
             print(f"\n{len(results)} doc(s), {bad} not ok.")
     return 1 if bad else 0
