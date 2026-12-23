@@ -11,11 +11,11 @@ covers:
   - src/agentic_pipeline/_controller_release.py
 file_hashes:
   - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
-  - d6e83f4fc22c src/agentic_pipeline/_controller_features.py
-  - 9a92dd3cda32 src/agentic_pipeline/_controller_release.py
-  - b424c586de14 src/agentic_pipeline/approval_signature.py
+  - d6cd933f221d src/agentic_pipeline/_controller_features.py
+  - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
+  - fcd116e58bf9 src/agentic_pipeline/approval_signature.py
   - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:6326361b0c3eac03eba57f87c55e4889a2d110818aaf7d46dabec9e1f3b6a490
+fingerprint: sha256:3a8032e74f28f1cfcd5671ff9407c90ddd5dfa279fb0ed58e8069cf4ce9668e8
 ---
 
 # Authority inventory: where a name string grants authority (#279)
@@ -46,7 +46,7 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 | `_controller_features.py:record_spec_verification` (`verifier`) + `spec_verification.conflicting_roles` | Spec verified by an actor distinct from planner and workers | Independent spec-verifier | SSH signature over the spec hash, or a separate verifier process with its own credential | gap |
 | `_controller_features.py:request_test_correction` (`requester`) | Who asked for a protected-test change; basis of the self-approval refusal | Worker | Launcher credential (#132) naming the worker | gap |
 | `_controller_features.py:resolve_failure_decision` (`decider`) | Grants a new attempt budget, resolves an owner-decision block | Owner | SSH signature over `{feature, milestone, resolution}` | gap |
-| `_controller_release.py:record_targeted_verification` (`reviewer`; a given `original_reviewer` is only checked against it) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature over `{head_sha, contract_sha256, verdict}` | **implemented** (kind `targeted_verification`, demanded by `review_verdict`, #794) |
+| `_controller_release.py:record_targeted_verification` (`reviewer`; a given `original_reviewer` is only checked against it) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature over `{head_sha, contract_sha256, verdict, findings digest when given}` | **implemented** (kind `targeted_verification`, demanded by `review_verdict`, #794) |
 | `_controller_release.py:resolve_unmerged` (`approver`) | Returns a `MERGING` feature whose merge did not happen to `QA_APPROVED` (#789); a name that held a lease on the feature is refused | Owner | SSH signature over `{feature, request, head}` | gap |
 | `_controller_features.py:reject_test_correction` (`decider`) | Closes a pending correction request; it can only refuse a weakening, and the requester may withdraw | Any named decider | none needed | accepted |
 | `_controller_base.py:_require_request_actor` / `REQUEST_ACTOR_ROLES = {worker, human-board}`; `native_adapter` `actor_role`; `local_board.py` | `human-board` actor on native compat requests: board moves that the controller treats as the human's | Human on the board | Launcher credential (#132): the board process holds a secret the worker process does not; or a signed request | gap |
@@ -98,7 +98,8 @@ apipe controller --repo . record-review ... --reviewer owner --idempotency-key K
 `allowed_signers` lines look like `owner namespaces="apipe-approval" ssh-ed25519 AAAA...`. For a test
 correction, the same flow works with `approve-test-correction --feature F --correction-id N --approver owner
 --diff-hash H --contract-hash C --print-payload > payload.json`, then sign it and pass `--signature-file`.
-`verify-targeted` takes `--print-payload` and `--signature-file` too.
+`verify-targeted` takes `--print-payload` and `--signature-file` too; give both runs the same `--defects-json` for a
+failed verification, since the signature covers the findings and a second repair needs them (#823).
 For a test correction `--print-payload` is read only and refuses (`correction_not_pending`, `stale_test_correction`) when the request
 is unknown, decided or stale. All three `--print-payload` commands write the exact bytes, with no trailing newline.
 
@@ -110,7 +111,8 @@ is unknown, decided or stale. All three `--print-payload` commands write the exa
   Replaying a signature repeats the same statement about the same hashes, so the controller refuses the second
   use: a further signed review of a head that already has a verdict of the feature is refused
   (`review_head_already_reviewed`, #763), also when the head moved back to it; only a new commit gets another
-  review. The `review_verdict` payload does not name the contract, so a signature that was never recorded, or one
+  review. A targeted verification is refused for such a head too: with two repairs per contract (#823) a later
+  one can end on it, so `record_repair` refuses that head first. The `review_verdict` payload does not name the contract, so a signature that was never recorded, or one
   replayed into a new controller database for the same feature id, is still accepted under a later contract (#811).
 - Revocation (`ssh-keygen -r`) and key expiry are not wired; remove the line from `allowed_signers`.
 - `allowed_signers` itself is protected from the candidate worktree, but the owner must review any PR that

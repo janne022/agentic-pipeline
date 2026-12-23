@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - d4097ed2415e src/agentic_pipeline/_controller_base.py
+  - 152a1f660a14 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 79915bd78628 src/agentic_pipeline/_controller_dispatch.py
-  - 9a92dd3cda32 src/agentic_pipeline/_controller_release.py
+  - 91ab0a8d9760 src/agentic_pipeline/_controller_dispatch.py
+  - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
   - 2506d073f485 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 6915cab8724e src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:1e11d559e413b23c18c82bcf5976b67647965a9b9298d9018b196338341e187e
+fingerprint: sha256:4fd5068779d8bd1cbb3b7f971210e48750517f3518e8cb434463ecac81de812d
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -834,9 +834,13 @@ holds a verdict of the feature for that head, whatever the contract or the
 verdict was: the `review_verdict` payload has no nonce, so the stored signature
 would verify again after the head moved back. The way out is a new commit on top,
 taken in, verified and reviewed with its own signature. Unsigned verdicts have
-no such rule: there is no signature to replay. A targeted verification cannot be
-replayed, because its state needs a new `record_repair`, and no feature reaches
-that again after a targeted verification passed.
+no such rule: there is no signature to replay. A targeted verification follows
+the same rule (#823): with two repairs a later one can end on a head that already
+has a verdict, after the head moved back to one of its ancestors. In signed mode
+`record_repair` refuses such a new head, before the repair round is used (commit on
+top, push, record the repair with that head), and `record_targeted_verification`
+refuses it too, for a repair recorded before the setting was on; from there the
+pull request can only be merged by hand or the work continued in a new feature.
 
 The new review is a full review with the usual conditions (eligible final QA,
 CI `SUCCESS`, a signature where one is demanded), and every milestone needs
@@ -846,15 +850,29 @@ release checks name the head. The way there is `invalidate-mutation` with the
 new head, `verify-milestone` for every milestone in dependency order, CI on the
 new head, then the review. `apipe run` does not take these steps by itself.
 
-**Defects in the new review.** The repair budget is not reset. A feature that
-has not used its repair round gets it: repair lease, `record_repair`, targeted
-verification by the reviewer who recorded the defects. A feature that used it is
-refused (`repair_budget_exhausted`), stays `QA_DEFECTS` and gets no further
-review through a later head.
+**Two repairs per contract (#823, ADR-06).** A feature can record two repairs
+under one contract (`MAX_REPAIRS`). The first answers the defects of a full
+review. A further one starts when the latest verdict is a defect verdict on the
+current head: a failed targeted verification of the repaired head, or a further
+full review (above). Its defects are those of that verdict only, and it goes the
+whole way again: repair lease, pushed commit, `record_repair`, verification of
+every milestone, CI, targeted verification of the exact head by the original
+reviewer. A third is refused (`repair_budget_exhausted`); the feature stays
+`QA_DEFECTS` and gets no further review through a later head. The further full
+reviews add no repairs: the count is every `REPAIR_RECORDED` of the contract.
+`source_repair_rounds` counts the rounds debited: one for each full review with
+defects, and never less than the repairs recorded.
+
+A failed `record_targeted_verification` journals its `defects` (`verify-targeted
+--defects-json`; `apipe run` passes the reviewer's). Without defects no further
+repair starts. Where verdicts are signed the signature covers them. A failed
+verification that an earlier version journaled has none: `apipe run` then takes
+the ones it saved in its state file for that head, and `record_repair` accepts
+them as `defects`, only while no signature is demanded.
 
 **Recorded defects wait for their repair.** While `record_repair` can still
 answer them (`QA_DEFECTS`, defects recorded on the current head and contract,
-repair round unused), `schedule_next_milestone` and an `acquire_lease` without
+a repair round left), `schedule_next_milestone` and an `acquire_lease` without
 `repair=True` are refused with `repair_lease_required`: either would move the
 feature out of `QA_DEFECTS`, after which no repair can be recorded. This rule
 covers those two operations only. `invalidate-mutation`, a refused

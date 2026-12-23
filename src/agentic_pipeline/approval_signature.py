@@ -3,8 +3,8 @@
 An approver or reviewer name is a free string. When ``approvals.require_signature`` in
 ``.apipe/pipeline.yaml`` lists a kind, the controller instead demands an ``ssh-keygen -Y sign``
 signature over a canonical payload that names exactly what is approved (the diff and contract
-hashes of a test correction; the head, verdict and findings of a review; the head, contract and verdict
-of a targeted verification, which ``review_verdict`` covers too, #794). The verifier checks it
+hashes of a test correction; the head, verdict and findings of a review; the head, contract, verdict and any
+findings of a targeted verification, which ``review_verdict`` covers too, #794). The verifier checks it
 against ``approvals.allowed_signers`` (an OpenSSH allowed_signers file the owner controls), so the
 authority is possession of a private key that never enters the agent's environment. A GitHub token
 is not a credential here: agents run with the owner's token.
@@ -13,8 +13,9 @@ The payload has no nonce or timestamp. The controller rebuilds it from its own s
 every field must be derivable there. A stored signature therefore verifies again whenever the same
 statement is made, and the controller must refuse the second use itself: a test correction leaves
 REQUESTED; a further review (#763) is refused for a head that already has a verdict of the feature, also
-when the head moved back to it; a targeted verification needs a recorded repair, and no feature reaches
-that state again after a targeted verification passed. A ``review_verdict`` payload does not name the contract.
+when the head moved back to it; a targeted verification is refused for such a head too, since with two repairs
+(#823) a later one can end on it, and ``record_repair`` refuses that head first. A ``review_verdict`` payload does
+not name the contract.
 
 Signing (owner, outside the agent's reach)::
 
@@ -108,11 +109,11 @@ def review_verdict_fields(*, repository: str, feature_id: str, head_sha: str, ve
 
 
 def targeted_verification_fields(*, repository: str, feature_id: str, head_sha: str, contract_sha256: str,
-                                 verdict: str, signer: str) -> dict[str, Any]:
+                                 verdict: str, signer: str, findings: Any = None) -> dict[str, Any]:
     """The targeted review after a repair (#794). Its ``kind`` keeps it apart from a ``review_verdict`` signature."""
     return {"version": PAYLOAD_VERSION, "kind": "targeted_verification", "repository": repository,
             "feature_id": feature_id, "head_sha": head_sha, "contract_sha256": contract_sha256, "verdict": verdict,
-            "signer": signer}
+            "signer": signer, **({"findings_digest": findings_digest(findings)} if findings else {})}
 
 
 test_correction_fields.__test__ = False  # not a pytest test despite the name

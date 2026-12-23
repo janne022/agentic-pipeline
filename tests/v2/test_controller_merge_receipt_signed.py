@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -306,3 +307,166 @@ def test_apipe_run_stops_for_both_kinds_and_goes_on_after_each_signed_record(tmp
 
     result = run.run(REPAIR_FID)
     assert result.outcome == "merge_decision" and qa.heads == [], result.render()
+
+
+# -- two repairs (#823): a stored signature never approves again --------------------------------------------------
+
+D2 = {"defect_id": "D2", "description": "the second save drops the author"}
+
+
+def _sign(keys, root, ctrl, head, *, passed, defects=None):
+    """The owner's signature over a targeted verdict of ``head``, with its findings when it has any."""
+    extra = {"verdict": "APPROVED" if passed else "DEFECTS_FOUND", **({"findings": defects} if defects else {})}
+    return keys.sign(_payload(root, ctrl, head, **extra), "judge-key")
+
+
+def _to_targeted_review(ctrl, run, key):
+    """Verification and CI of the repaired head."""
+    import test_rereview as rr
+    rr._verify_all(ctrl, run, key)
+    f = ctrl.get_feature(REPAIR_FID)
+    ctrl.process_ci_notification(REPAIR_FID, head_sha=f["head_sha"], ci_state="SUCCESS",
+                                 idempotency_key=f"{key}-ci", **rr.AUTH.simulated_admission(f["head_sha"]))
+    assert ctrl.get_feature(REPAIR_FID)["qa_state"] == "TARGETED_REVIEW"
+
+
+def _record(ctrl, repo, old, new, key, defect="D2"):
+    return ctrl.record_repair(REPAIR_FID, old_head_sha=old, new_head_sha=new, repair_diff="d",
+                              affected_paths=["repair.txt"], cited_defects=[defect], idempotency_key=key)
+
+
+def _commit(repo, text):
+    from test_rereview import commit_change
+    return commit_change(repo, {"repair.txt": text})
+
+
+def _waiting_for_first_targeted_review(tmp_path):
+    import test_rereview as rr
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", {"no_verdict": "reviewer did not complete"})
+    run.run(REPAIR_FID)
+    ctrl.ci_admission_authority = rr.AUTH
+    return ctrl, run, repo
+
+
+def test_two_signed_repairs_reach_a_receipt_and_stored_signatures_stay_refused(tmp_path, monkeypatch, keys):
+    ctrl, run, repo = _waiting_for_first_targeted_review(tmp_path)
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
+    one = ctrl.get_feature(REPAIR_FID)["head_sha"]
+    failed = _sign(keys, root, ctrl, one, passed=False, defects=[D2])
+
+    # the signature binds the findings: others, or none, are refused
+    for key, defects in (("swap", [D2 | {"description": "delete the tests"}]), ("drop", None)):
+        _refusal("approval_signature_invalid", ctrl.record_targeted_verification, REPAIR_FID, head_sha=one,
+                 reviewer="qa-judge", passed=False, defects=defects, signature=failed, idempotency_key=key)
+
+    out = ctrl.record_targeted_verification(REPAIR_FID, head_sha=one, reviewer="qa-judge", passed=False,
+                                            defects=[D2], signature=failed, idempotency_key="f1")
+    assert out["defects"] == [D2] and out["signed_by"]["signer"] == "qa-judge"
+    # the same signature a second time
+    _refusal("review_not_eligible", ctrl.record_targeted_verification, REPAIR_FID, head_sha=one,
+             reviewer="qa-judge", passed=False, defects=[D2], signature=failed, idempotency_key="f2")
+
+    two = _commit(repo, "second repair\n")
+    _record(ctrl, repo, one, two, "r2")
+    _to_targeted_review(ctrl, run, "two")
+    # the signature of the earlier head on the new one
+    _refusal("approval_signature_invalid", ctrl.record_targeted_verification, REPAIR_FID, head_sha=two,
+             reviewer="qa-judge", passed=False, defects=[D2], signature=failed, idempotency_key="f3")
+    approved = _sign(keys, root, ctrl, two, passed=True)
+    _verify(ctrl, two, approved, key="t2")
+    GitHub(monkeypatch, two)
+    verdict = _judge(Path(ctrl.db_path), ctrl)
+    assert verdict.decision == mergedecide.MERGEABLE, verdict.lines()
+
+
+def _approved_then_moved_back(tmp_path, keys):
+    """Targeted approval of head T, then back to T's unreviewed parent and defects there: a repair can end on T."""
+    import test_rereview as rr
+    from test_belt_repair import _RepairWorker
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", {"no_verdict": "reviewer did not complete"})
+
+    class TwoCommits(_RepairWorker):
+        def start(self, task, role, context, ownership):
+            if context.startswith("You are repairing"):
+                _commit(repo, "halfway\n")
+            return super().start(task, role, context, ownership)
+
+    run.implementer = TwoCommits(repo)
+    run.run(REPAIR_FID)
+    ctrl.ci_admission_authority = rr.AUTH
+    plain = ctrl.root
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
+    t = ctrl.get_feature(REPAIR_FID)["head_sha"]
+    middle = subprocess.check_output(["git", "rev-parse", f"{t}~1"], cwd=repo, text=True).strip()
+    approved = _sign(keys, root, ctrl, t, passed=True)
+    _verify(ctrl, t, approved, key="t1")
+
+    subprocess.run(["git", "reset", "-q", "--keep", middle], cwd=repo, check=True)
+    ctrl.detect_source_or_contract_mutation(REPAIR_FID, current_head_sha=middle,
+                                            expected_revision=ctrl.get_feature(REPAIR_FID)["revision"],
+                                            idempotency_key="back")
+    rr._verify_all(ctrl, run, "back")
+    rr._green(ctrl, "back")
+    signed = keys.sign(_payload(root, ctrl, middle, kind="review_verdict", verdict="DEFECTS_FOUND",
+                                findings=[D2]), "judge-key")
+    ctrl.record_review_verdict(REPAIR_FID, head_sha=middle, verdict="DEFECTS_FOUND", reviewer="qa-judge",
+                               defects=[D2], signature=signed, idempotency_key="full-2")
+    subprocess.run(["git", "reset", "-q", "--keep", t], cwd=repo, check=True)
+    return ctrl, run, repo, plain, root, middle, t, approved
+
+
+def test_a_repair_that_ends_on_a_reviewed_head_is_refused_with_a_way_out(tmp_path, keys):
+    ctrl, run, repo, _, root, middle, t, _ = _approved_then_moved_back(tmp_path, keys)
+    refused = _refusal("review_head_already_reviewed", _record, ctrl, repo, middle, t, "back-to-t")
+    assert "record-repair" in refused.required_action and "on top" in refused.required_action
+    assert ctrl.get_feature(REPAIR_FID)["qa_state"] == "DEFECTS_FOUND"  # the repair is not used up
+    on_top = _commit(repo, "on top\n")
+    _record(ctrl, repo, middle, on_top, "on-top")
+    _to_targeted_review(ctrl, run, "top")
+    _verify(ctrl, on_top, _sign(keys, root, ctrl, on_top, passed=True), key="t3")
+    assert ctrl.get_feature(REPAIR_FID)["qa_state"] == "APPROVED"
+
+
+def test_a_stored_targeted_approval_is_not_recorded_again(tmp_path, keys):
+    """The repair back to T was recorded while no signature was demanded (or by the earlier version)."""
+    ctrl, run, repo, plain, root, middle, t, approved = _approved_then_moved_back(tmp_path, keys)
+    ctrl.root = plain
+    _record(ctrl, repo, middle, t, "back-to-t")
+    ctrl.root = root
+    _to_targeted_review(ctrl, run, "again")
+    for passed, signature in ((True, approved), (False, _sign(keys, root, ctrl, t, passed=False))):
+        refused = _refusal("review_head_already_reviewed", _verify, ctrl, t, signature, passed=passed,
+                           key=f"replay-{passed}")
+        assert "merge the pull request by hand" in refused.required_action
+    assert ctrl.get_feature(REPAIR_FID)["qa_state"] == "TARGETED_REVIEW"
+
+
+def test_the_cli_takes_the_findings_of_a_failed_targeted_verification(targeted, tmp_path, monkeypatch, keys, capsys):
+    db, ctrl, head = targeted
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"))
+    monkeypatch.chdir(root)
+    module = _controller()
+    monkeypatch.setattr(module, "Controller", functools.partial(module.Controller, supervisor=ATTESTING))
+    argv = ["--db", str(db), "verify-targeted", "--feature", REPAIR_FID, "--head-sha", head, "--reviewer",
+            "qa-judge", "--defects-json", json.dumps([D2]), "--idempotency-key", "cli-tar"]
+    capsys.readouterr()
+    assert controller_cli_main([*argv, "--print-payload"]) == 0
+    printed = capsys.readouterr().out.encode()
+    assert printed == _payload(root, ctrl, head, verdict="DEFECTS_FOUND", findings=[D2])
+    sigfile = tmp_path / "payload.sig"
+    sigfile.write_text(keys.sign(printed, "judge-key"), encoding="utf-8")
+    assert controller_cli_main([*argv, "--signature-file", str(sigfile)]) == 0
+    assert json.loads(capsys.readouterr().out)["defects"] == [D2]
+
+
+def test_an_older_signed_failure_takes_no_unsigned_defects(tmp_path, keys):
+    from test_belt_repair import _as_main_wrote_it
+    ctrl, run, repo = _waiting_for_first_targeted_review(tmp_path)
+    root = _demand(tmp_path, keys, ("qa-judge", "judge-key"), ctrl=ctrl)
+    one = ctrl.get_feature(REPAIR_FID)["head_sha"]
+    _verify(ctrl, one, _sign(keys, root, ctrl, one, passed=False), passed=False)
+    two = _commit(repo, "second repair\n")
+    _as_main_wrote_it(ctrl)
+    _refusal("unknown_repair_defect", ctrl.record_repair, REPAIR_FID, old_head_sha=one, new_head_sha=two,
+             repair_diff="d", affected_paths=["repair.txt"], cited_defects=["D2"], defects=[D2],
+             idempotency_key="r2")
