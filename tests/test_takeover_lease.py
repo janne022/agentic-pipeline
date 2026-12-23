@@ -407,6 +407,13 @@ def test_the_supervisor_states_that_a_refused_start_left_nothing(tmp_path, lease
         assert refused.value.no_process_remains is True
 
 
+def test_the_supervisor_states_that_a_failed_chdir_left_nothing(tmp_path):
+    with ps.ProcessSupervisor() as supervisor:
+        with pytest.raises(FileNotFoundError) as refused:
+            supervisor.spawn("lease-a", ["true"], cwd=str(tmp_path / "gone"))
+        assert refused.value.no_process_remains is True
+
+
 def test_an_unavailable_supervisor_states_that_it_started_nothing(tmp_path):
     supervisor = ps.ProcessSupervisor()
     supervisor.close()
