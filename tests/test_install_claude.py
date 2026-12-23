@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -76,7 +77,7 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert "review it and commit as .apipe/pipeline.yaml" in out
     settings = json.loads((target / ".claude" / "settings.json").read_text())
     entry = settings["hooks"]["PreToolUse"][0]
-    assert entry["matcher"] == "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit"
+    assert entry["matcher"] == "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task"
     assert "agentic_pipeline.guard_hook" in entry["hooks"][0]["command"]
     assert str(guard_hook.pipeline_root()) not in entry["hooks"][0]["command"]
     assert "uv run" not in entry["hooks"][0]["command"]
@@ -352,6 +353,55 @@ def test_installed_hook_blocks_push_to_main_and_allows_harmless(target):
     assert blocked.stderr.strip()
     assert _run_hook(target, "ls").returncode == 0
     assert _run_hook(target, "git push origin main", PIPELINE_GUARD_DISABLE="1").returncode == 0
+
+
+def test_hook_matcher_names_every_tool_the_guard_judges():
+    judged = {"Bash", "PowerShell"} | guard_hook.WRITE_TOOLS | guard_hook.SPAWN_TOOLS
+    assert set(install_claude.HOOK_MATCHER.split("|")) == judged
+
+
+def _spawn_through_installed_hook(target: Path, tool: str, role: str, **extra: str):
+    entry = json.loads((target / ".claude" / "settings.json").read_text())[
+        "hooks"]["PreToolUse"][0]
+    assert re.fullmatch(entry["matcher"], tool), f"{entry['matcher']!r} does not match {tool}"
+    payload = {"tool_name": tool, "tool_input": {"subagent_type": role, "prompt": "x"},
+               "cwd": str(target), **extra}
+    env = {k: v for k, v in os.environ.items() if k != "PIPELINE_GUARD_DISABLE"}  # g0:allow:secrets #809 env var name, not a credential
+    env.update(PYTHONPATH=str(SRC), CLAUDE_PROJECT_DIR=str(target))
+    return subprocess.run(_hook_argv(target), input=json.dumps(payload), text=True,
+                          capture_output=True, cwd=target, env=env, timeout=120)
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task"])
+def test_installed_hook_judges_a_main_session_spawn(target, tool):
+    assert install(target) == 0
+    refused = _spawn_through_installed_hook(target, tool, "general-purpose")
+    assert refused.returncode == 2, refused.stderr
+    assert "may only spawn" in refused.stderr
+    allowed = _spawn_through_installed_hook(target, tool, "backend-worker")
+    assert allowed.returncode == 0, allowed.stderr
+    inner = _spawn_through_installed_hook(target, tool, "general-purpose", agent_id="abc")
+    assert inner.returncode == 0, inner.stderr
+
+
+def test_doctor_flags_the_old_matcher_and_force_keeps_the_users_hook(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    assert install(target) == 0
+    path = target / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = LEGACY_MATCHER
+    data["hooks"]["PreToolUse"].append(UNRELATED)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "matcher is outdated" in out and "apipe install claude --force" in out
+    assert install(target) == 1  # differing guard entry needs --force
+    assert install(target, "--force") == 0
+    assert _settings(target)["hooks"]["PreToolUse"] == [
+        install_claude.hook_entry("checkout"), UNRELATED]
+    assert doctor(target) == 0
 
 
 def test_target_cannot_shadow_the_guard_with_its_own_module(target):

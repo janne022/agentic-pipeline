@@ -19,7 +19,8 @@ Main-thread fence (#311): before the adapter runs, ``main_thread_fence`` refuses
 (exit 2) a main-session ``Write``/``Edit``/``MultiEdit``/``NotebookEdit`` inside
 the project work tree (rule W) and a main-session ``Agent``/``Task`` spawn of
 anything but the pipeline roles, the read-only built-ins and ``impeccable-*``
-(rule S). The main session is a call without ``agent_id``; a session started
+(rule S). That list is fixed: roles a target adds under ``roles:`` and agents it
+defines itself are refused. The main session is a call without ``agent_id``; a session started
 with ``--agent`` or the ``agent`` setting carries that agent's name as
 ``agent_type`` and is still the main session. Rule W lets a main session whose
 ``agent_type`` is a worker role (``WORKER_ROLES``, as the belt starts it with
@@ -29,8 +30,9 @@ fenced, and rule S is unchanged. Accepted gap: an owner who starts
 ``.apipe/pipeline.yaml`` ``claude: {main_thread_writes: allow}`` opts out; an
 unreadable manifest keeps the fence on. The fence fails closed when git
 cannot answer (missing, timeout, any error other than "not a git repository")
-or stdin cannot be read; "not a git work tree" still allows. Rule S only takes effect once the
-installed hook matcher includes ``Agent``.
+or stdin cannot be read; "not a git work tree" still allows. Rule S needs a hook matcher that
+names ``SPAWN_TOOLS``: ``install_claude.HOOK_MATCHER`` does, and ``apipe install doctor``
+reports an older entry.
 
 Accepted gap: Bash/PowerShell writes by the main thread (sed, heredocs,
 scripts) are not fenced; a pattern guard cannot reliably tell a write from a

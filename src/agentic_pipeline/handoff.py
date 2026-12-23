@@ -75,7 +75,7 @@ def _refusals(repo: Path) -> list[dict]:
                 rid = e.get("rule_id")
                 if not isinstance(rid, str) or not rid:
                     continue
-                shape = e.get("command_shape")
+                shape = e.get("shape")
                 shape = shape if isinstance(shape, str) else "?"
                 counts.setdefault(rid, Counter())[shape[:MAX_SHAPE_CHARS]] += 1
     out = [
