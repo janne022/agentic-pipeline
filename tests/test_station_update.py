@@ -183,6 +183,26 @@ def test_apply_outside_session_runs_install(station, tmp_path, monkeypatch):
     assert len(ran) == 1
 
 
+def test_apply_keeps_the_targets_own_skill(station, target, monkeypatch, capsys):
+    """`apipe update --apply` runs `install claude --force`: a skill of the user's stays (#335)."""
+    monkeypatch.setattr(install_claude, "build_snapshot", lambda _target: None)
+    mine = target / ".claude" / "skills" / "testing-unit" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"mine\n")
+    real_run = subprocess.run
+
+    def run(argv, *a, **kw):
+        if list(argv[:2]) != ["uv", "run"]:
+            return real_run(argv, *a, **kw)
+        return subprocess.CompletedProcess(argv, main(list(argv[argv.index("apipe") + 1:])))
+
+    monkeypatch.setattr(su.subprocess, "run", run)
+    assert up("--station", str(station), "--target", str(target), "--apply") == 0
+    assert mine.read_bytes() == b"mine\n"
+    assert "kept your own .claude/skills/testing-unit (SKILL.md)" in capsys.readouterr().out
+    assert (target / ".claude" / "skills" / "pipeline-init" / "SKILL.md").is_file()
+
+
 # station.json: written by install, compared by doctor
 
 @pytest.fixture
@@ -198,7 +218,7 @@ def target(tmp_path, monkeypatch) -> Path:
 def test_install_writes_station_json_and_doctor_compares(target, station, capsys):
     assert install_claude.install(target, root=REAL_ROOT) == 0
     rec = json.loads((target / ".apipe" / "station.json").read_text())
-    assert list(rec) == ["version", "commit", "channel", "source", "installed_at"]
+    assert list(rec) == ["version", "commit", "channel", "source", "installed_at", "skills"]
     assert rec["source"] == "checkout"
     assert rec["version"] == su.station_version(REAL_ROOT)
     capsys.readouterr()

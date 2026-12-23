@@ -46,7 +46,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `decisions list` | List decision records. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `decisions set` | Write a decision record beside its feature. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `deps scan` | Verify dependency decision records offline. | default |  |
-| `docs agents` | Generate AGENTS.md per service. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `docs agents` | Generate AGENTS.md per service. | default |  |
 | `ext` | Manage pipeline extensions. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `features readme` | Check or rewrite the generated feature list in README.md. | checkout-only |  |
 | `findings` | Pattern report over harvested qa-judge review findings. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
@@ -170,19 +170,19 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 
 | Feature | What it does | Reach | Notes |
 | --- | --- | --- | --- |
-| `abstraction-and-evaluation` | First-party skill abstraction-and-evaluation. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `abstraction-and-evaluation` | First-party skill abstraction-and-evaluation. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
 | `animate` | Vendored design skill animate. | opt-in (`--design`) |  |
 | `animation-performance` | Vendored design skill animation-performance. | opt-in (`--design`) |  |
 | `animation-vocabulary` | Vendored design skill animation-vocabulary. | opt-in (`--design`) |  |
 | `apple-design` | Vendored design skill apple-design. | opt-in (`--design`) |  |
 | `break-ui` | Vendored design skill break-ui. | opt-in (`--design`) |  |
 | `choreograph` | Vendored design skill choreograph. | opt-in (`--design`) |  |
-| `clean-architecture` | First-party skill clean-architecture. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `doc-index` | First-party skill doc-index. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `clean-architecture` | First-party skill clean-architecture. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `doc-index` | First-party skill doc-index. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
 | `emil-design-eng` | Vendored design skill emil-design-eng. | opt-in (`--design`) |  |
 | `find-animation-opportunities` | Vendored design skill find-animation-opportunities. | opt-in (`--design`) |  |
-| `frontend-inspiration-sources` | First-party skill frontend-inspiration-sources. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `frontend-ux` | First-party skill frontend-ux. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `frontend-inspiration-sources` | First-party skill frontend-inspiration-sources. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `frontend-ux` | First-party skill frontend-ux. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
 | `gatekeeper` | Kanban-driven skill gatekeeper. | hermes-only |  |
 | `gestures` | Vendored design skill gestures. | opt-in (`--design`) |  |
 | `impeccable` | Vendored design skill impeccable. | opt-in (`--design`) |  |
@@ -190,26 +190,26 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `learn-taste` | Vendored design skill learn-taste. | opt-in (`--design`) |  |
 | `mobile-native` | Vendored design skill mobile-native. | opt-in (`--design`) |  |
 | `pick-ui-library` | Vendored design skill pick-ui-library. | opt-in (`--design`) |  |
-| `pipeline-init` | First-party skill pipeline-init. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `pipeline-init` | First-party skill pipeline-init. | default |  |
 | `pipeline-intake` | Kanban-driven skill pipeline-intake. | hermes-only |  |
 | `pipeline-worker` | Kanban-driven skill pipeline-worker. | hermes-only |  |
 | `remove-animations` | Vendored design skill remove-animations. | opt-in (`--design`) |  |
-| `repo-graph` | First-party skill repo-graph. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `repo-graph` | First-party skill repo-graph. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
 | `review-animations` | Vendored design skill review-animations. | opt-in (`--design`) |  |
-| `systems-under-the-hood` | First-party skill systems-under-the-hood. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-accessibility` | First-party skill testing-accessibility. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-bdd-acceptance` | First-party skill testing-bdd-acceptance. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-browser-e2e` | First-party skill testing-browser-e2e. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-concurrency` | First-party skill testing-concurrency. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-foundations` | First-party skill testing-foundations. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-infrastructure-experiment` | First-party skill testing-infrastructure-experiment. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-integration` | First-party skill testing-integration. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-model-checking` | First-party skill testing-model-checking. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-property-based` | First-party skill testing-property-based. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-recovery` | First-party skill testing-recovery. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-security` | First-party skill testing-security. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-unit` | First-party skill testing-unit. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
-| `testing-visual-regression` | First-party skill testing-visual-regression. | checkout-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `systems-under-the-hood` | First-party skill systems-under-the-hood. | checkout-only | [#766](https://github.com/janne022/agentic-pipeline/issues/766) |
+| `testing-accessibility` | First-party skill testing-accessibility. | default |  |
+| `testing-bdd-acceptance` | First-party skill testing-bdd-acceptance. | default |  |
+| `testing-browser-e2e` | First-party skill testing-browser-e2e. | default |  |
+| `testing-concurrency` | First-party skill testing-concurrency. | default |  |
+| `testing-foundations` | First-party skill testing-foundations. | default |  |
+| `testing-infrastructure-experiment` | First-party skill testing-infrastructure-experiment. | default |  |
+| `testing-integration` | First-party skill testing-integration. | default |  |
+| `testing-model-checking` | First-party skill testing-model-checking. | default |  |
+| `testing-property-based` | First-party skill testing-property-based. | default |  |
+| `testing-recovery` | First-party skill testing-recovery. | default |  |
+| `testing-security` | First-party skill testing-security. | default |  |
+| `testing-unit` | First-party skill testing-unit. | default |  |
+| `testing-visual-regression` | First-party skill testing-visual-regression. | default |  |
 
 </details>
 <!-- features:end -->
