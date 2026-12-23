@@ -7,9 +7,9 @@ covers:
   - src/agentic_pipeline/tickets.py
   - src/agentic_pipeline/tournaments.py
 file_hashes:
-  - 2c1a8f334e1b src/agentic_pipeline/tickets.py
+  - 7ba57afcdfae src/agentic_pipeline/tickets.py
   - 35c1740ce6be src/agentic_pipeline/tournaments.py
-fingerprint: sha256:2ac8703d6b8b52f413be62f6276d5d373a486b2bca02d5bd6d96d4e27bf7e930
+fingerprint: sha256:5a4aa3bda0f0ed9c95cf0c0ef695036a1eaf77227353df0367dbc8fb97a45b1d
 ---
 
 # Tickets: elephant and goldfish
