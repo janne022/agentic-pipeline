@@ -138,7 +138,10 @@ Rules the validator enforces:
 - **Ports and extensions.** Ports are `worker`, `verifier`, `ci`, `qa`,
   `merge`; a value is `<extension-name>:<Attr>` naming a declared extension
   (`package:` or `path: .apipe/extensions/<dir>` with an `extension.yaml` whose
-  `api_version` is 1 and `name` equals the directory name).
+  `api_version` is 1 and `name` equals the directory name). A `ci` port that
+  answers `failed` also gives `required_failures`, a list of
+  `{name, conclusion, url}`; without a `conclusion` of `failure` in it the run
+  stops and starts no worker (#756).
 
 ## Known limitations
 

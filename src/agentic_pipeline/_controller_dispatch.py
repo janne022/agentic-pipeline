@@ -95,6 +95,30 @@ def _require_repair_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> 
                               category="ACCEPTANCE_GAP", retryable=False)
 
 
+def _require_ci_fix_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> None:
+    """Refuse a CI fix lease unless the latest CI result recorded for the current head is FAILED, no review has
+    started and every milestone is verified on that head (#756)."""
+    def refuse(path: str, expected: str, actual: Any) -> ControllerError:
+        return ControllerError("ci_fix_not_eligible", path, expected, actual, category="ACCEPTANCE_GAP",
+                               retryable=False)
+
+    if feature["qa_state"] != "NOT_REQUESTED":
+        raise refuse("$.qa_state", "no review of this feature yet", feature["qa_state"])
+    if feature["ci_state"] != "FAILED":
+        raise refuse("$.ci_state", "FAILED", feature["ci_state"])
+    rows = conn.execute(
+        "SELECT source_head_sha, details_json FROM journal_events WHERE feature_id = ? "
+        "AND event_type = 'CI_NOTIFICATION_PROCESSED' ORDER BY seq DESC",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        (feature["feature_id"],))
+    latest = next((r for r in rows if not json.loads(r["details_json"]).get("ignored")), None)
+    if (latest is None or latest["source_head_sha"] != feature["head_sha"]
+            or json.loads(latest["details_json"]).get("ci_state") != "FAILED"):
+        raise refuse("$.ci_state", "a FAILED CI result recorded on the current head", None)
+    from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
+    if not _hub._milestone_evidence_current(conn, feature, feature["head_sha"]):
+        raise refuse("$.milestones", "every milestone verified on the current head", None)
+
+
 def _due_leases(conn: sqlite3.Connection, reading: lease_clock.Reading) -> list[sqlite3.Row]:
     """The ACTIVE leases whose lifetime is over at ``reading`` (#753)."""
     return [r for r in conn.execute("SELECT * FROM leases WHERE status = 'ACTIVE'").fetchall()
@@ -284,12 +308,17 @@ class _DispatchMixin:
         ttl_seconds: int = 1800,
         idempotency_key: str,
         repair: bool = False,
+        ci_fix: bool = False,
     ) -> dict[str, Any]:
         """Lease a milestone to one worker.
 
         ``repair=True`` (#746) is the only way to lease a VERIFIED milestone: the feature must be QA_DEFECTS with
         recorded defects and the repair budget unused. The feature stays QA_DEFECTS and its head is unchanged, so
         ``record_repair`` still applies once the lease is released.
+
+        ``ci_fix=True`` (#756) leases a VERIFIED milestone after failed CI on the current head, before any review.
+        The result goes through ``request_milestone_verification`` like any worker's: a new head invalidates the old
+        head's evidence, so every milestone is verified again and CI is observed again.
         """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ControllerError("invalid_worker_id", "$.worker_id", "nonempty string", worker_id)
@@ -302,6 +331,7 @@ class _DispatchMixin:
             "worker_id": worker_id.strip(),
             "run_id": run_id.strip(),
             **({"repair": True} if repair else {}),
+            **({"ci_fix": True} if ci_fix else {}),
         }
         self.expire_leases()
         with self._connect() as conn:
@@ -326,16 +356,19 @@ class _DispatchMixin:
                     return cached
                 f_row = self._require_feature_row(conn, feature_id)
                 self._require_revision(f_row, expected_revision)
-                allowed = {"QA_DEFECTS"} if repair else {"READY", "ACTIVE", "QA_DEFECTS"}
+                if repair:
+                    allowed, named = {"QA_DEFECTS"}, "QA_DEFECTS"
+                elif ci_fix:
+                    allowed, named = {"INTEGRATION_READY", "ACTIVE"}, "INTEGRATION_READY or ACTIVE"
+                else:
+                    allowed, named = {"READY", "ACTIVE", "QA_DEFECTS"}, "READY, ACTIVE, or QA_DEFECTS"
                 if f_row["feature_state"] not in allowed:
-                    raise ControllerError(
-                        "illegal_feature_transition",
-                        "$.feature_state",
-                        "QA_DEFECTS" if repair else "READY, ACTIVE, or QA_DEFECTS",
-                        f_row["feature_state"],
-                    )
+                    raise ControllerError("illegal_feature_transition", "$.feature_state", named,
+                                          f_row["feature_state"])
                 if repair:
                     _require_repair_eligible(conn, f_row)
+                if ci_fix:
+                    _require_ci_fix_eligible(conn, f_row)
                 self._require_worktree_available(conn, f_row["canonical_worktree"])  # no owner exemption: a second lease is a second writer
                 self._require_no_verification_reservation(conn, f_row["canonical_worktree"])
                 m_row = conn.execute(
@@ -346,13 +379,16 @@ class _DispatchMixin:
                     raise ControllerError("milestone_not_found", "$.milestone_id", "existing milestone", milestone_id)
                 if repair:
                     leasable = m_row["state"] in {"VERIFIED", "CHECKPOINTED"}
+                elif ci_fix:
+                    leasable = m_row["state"] == "VERIFIED"
                 else:
                     leasable = can_transition_milestone(m_row["state"], "LEASED") or m_row["state"] == "CHECKPOINTED"
                 if not leasable:
                     raise ControllerError(
                         "illegal_milestone_transition",
                         "$.milestone.state",
-                        "VERIFIED or CHECKPOINTED" if repair else "QUEUED, CHECKPOINTED, or FAILED_RETRYABLE",
+                        "VERIFIED or CHECKPOINTED" if repair else
+                        "VERIFIED" if ci_fix else "QUEUED, CHECKPOINTED, or FAILED_RETRYABLE",
                         m_row["state"],
                     )
                 self._require_verified_dependencies(conn, feature_id, m_row)
@@ -420,6 +456,7 @@ class _DispatchMixin:
                     "acquired_at": now,
                     "expires_at": now + lifetime,
                     **({"repair": True} if repair else {}),
+                    **({"ci_fix": True} if ci_fix else {}),
                 }
                 res = {"lease": lease_obj, "state": state}
                 self._append_journal(
