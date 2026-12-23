@@ -127,18 +127,50 @@ def _runs_text(call: ast.Call) -> bool:
             or any(k.arg == "shell" for k in call.keywords))
 
 
+def _is_program(value: ast.AST) -> bool:
+    """``GH = "gh"``, ``exe = shutil.which("gh")``."""
+    return _which_gh(value) or (isinstance(value, ast.Constant) and value.value == "gh")
+
+
+def _which_other(node: ast.AST) -> bool:
+    """``shutil.which`` of a program that is written out and is not ``gh``."""
+    if not (isinstance(node, ast.Call) and _dotted(node.func) == "shutil.which" and node.args):
+        return False
+    program = getattr(node.args[0], "value", None)
+    return isinstance(program, str) and program not in ("gh", "gh.exe")
+
+
+def _other_programs(tree: ast.AST) -> set[int]:
+    """ids of the lists and tuples led by a name that their own function takes from another program.
+
+    The module scope sees the names of every function; ``path`` for ``claude`` in one is not ``path`` for
+    ``gh`` in another. A name that the function also takes from ``gh`` is not left out.
+    """
+    other: set[int] = set()
+    for function in _functions(tree):
+        nodes = list(ast.walk(function))
+        names = set()
+        for assign in (n for n in nodes if isinstance(n, ast.Assign)):
+            for target in assign.targets:
+                pairs = (zip(target.elts, assign.value.elts, strict=False)
+                         if isinstance(target, ast.Tuple) and isinstance(assign.value, ast.Tuple)
+                         else [(target, assign.value)])
+                names |= {t.id for t, value in pairs if isinstance(t, ast.Name) and _which_other(value)}
+        names -= _assigned(nodes, _is_program)
+        other |= {id(n) for n in nodes if isinstance(n, (ast.List, ast.Tuple)) and n.elts
+                  and isinstance(n.elts[0], ast.Name) and n.elts[0].id in names}
+    return other
+
+
 def _sites(source: str) -> dict[str, list[ast.Call | None]]:
     """function name -> the call that receives each ``gh`` command in it (None: no call found)."""
     tree = ast.parse(source)
     found: dict[str, list[ast.Call | None]] = {}
-    inner: set[int] = set()
+    inner: set[int] = _other_programs(tree)
     scopes = [(f.name, f) for f in _functions(tree)] + [("<module>", tree)]
     for name, scope in scopes:
         nodes = list(ast.walk(scope))
-        def is_program(value):  # GH = "gh", exe = shutil.which("gh")
-            return _which_gh(value) or (isinstance(value, ast.Constant) and value.value == "gh")
-
-        gh_paths = _assigned(nodes, is_program) | _assigned(tree.body, is_program)
+        gh_paths = _assigned(nodes, _is_program) | _assigned(tree.body, _is_program)
         texts = _assigned(nodes, _says_gh) | _assigned(tree.body, _says_gh)
         calls = [n for n in nodes if isinstance(n, ast.Call)]
         inner |= {id(side) for n in nodes if isinstance(n, ast.Compare)  # argv == ["gh"] runs nothing
@@ -215,6 +247,25 @@ def test_every_gh_call_site_has_a_timeout():
 def test_the_inventory_catches_a_call_without_a_timeout(body):
     source = f'GH = "gh"\ndef f():\n    {body}\n'
     assert _problems({"a.py": source}, {}, {})
+
+
+@pytest.mark.parametrize("source", [
+    'subprocess.run(["gh", "x"])\n',
+    'exe = shutil.which("gh")\nsubprocess.run([exe, "x"])\n',
+    # one function's ``exe`` for another program does not hide a gh ``exe`` at module level or in another function
+    'exe = shutil.which("gh")\nsubprocess.run([exe])\ndef f():\n    exe = shutil.which("claude")\n',
+    'def f():\n    exe = shutil.which("claude")\ndef g():\n    exe = shutil.which("gh")\n    subprocess.run([exe])\n',
+    'def f():\n    exe = shutil.which("claude")\n    exe = shutil.which("gh")\n    subprocess.run([exe])\n',
+    'def f():\n    exe = shutil.which("gh")\n    g(exe)\ndef g(exe):\n    subprocess.run([exe])\n',
+])
+def test_the_inventory_catches_a_gh_call_beside_other_programs(source):
+    assert _problems({"a.py": source}, {}, {})
+
+
+def test_the_inventory_keeps_the_names_of_another_program_apart():
+    source = ('def f(run):\n    path = shutil.which("gh")\n    run([path])\n'
+              'def g(run):\n    path, found = shutil.which("claude"), "none"\n    run([path, "--version"])\n')
+    assert list(_sites(source)) == ["f"]
 
 
 @pytest.mark.parametrize("body", [
