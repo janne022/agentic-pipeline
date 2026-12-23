@@ -18,7 +18,7 @@ Each iteration re-reads ``get_feature`` and picks the next action from the
     CI admitted (ci_state SUCCESS)                        -> request_final_qa, then review
     QA_READY                                              -> qa.review -> record_review_verdict
     QA_APPROVED                                           -> merge decision (read-only) -> done
-    QA_DEFECTS                                            -> one repair worker -> record_repair
+    QA_DEFECTS                                            -> repair worker -> record_repair
     qa_state TARGETED_REVIEW                              -> re-verify every milestone, CI, targeted review
     otherwise                                             -> schedule, quota, route, lease, work
 
@@ -48,11 +48,12 @@ read; until GitHub shows the commit on a PR of the branch nothing goes to CI adm
 
 Repair (#746)
 -------------
-The controller allows one bounded repair round. The repair worker runs under a repair lease
+The controller allows ``MAX_REPAIRS`` (2) repairs per contract (#823). The repair worker runs under a repair lease
 (``acquire_lease(..., repair=True)``) in the feature's worktree; a pushed new head on the same PR is recorded with
 ``record_repair``, every milestone is verified again, CI is observed on the new head and the original reviewer's
-verdict is recorded with ``record_targeted_verification`` (never ``request_final_qa``). A worker that ends without
-a pushed new head is started once more (#684), then the run stops.
+verdict is recorded with ``record_targeted_verification`` (never ``request_final_qa``). A targeted review that
+finds defects journals them, and while a round is left the next repair answers those; every step runs again on its
+new head. A worker that ends without a pushed new head is started once more (#684), then the run stops.
 
 Stops (typed; each prints ``needed:`` and ``resume:``)
 ------------------------------------------------------
@@ -62,8 +63,7 @@ reason                 trigger
 product_direction      direction required and not ``approved``
 owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/CANCELLED,
                        a ``decision_required`` that is not a spec ambiguity, an unknown
-                       feature state, defects again after the targeted review (the repair budget is
-                       spent), a repaired head that fails verification or CI, a second schedule that
+                       feature state, defects again with both repair rounds spent, a repaired head that fails verification or CI, a second schedule that
                        returns nothing on an unchanged feature, a required check that did not run to a failure
                        (cancelled without a failed step, timed out, skipped, ...), failed CI that names no required check, failed CI after
                        the QA repair, a worktree left off the head by a CI fix run, a worker's or repair worker's lease that is
@@ -131,7 +131,7 @@ from . import agent_render, ci_events, testing_contracts, verify_sequence
 from .belt_git import git_review_base, git_review_diff, git_untracked
 from .belt_prompt import ReviewPromptTooLarge, review_prompt, worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
-from .controller import Controller, ControllerError, demanding_roots
+from .controller import MAX_REPAIRS, Controller, ControllerError, demanding_roots
 from .mergeprovenance import ControllerReview
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
@@ -961,17 +961,31 @@ class Belt:
                           {"code": exc.code, "category": exc.category})
 
     def _repair(self, f: dict) -> RunResult | None:
-        """One bounded repair of the recorded defects, then ``record_repair``; the controller holds the budget."""
+        """A bounded repair of the latest recorded defects, then ``record_repair``; the controller holds the budget."""
         head, contract = f["head_sha"], f.get("contract_sha256")
         events = [e for e in self.ctl.list_events(self.fid) if e.get("contract_hash") == contract]
-        found = [e for e in events
-                 if e["event_type"] == "SUBSTANTIVE_DEFECT_RECORDED"]  # g0:allow:secrets public journal event name
-        if any(e["event_type"] == "REPAIR_RECORDED" for e in events) or f["counters"]["source_repair_rounds"] > 1:
-            defects = self.st.get("targeted_defects") or (found[-1]["details"].get("defects") if found else [])
-            return self._defects_stop("QA found defects again after the repair; the one bounded repair round is spent",
-                                      defects or [])
-        here = [e for e in found if e.get("source_head_sha") == head]
-        defects = (here[-1]["details"].get("defects") if here else None) or []
+        found = [e for e in events if e["event_type"] in (
+            "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")]  # g0:allow:secrets public journal event names
+        repairs = sum(e["event_type"] == "REPAIR_RECORDED" for e in events)
+        here = next((e for e in reversed(found) if e.get("source_head_sha") == head), None)
+        if repairs >= MAX_REPAIRS or f["counters"]["source_repair_rounds"] > MAX_REPAIRS:
+            latest = (here or (found[-1] if found else {})).get("details", {}).get("defects")
+            return self._defects_stop(
+                f"QA found defects again after the repair; the {MAX_REPAIRS} bounded repair rounds are spent",
+                latest or self.st.get("targeted_defects") or [])
+        rep = self.st.get("repair") or {}
+        mine = rep.get("head") == head and rep.get("repairs", 0) == repairs  # a head can come back after a repair
+        defects = here["details"].get("defects") if here else None
+        # #823: a failed targeted review an earlier version recorded has its defects in this belt's file only; they
+        # count only for the head that this belt's own repair produced, and never where verdicts are signed.
+        older = bool(here) and here["event_type"] != "SUBSTANTIVE_DEFECT_RECORDED" and "defects" not in here["details"]  # g0:allow:secrets public journal event name
+        if older:
+            signed = demanding_roots("targeted_verification", root=getattr(self.ctl, "root", None),
+                                     worktree=f.get("canonical_worktree"))
+            kept = rep.get("defects") if mine else (
+                self.st.get("targeted_defects") if rep.get("new_head") == head else None)
+            defects = None if signed else kept
+        defects = defects or []
         refs = _defect_refs(defects)
         if not refs:
             return self._defects_stop(f"the feature is QA_DEFECTS but no citable defect is recorded on head {head}",
@@ -980,9 +994,9 @@ class Belt:
         if pr is None:
             return self._no_pr()
         self.st["pr_number"] = int(pr)
-        rep = self.st.get("repair")
-        if not rep or rep.get("head") != head:
-            rep = self.st["repair"] = {"head": head, "tries": 0}
+        if not mine:
+            rep = {"head": head, "tries": 0, "repairs": repairs, **({"defects": defects} if older else {})}
+        self.st["repair"] = rep
         self._save()
         leased = next((m for m in _milestones(f) if m.get("active_lease_id")), None)
         if leased is not None:
@@ -1126,11 +1140,14 @@ class Belt:
 
     def _record_repair(self, rep: dict, refs: list[str]) -> RunResult | None:
         f = self.ctl.get_feature(self.fid)
+        again = (rep["repairs"],) if rep.get("repairs") else ()  # the first keeps the key earlier versions used
         try:
             self.ctl.record_repair(
                 self.fid, old_head_sha=rep["head"], new_head_sha=rep["new_head"],
                 repair_diff=f"belt repair run {rep['run_id']}", affected_paths=rep["paths"], cited_defects=refs,
-                expected_revision=f["revision"], idempotency_key=self._key("repair", rep["head"], rep["new_head"]))
+                defects=rep.get("defects"),  # #823: only for an earlier version's record, which holds none
+                expected_revision=f["revision"],
+                idempotency_key=self._key("repair", rep["head"], rep["new_head"], *again))
         except ControllerError as exc:
             return self._refused("the repair", None, exc)
         return None
@@ -1139,7 +1156,8 @@ class Belt:
         """The stop, if any, that the failures recorded on the repaired head demand before (or after) verifying.
 
         Only infrastructure failures may be verified again, without a worker; the same one twice on the same head
-        is the #684 no-progress bound. Anything else spends the repair round."""
+        is the #684 no-progress bound. Anything else stops: only a targeted review with defects starts a further
+        repair."""
         head, ids = f["head_sha"], {m["id"] for m in milestones}
         rows = [r for r in self.ctl.failure_attempts(self.fid)
                 if r["milestone_id"] in ids and r["head_sha"] == head and not r.get("resolved_at")]
@@ -1147,7 +1165,7 @@ class Belt:
         if final:
             output = str(((self.st.get("dispatch") or {}).get("failure") or {}).get("output", ""))[:600]
             return self._stop("owner_decision", final["milestone_id"],
-                              f"the repaired head {head[:12]} failed verification; the repair round is spent: "
+                              f"the repaired head {head[:12]} failed verification; no further repair starts for that: "
                               f"{final['classification']} failure: {output}",
                               "read the failure, then decide: fix by hand and re-approve the contract, or cancel")
         last = rows[-1] if rows else None
@@ -1166,7 +1184,8 @@ class Belt:
         queued = [m for m in milestones if m["state"] == "QUEUED"]
         if broken:
             return self._stop("owner_decision", broken[0]["id"],
-                              f"the repaired head {f['head_sha'][:12]} failed verification; the repair round is spent",
+                              f"the repaired head {f['head_sha'][:12]} failed verification; no further repair starts "
+                              f"for that",
                               "read the failure, then decide: fix by hand and re-approve the contract, or cancel")
         if queued:
             stopped = self._repaired_head_stop(f, queued)
@@ -1494,7 +1513,7 @@ class Belt:
             + (f" (cancelled after step {_failed_step(c)!r} failed)" if _failed_step(c) else "")
             for c in failed[:20])
         if f.get("qa_state") != "NOT_REQUESTED":
-            spent = ("the QA repair round is spent and the targeted review accepts no further commit"
+            spent = ("the head came out of a QA repair and the targeted review accepts no commit but a repair's"
                      if f.get("qa_state") == "TARGETED_REVIEW" else f"qa_state is {f.get('qa_state')}")
             return self._stop(
                 "owner_decision", None,
@@ -1851,7 +1870,7 @@ class Belt:
             return None
         head = f["head_sha"]
         command = (f"apipe controller verify-targeted --feature {self.fid} --head-sha {head} --reviewer <original "
-                   f"reviewer> [--passed]" if targeted else
+                   f"reviewer> [--passed | --defects-json '<list>']" if targeted else
                    f"apipe controller record-review --feature {self.fid} --head-sha {head} --verdict <verdict> "
                    f"--reviewer <signer>") + " --idempotency-key <key>"
         return self._stop(
@@ -1883,6 +1902,7 @@ class Belt:
         try:
             self.ctl.record_targeted_verification(
                 self.fid, head_sha=head, reviewer=r.get("reviewer", "qa-judge"), passed=passed,
+                defects=None if passed else r.get("defects") or None,
                 expected_revision=f["revision"], idempotency_key=self._key("targeted", head, f["revision"]))
         except ControllerError as exc:
             return self._refused("the targeted verification", None, exc)

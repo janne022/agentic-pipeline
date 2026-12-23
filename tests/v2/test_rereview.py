@@ -156,7 +156,7 @@ def test_the_same_head_is_not_reviewed_again(tmp_path):
     _refused("qa_budget_exhausted", _review, ctrl, head, "again-2")
 
 
-def test_defects_in_the_new_review_get_the_one_repair_round(tmp_path, monkeypatch):
+def test_defects_in_the_new_review_get_a_repair_and_a_later_review_the_second(tmp_path, monkeypatch):
     ctrl, run, repo = _approved(tmp_path)
     head = _new_head(ctrl, run, repo, "h1")
     out = _review(ctrl, head, "defects", "DEFECTS_FOUND")
@@ -170,13 +170,21 @@ def test_defects_in_the_new_review_get_the_one_repair_round(tmp_path, monkeypatc
     ctrl.record_targeted_verification(FID, head_sha=fixed, reviewer="qa-judge", passed=True, idempotency_key="tar")
     assert _decision(ctrl, monkeypatch, fixed).decision == mergedecide.MERGEABLE
 
-    # a targeted approval can be replaced too; defects there find the repair round used
+    # a targeted approval can be replaced too; defects there get the second repair (#823, the bound was one)
     later = _new_head(ctrl, run, repo, "h2")
     _review(ctrl, later, "defects-2", "DEFECTS_FOUND")
     assert _counters(ctrl)["source_repair_rounds"] == 2
     newer = commit_change(repo, {"fix2.txt": "fixed\n"})
-    _refused("repair_budget_exhausted", ctrl.record_repair, FID, old_head_sha=later, new_head_sha=newer,
-             repair_diff="fix", affected_paths=["fix2.txt"], cited_defects=["D1"], idempotency_key="repair-2")
+    ctrl.record_repair(FID, old_head_sha=later, new_head_sha=newer, repair_diff="fix", affected_paths=["fix2.txt"],
+                       cited_defects=["D1"], idempotency_key="repair-2")
+    _verify_all(ctrl, run, "fix2")
+    _green_targeted(ctrl, newer)
+    ctrl.record_targeted_verification(FID, head_sha=newer, reviewer="qa-judge", passed=True, idempotency_key="tar-2")
+    assert _counters(ctrl)["source_repair_rounds"] == 2
+
+    # both further reviews of #763 are used too: no third review and so no third repair
+    last = _new_head(ctrl, run, repo, "h3")
+    _refused("qa_budget_exhausted", _review, ctrl, last, "defects-3", "DEFECTS_FOUND")
 
 
 def _green_targeted(ctrl, head):
@@ -186,15 +194,15 @@ def _green_targeted(ctrl, head):
     assert (f["feature_state"], f["qa_state"]) == ("QA_READY", "TARGETED_REVIEW")
 
 
-def test_a_used_repair_round_stays_used_on_a_new_head(tmp_path):
-    ctrl, run, repo = _approved_after_repair(tmp_path)
+def test_two_used_repair_rounds_stay_used_on_a_new_head(tmp_path):
+    ctrl, run, repo = _approved_after_repair(tmp_path, "DEFECTS_FOUND", "DEFECTS_FOUND", "APPROVED")
     assert ctrl.get_feature(FID)["feature_state"] == "QA_APPROVED"
     head = _new_head(ctrl, run, repo, "h1")
     _review(ctrl, head, "defects", "DEFECTS_FOUND")
     f = ctrl.get_feature(FID)
-    fixed = commit_change(repo, {"fix2.txt": "fixed\n"})
+    fixed = commit_change(repo, {"fix3.txt": "fixed\n"})
     _refused("repair_budget_exhausted", ctrl.record_repair, FID, old_head_sha=head, new_head_sha=fixed,
-             repair_diff="fix", affected_paths=["fix2.txt"], cited_defects=["D1"], idempotency_key="repair-2")
+             repair_diff="fix", affected_paths=["fix3.txt"], cited_defects=["D1"], idempotency_key="repair-2")
     mid = sorted(f["milestones"])[-1]
     _refused("repair_budget_exhausted", ctrl.acquire_lease, FID, mid, worker_id="w", run_id="r",
              expected_revision=f["revision"], idempotency_key="repair-lease", repair=True)

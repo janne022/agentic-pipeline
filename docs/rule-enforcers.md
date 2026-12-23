@@ -8,8 +8,8 @@ covers:
   - tests/test_rule_enforcers.py
 file_hashes:
   - 7fdd999666b1 src/agentic_pipeline/enforcers.py
-  - f0c2c7d3ebb7 tests/test_rule_enforcers.py
-fingerprint: sha256:7af20c74bb1d84c8ffde107f34d588a9fb0be4f04e682b3f2331c005c79ec105
+  - ccc6930976de tests/test_rule_enforcers.py
+fingerprint: sha256:60cd31e5e1335cce5f76c5b042ca974465cf6641c98346379071a71021cf5579
 ---
 
 # Rule to enforcer table
@@ -73,7 +73,8 @@ A unit of `AGENTS.md` is a rule when it is a list item (a line starting `- ` or
 `1. `, with its wrapped lines; a nested item is its own unit), or a sentence with
 an imperative marker (see `MARKER_RE` in the test). Headings and code fences are
 skipped. Every unit must hold a quote of a row below, of the guidance or of the
-exclusions.
+exclusions. Under a "Rules" heading (the managed block) every sentence, with or
+without a marker, must hold a quote of a row that names an enforcer.
 
 The limit of the check: it finds text, not meaning. A sentence in a paragraph
 that holds none of the marker words is not seen ("Sign your commits."), and the
@@ -106,42 +107,27 @@ these; a list item is always seen.
 | Gates `pr-checklist`, `decision-citation`; decisions: `.apipe/decisions.json`. | gate:pr-checklist<br>gate:decision-citation<br>ci:pr-checklist<br>ci:decision-citation<br>test:tests/test_decision_citation_gate.py::test_change_under_an_accepted_scope_without_a_citation_fails | the PR body headings and the citation of a decision whose scope the diff touches | https://github.com/janne022/agentic-pipeline/actions/runs/43536432324 (pr-checklist: missing headings)<br>https://github.com/janne022/agentic-pipeline/actions/runs/44903278148<br>https://github.com/janne022/agentic-pipeline/actions/runs/44860733027<br>https://github.com/janne022/agentic-pipeline/actions/runs/44685011283 |
 | Vendored code is excluded from the diff gates only through the `vendored:` list | test:tests/test_vendored_trees.py::test_vendored_skipped_nonvendored_still_flagged | the gates skip only listed trees | PR #534 (an escape through a forged path, fixed; not a catch) |
 | Never edit vendored files to add allow markers. | none:#475 | nothing; a gate on added markers in vendored directories is decided and still open in [#475](https://github.com/janne022/agentic-pipeline/issues/475) | none found |
-| Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`.<br>Never hand-edit the generated file. | test:tests/test_ci_workflow_runs_the_ladder.py::test_committed_workflow_is_exactly_what_the_generator_emits | a workflow that differs from the generator output; not the command or the env var | none found |
+| Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`. | test:tests/test_ci_workflow_runs_the_ladder.py::test_committed_workflow_is_exactly_what_the_generator_emits | a workflow that differs from the generator output; not the command or the env var | none found |
 | `qa-judge` is told to stay read-only, but it has Bash; no sandbox enforces it. | test:tests/test_agent_roles.py::test_reviewers_are_read_only | no write tool in the role; Bash is unrestricted, as the rule says | none found |
 | `unit` and `pr-checklist` are required on `main`, and every pipeline job must pass. | github:main-ruleset-required-unit | ruleset 23960963 requires `unit` and `pr-checklist` on `main`; other jobs may fail without blocking a merge | none found |
 | A green run counts only for the head SHA it ran on. | test:tests/test_ci_admission.py::test_receipt_for_a_different_head_is_refused | the controller's admission of a CI receipt; not a human merge | none found |
 | Issues labelled `triage` are the owner's drafts: agents may expand, review and comment on them when asked, but never plan or implement them until the owner removes the label.<br>`apipe ticket new` refuses such an issue. | code:src/agentic_pipeline/tickets.py::refuse_held_issue<br>test:tests/test_ticket_hold.py::test_hold_label_is_refused_and_leaves_no_file | `apipe ticket new` for the issue of `--issue` or of the ticket id; not planning or implementing without a ticket, and not when the labels cannot be read | none found |
 | `uv run apipe labels work` lists pickable issues. | test:tests/test_labels_hold.py::test_work_lists_open_issues_without_hold_labels | the listing | none found |
 | Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of `pyproject.toml`, checked by `tests/test_architecture.py` in the `unit` job. | test:tests/test_architecture.py::test_contract_holds<br>test:tests/test_architecture.py::test_the_layers_of_the_ticket_are_all_written_down<br>test:tests/test_architecture.py::test_banned_calls_fail<br>test:tests/test_lint.py::test_lint_matches_baseline<br>test:tests/test_types.py::test_types_match_baseline | ruff (S602/S604/S605) also flags `shell=True` repo-wide and mypy --strict checks the guard modules, `role_names`, `_controller_git` and `controller` (#600, #618), both as ratchets against a baseline that may only shrink; the guard stays standard library only and isolated, `repo_graph` is a library, entry points are not imported, the controller runs no subprocess outside `_controller_git`, no `os.system`, no `shell=True`; each exception names an issue | none found (new in #599, #600) |
-| Work in a worktree (for example under `.worktrees/`). | none:#475 | nothing | none found |
-| Push with `git push origin HEAD:refs/heads/<branch>` and open a PR. | hook:G-A<br>test:tests/test_claude_code_setup.py::test_hook_blocks_default_branch_and_ambiguous_pushes | the refusal of a push to `main` or without a refspec; not opening a PR | none found |
-| Never commit to or push `main`/`master`, and never push without an explicit refspec. | hook:G-A<br>github:main-ruleset-pull-request | push; the ruleset requires a PR on `main` (bypass actors not checked); a local commit on `main` is not blocked | none found |
-| It needs `## Requirements` and `## Acceptance`, and `## Decisions` citing each accepted decision (backticked key) whose scope the diff touches, or `none`. | gate:pr-checklist<br>gate:decision-citation<br>test:tests/test_prchecklist_supplychain.py::test_missing_acceptance_is_violation | the two headings and the citation; not the `## Decisions` heading itself | https://github.com/janne022/agentic-pipeline/actions/runs/44903278148 |
-| Run a gate locally with | none:#475 | nothing | none found |
-| An intentional finding gets a reviewed inline marker such as `# g0:allow:secrets <ref>`; do not weaken a gate. | none:#475 | nothing | none found |
-| Edit `.apipe/pipeline.yaml`, then regenerate `.github/workflows/pipeline.yml` with `apipe ci-template --repo .`. | test:tests/test_ci_workflow_runs_the_ladder.py::test_committed_workflow_is_exactly_what_the_generator_emits | drift between manifest and workflow | none found |
-| The agent that wrote a change does not approve it. | none:#475 | nothing | none found |
-| Before merge, run the `qa-judge` subagent on the PR's exact head SHA; it never writes to GitHub, the requesting session posts the verdict. | test:tests/test_agent_roles.py::test_reviewers_are_read_only | no write tool in the role; the run itself and the posting are not enforced | none found |
-| A finding blocks only if it is a regression against the base branch or breaks a guarantee the PR itself states. | none:#475 | nothing | none found |
-| At most 3 review rounds per PR.<br>If round 3 still requests changes, stop and put the remaining findings to the owner. | none:#475 | nothing | none found |
-| One concern per PR.<br>Keep refactors of security-sensitive code separate from features. | none:#475 | nothing | none found |
-| Acceptance items must be checkable<br>Open-ended investigation goes in a follow-up issue. | none:#475 | nothing | none found |
-| Base a PR on the default branch unless it truly needs another unmerged PR. | none:#475 | nothing | none found |
-| Use the code graph and decision tools. | none:#475 | nothing | none found |
-| Before changing or reviewing a symbol, use `graph_definition` to locate it | none:#475 | nothing | none found |
-| Before writing a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted decisions whose scope the diff touches. | gate:decision-citation | the citation in the PR body; not the lookup | https://github.com/janne022/agentic-pipeline/actions/runs/44903278148 |
-| If a tool reports no snapshot, say so and fall back to Grep | none:#475 | nothing | none found |
+| Never push `main`/`master`, and never push without an explicit refspec. | hook:G-A<br>test:tests/test_claude_code_setup.py::test_hook_blocks_default_branch_and_ambiguous_pushes<br>github:main-ruleset-pull-request | a push to `origin` from a shell tool; a push to another named remote is not refused; the ruleset requires a PR on `main` here (bypass actors not checked) | none found |
+| It needs `## Requirements` and `## Acceptance`, and `## Decisions` citing each accepted decision (backticked key) whose scope the diff touches. | gate:pr-checklist<br>gate:decision-citation<br>test:tests/test_prchecklist_supplychain.py::test_missing_acceptance_is_violation<br>test:tests/test_decision_citation_gate.py::test_change_under_an_accepted_scope_without_a_citation_fails | the two headings and the citation, in CI on a pull request | https://github.com/janne022/agentic-pipeline/actions/runs/44903278148 |
 
 ## Guidance
 
 Not rules: nothing enforces them, and they are kept because they help (#475,
 owner decision of 23 December 2026). `AGENTS.md` says "guidance" where each one
-stands, and the test fails when it does not.
+stands, or it stands under a "Guidance" heading, and the test fails when neither
+holds. A quote is never listed both here and under "Rules".
 
-The managed "Pipeline rules" block also holds text without an enforcer (merge
-bar, round limit, scope, shallow stacks and others). Its source is `RULES_BODY`
-in `src/agentic_pipeline/install_claude.py`, shipped to targets, and it is not
-reworded yet, so those rows stay under "Rules" with `none:#475`.
+The managed "Pipeline rules" block has a "Rules" and a "Guidance" part. Its
+source is `RULES_BODY` in `src/agentic_pipeline/install_claude.py`, shipped to
+targets, so "Rules" there holds only what an installed target refuses. Every
+sentence under "Rules" needs a row above with an enforcer.
 
 | Guidance | Why no rule |
 |---|---|
@@ -155,6 +141,24 @@ reworded yet, so those rows stay under "Rules" with `none:#475`.
 | The orchestrating session writes executable plans | no enforcer; owner decision in #475 |
 | A rewrite of security-sensitive parsing such as the guard states its threat model and accepted gaps. | no enforcer; owner decision in #475 |
 | Independent work must not wait behind an epic-sized base. | no enforcer; owner decision in #475 |
+| Work in a worktree (for example under `.worktrees/`). | no enforcer; owner decision in #475 |
+| Push with `git push origin HEAD:refs/heads/<branch>` and open a PR. | G-A refuses the pushes under "Rules"; this form and opening a PR are not enforced; owner decision in #475 |
+| Never commit to `main`/`master` either. | a local commit is not refused; owner decision in #475 |
+| Write `none` under `## Decisions` if no decision applies. | `decision-citation` asks only for the keys that apply; owner decision in #475 |
+| Run a gate locally with | a command, no enforcer; owner decision in #475 |
+| An intentional finding gets a reviewed inline marker such as `# g0:allow:secrets <ref>`; do not weaken a gate. | no enforcer for the review or for weakening; owner decision in #475 |
+| Edit `.apipe/pipeline.yaml`, then regenerate `.github/workflows/pipeline.yml` with `apipe ci-template --repo .`.<br>Never hand-edit the generated file. | no enforcer in an installed target; in this repository the `unit` job fails on a workflow that differs from the generator output (the row under "Rules" for this file); owner decision in #475 |
+| The agent that wrote a change does not approve it. | no enforcer; owner decision in #475 |
+| Before merge, run the `qa-judge` subagent on the PR's exact head SHA; it never writes to GitHub, the requesting session posts the verdict. | the role has no write tool; the run and the posting are not enforced; owner decision in #475 |
+| A finding blocks only if it is a regression against the base branch or breaks a guarantee the PR itself states.<br>Anything else becomes a follow-up issue and the reviewer approves. | no enforcer; owner decision in #475 |
+| At most 3 review rounds per PR.<br>If round 3 still requests changes, stop and put the remaining findings to the owner. | no enforcer; owner decision in #475 |
+| One concern per PR.<br>Keep refactors of security-sensitive code separate from features. | no enforcer; owner decision in #475 |
+| Acceptance items must be checkable<br>Open-ended investigation goes in a follow-up issue. | no enforcer; owner decision in #475 |
+| Base a PR on the default branch unless it truly needs another unmerged PR. | no enforcer; owner decision in #475 |
+| Use the code graph and decision tools.<br>The `apipe` MCP server is read-only. | no enforcer; owner decision in #475 |
+| Before changing or reviewing a symbol, use `graph_definition` to locate it | no enforcer; owner decision in #475 |
+| Before writing a PR's `## Decisions`, check `decisions_list` / `decisions_get` for accepted decisions whose scope the diff touches. | the citation is a rule; the lookup is not enforced; owner decision in #475 |
+| If a tool reports no snapshot, say so and fall back to Grep | no enforcer; owner decision in #475 |
 
 ## Not a rule
 
@@ -165,11 +169,8 @@ there is nothing to enforce.
 |---|---|
 | It says what the pipeline is for and which changes are worth making | describes NORTH-STAR.md |
 | the guard hook, the gates and the role split are enforced or expected, not optional. | summary of the rules below |
-| The guard hook and the gates enforce parts of this; the rest is expected. | summary of the rules below |
 | Core rules are in the "Pipeline rules" block below. Additions: | a pointer |
 | Internals: "The guard" in `docs/install-claude.md`. | a pointer |
-| `designer` runs phases 1-3; `frontend-worker` implements the approved design. | describes roles |
-| Kanban skills (`gatekeeper`, `pipeline-intake`, `pipeline-worker`) are not rendered. | a fact about the generator |
 | Full suite: `uv run pytest -q`. | a command, not a duty |
 | Linux CI is authoritative. | a fact about CI |
 | Some tests need bash/WSL and fail on plain Windows. | a fact about the suite |
