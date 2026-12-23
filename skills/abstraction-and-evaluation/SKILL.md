@@ -29,9 +29,8 @@ decisions.
   it should never have materialized.
 - Deciding where configuration and per-request state live, and why a function can see a variable
   that is not in its argument list.
-- Don't use for: which object gets constructed and how long it lives (`dependency-injection`); how
-  data flows between systems and what consistency it carries (`data-intensive-design`); slice and
-  folder layout (`vertical-slice-architecture`). Those boundaries are in *Related skills*.
+- Don't use for: object construction and lifetime; data flow between systems and its consistency;
+  slice and folder layout.
 
 ## The five ideas
 
@@ -132,13 +131,3 @@ Ask, in this order, and stop at the first line that answers:
 | `references/lazy-vs-strict.md` | Substitution, normal versus applicative order, thunks and memoization, and the eager-versus-deferred call-site choice. |
 | `references/closures.md` | The code-plus-environment pair, and packaging configuration and private state instead of module scope. |
 | `references/streams.md` | Head plus promised tail, the loop that needs delay, and keeping an endless sequence from materializing. |
-
-## Related skills
-
-- `dependency-injection` — owns which object gets built and how long it lives. This skill owns what a
-  program *means*: the rules of evaluation.
-- `data-intensive-design` — owns how data flows between systems and what consistency it carries.
-  This skill decides *when* work is performed; that one decides *how* the data moves.
-- `vertical-slice-architecture` — build a small complete system before a general one, which is the
-  same instinct as a small evaluator. Reach for it for slice and folder layout; do not merge the two
-  concerns.

@@ -88,10 +88,6 @@ the entity.
 | Does it name a user action, a session, a workflow or an approval step? | no | yes |
 | Does answering it require knowing the transport, the framework or the schema? | then it is neither: it is a detail, and it moves outward |
 
-The Python web-service form of this layering — one slice per use case, a pure domain module, and
-conversion at the slice boundary — is owned by the `vertical-slice-architecture` skill. This file is
-the *why*; its pitfalls belong there.
-
 ## Verification
 
 - The entity's rules can be exercised by a test that constructs nothing but the entity itself.

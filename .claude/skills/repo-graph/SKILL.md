@@ -7,27 +7,21 @@ description: "Use when building or querying a repository code map."
 # Repo Graph
 
 Use this skill for structural code navigation: finding a symbol definition,
-references, file imports, or node neighbors. It also covers work that changes the
-graph parser, store, snapshot policy, or query contract.
+references, file imports, or node neighbors.
 
 There are two deliberately separate roles:
 
-1. Only a task designated for graph construction or maintenance may run
-   `apipe graph build`. Ordinary workers query the existing snapshot and do not
-   rebuild it.
+1. Only a task designated for graph construction may run `apipe graph build`.
+   Other tasks query the existing snapshot and do not rebuild it.
 2. A graph result is navigation evidence, not proof. Read the referenced source
    before changing, approving, or reporting its behavior.
-
-The detailed IR, extraction, storage, and provenance design belongs to the
-`code-graph-navigation-systems` skill. This skill supplies the operating
-procedure for the lite `apipe graph` tool rather than repeating that design.
 
 ## Build or query
 
 Use this sequence:
 
-1. Is the task changing the graph implementation, parser, store schema, indexing
-   scope, or snapshot policy? Make it a designated graph task and build.
+1. Is the task changing the indexing scope or snapshot policy? Make it a
+   designated graph task and build.
 2. Is the task refreshing already-covered source with build authority? Run one
    incremental build and retain its audit report.
 3. Is the task understanding or changing existing code? Query the current
@@ -51,20 +45,6 @@ The default build compares content digests and reparses only changed files.
 `--full` reparses every file. The normal store is
 `.apipe/graph/repo.duckdb`.
 
-### Build cost
-
-The first build of this repository's index takes about 9 minutes on Linux
-(`AGENTS.md`, "Tests"); later builds reparse only changed files. No Windows
-figure has been measured. Expect a native Windows host to be no faster and run
-graph-heavy tests on the Linux/WSL runner, which is authoritative.
-
-### Evidence in graph PRs
-
-A PR that changes graph extraction, resolution or the projected view records
-evidence for its exact head SHA in `## Acceptance`: the head SHA, the graph
-test files run and their results (or the CI run id for that SHA). Evidence
-from an earlier commit does not carry over to a later head.
-
 Query the latest snapshot:
 
 ```bash
@@ -79,15 +59,6 @@ apipe graph query --repo . orphans
 All commands emit JSON. A query with no rows means the snapshot has no recorded
 match; it does not prove the symbol is absent from source. Fall back to source
 inspection or route a refresh to a designated graph task.
-
-Tests and in-process integrations can use the equivalent Python API:
-
-```python
-from agentic_pipeline.repo_graph import build_graph, query_graph
-
-report = build_graph(".")
-nodes = query_graph(report.store_path, "definition", "greet")
-```
 
 ## Reading coupling and orphans
 
@@ -108,8 +79,8 @@ about how coupled a pair "looks":
 - Both queries refuse to answer from a snapshot built without git history.
   Repair that by running `apipe graph build` in a git repository, not by
   reading the empty result as a clean scan.
-- The queue is evidence for a human or planner to turn into cards. No scheduled
-  cleanup loop consumes it; an unfalsifiable "find something to clean" job is
+- The queue is evidence for a human or planner to turn into tickets. No scheduled
+  cleanup loop should consume it; an unfalsifiable "find something to clean" job is
   the failure mode this instrument exists to avoid.
 
 ## Snapshot discipline
@@ -199,29 +170,16 @@ report's `mode` and `backend`; never assume tier-A precision.
 
 The file map can expose files and conservative Python import evidence, but it
 must not claim symbol definitions. Restore reviewed dependencies through the
-normal package workflow or ask Janne for a dependency decision. Do not bypass
+normal package workflow or ask the owner for a dependency decision. Do not bypass
 supply-chain policy.
-
-## Two map levels
-
-The design has a system-level topology map and service-level maps. In lite v1,
-most queries are service-local. Any future system-map query must enforce scope
-in the tool layer, not by telling every worker where to search.
 
 ## Verification
 
-Before accepting a graph change:
+Before relying on a graph result:
 
-- `uv run pytest` is green, including fixture queries, ID stability, incremental
-  scope, provenance, CLI, and no-dependency degradation.
 - A build report names backend, mode, store, snapshot, and changed files.
-- Rebuilding unchanged fixture source returns the same known symbol ID.
-- A one-file edit reports only that file in `files_changed`.
-- Every sampled edge has `resolved`, numeric `confidence`, and `pass_name`.
-- Missing dependencies produce a truthful file map rather than an exception.
-- The store remains local, in-process, and network-free.
-- The `repo-graph` skill loads on the backend-worker profile.
+- Every edge you use has `resolved`, numeric `confidence`, and `pass_name`.
+- You read the referenced source.
 
 Do not rebuild from query-only work, key symbols by bare names, omit provenance,
-commit derived stores, or expand this lite tool into a service or semantic
-compiler.
+or commit derived stores.

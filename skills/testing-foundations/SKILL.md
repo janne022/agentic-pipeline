@@ -10,7 +10,7 @@ version: 1.0.0
 Every changed behavior; all layer skills inherit this contract.
 
 ## Repository tooling and fixtures
-Resolve commands from the repository manifest and installed tool versions; read candidate skills, not live profile copies. Pin the source, feature, harness, fixture, runner and skill digests before execution.
+Resolve commands from the repository manifest and installed tool versions; read candidate skills, not installed copies. Pin the source, feature, harness, fixture, runner and skill digests before execution.
 
 ## Assertion strength and negative paths
 Run a real missing-behavior RED or negative control; verify the relevant regression suite. Every required case must be selected, defined, executed and asserting.

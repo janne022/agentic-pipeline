@@ -91,8 +91,7 @@ The rule is not absolute (Ch. 11): source code has to depend on concrete platfor
 stable ones are tolerated because nobody changes them capriciously. The movement is
 **away from volatile concretions** — the modules under active development — and the remaining
 concrete dependencies are gathered into a small number of outer modules so the violation sits in one
-place you expect to be dirty. How those modules receive what they construct is the subject of the
-`dependency-injection` skill; this file stops at the direction.
+place you expect to be dirty.
 
 ## Worked Reading
 
