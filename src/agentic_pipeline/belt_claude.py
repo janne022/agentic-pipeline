@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 from urllib.parse import quote
 
-from . import ci_verdict, mergedecide, testing_contracts, verify_sequence
+from . import ci_verdict, gh_run, mergedecide, testing_contracts, verify_sequence
 from .belt import ADAPTERS, HOLD_LIMIT, Ports
 from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, MAX_REPORT_CHARS, REVIEWER_ROLE, ClaudeAdapter,
                              ClaudeAdapterError, RoleTransport)
@@ -52,6 +52,9 @@ QA_MAX_POLLS = 120
 QA_POLL_SECONDS = 5.0
 MAX_DEFECT_REPORT_CHARS = 16_000  # #745: chars of the review report one defect carries to the repair worker
 GIT_TIMEOUT_SECONDS = 60
+GH_TIMEOUT_CODE = 124  # the exit code a Runner reports for a gh that timed out (#771)
+GH_READS = 3  # reads of one gh value that may time out before the port gives up
+GH_RETRY_SECONDS = 5.0
 DEFAULT_STATE_DIR = Path(".apipe/artifacts/pipeline-v2/belt")  # the parent of the default --db, plus "belt"
 
 _VERDICT_RE = re.compile(r"^VERDICT:[ \t]*(APPROVE|REQUEST_CHANGES|CANNOT_JUDGE)[ \t]*$", re.M)
@@ -76,13 +79,40 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def default_run(argv: Sequence[str], cwd: Path) -> tuple[int, str]:
-    """Run an argv (never a shell) and return ``(exit code, stdout)``; a failure to run is code 127."""
+    """Run an argv (never a shell) and return ``(exit code, stdout)``; a failure to run is code 127.
+
+    ``gh`` runs with the shared ``gh`` timeout and reports ``GH_TIMEOUT_CODE`` when it expires.
+    """
+    if list(argv[:1]) == ["gh"]:
+        try:
+            done = gh_run.run(list(argv), cwd=cwd, errors="replace")
+        except subprocess.TimeoutExpired:
+            return GH_TIMEOUT_CODE, ""
+        except OSError:
+            return 127, ""
+        return done.returncode, done.stdout
     try:
         done = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return 127, ""
     return done.returncode, done.stdout or ""
+
+
+def _read_gh(run: Runner, argv: list[str], cwd: Path, sleep: Callable[[float], None]) -> tuple[int, str]:
+    """A read-only ``gh`` call: after a timeout wait and read again, at most ``GH_READS`` times."""
+    code, out = run(argv, cwd)
+    for _ in range(GH_READS - 1):
+        if code != GH_TIMEOUT_CODE:
+            break
+        sleep(GH_RETRY_SECONDS)
+        code, out = run(argv, cwd)
+    return code, out
+
+
+def _timed_out(verdict: dict) -> bool:
+    return verdict.get("decision") == mergedecide.BLOCKED and any(
+        c.get("blocked") and gh_run.TIMED_OUT in str(c.get("evidence")) for c in verdict.get("conditions") or ())
 
 
 def _failed(output: str, *, infrastructure: bool, head_sha: str | None = None) -> dict[str, Any]:
@@ -457,6 +487,9 @@ class ClaudeImplementer:
             return _failed(f"{output}\nworker completed on a detached HEAD; no branch to find a PR for",
                            infrastructure=True, head_sha=head)
         pr = self._pr_for(branch)
+        if pr == "timeout":
+            return _failed(f"{output}\nworker completed but `gh pr list` for branch {branch!r} timed out "
+                           f"{GH_READS} times", infrastructure=True, head_sha=head)
         if pr is None:
             return _failed(f"{output}\nworker completed but no open PR was found for branch {branch!r}",
                            infrastructure=True, head_sha=head)
@@ -467,9 +500,12 @@ class ClaudeImplementer:
         return {"state": "completed", "head_sha": head, "pr_number": number, "output": output,
                 "changed_paths": [], "tests_run": [], "failing_ids": [], "infrastructure_error": False}
 
-    def _pr_for(self, branch: str) -> tuple[int, str] | None:
-        code, out = self.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
-                              "number,headRefOid", "--limit", "5"], self.project)
+    def _pr_for(self, branch: str) -> tuple[int, str] | str | None:
+        """The open PR of ``branch`` as (number, head), None if there is none, "timeout" if it was not read."""
+        code, out = _read_gh(self.run, ["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
+                                        "number,headRefOid", "--limit", "5"], self.project, self.sleep)
+        if code == GH_TIMEOUT_CODE:
+            return "timeout"
         if code != 0:
             return None
         try:
@@ -615,20 +651,29 @@ class ClaudeMerge:
     """Read-only merge decision for the PR; never merges."""
 
     def __init__(self, project: Path, run: Runner, decide: Callable[..., Any], *, repo: str | None = None,
-                 base: str = "main") -> None:
+                 base: str = "main", sleep: Callable[[float], None] = time.sleep) -> None:
         self.project, self.run, self._decide, self._repo, self.base = Path(project), run, decide, repo, base
+        self.sleep = sleep
 
     def _repo_name(self) -> str:
         if self._repo is None:
-            code, out = self.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], self.project)
+            code, out = _read_gh(self.run, ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+                                 self.project, self.sleep)
+            if code == GH_TIMEOUT_CODE:
+                raise RuntimeError(f"could not resolve the GitHub repository (gh timed out {GH_READS} times)")
             if code != 0 or not out.strip():
                 raise RuntimeError("could not resolve the GitHub repository (gh repo view failed)")
             self._repo = out.strip()
         return self._repo
 
     def decide(self, pr_number: int, head_sha: str) -> dict[str, Any]:
-        verdict = self._decide(self._repo_name(), pr_number, repo_path=self.project, base=self.base)
-        out = dict(verdict.to_dict() if hasattr(verdict, "to_dict") else verdict)
+        repo = self._repo_name()
+        for i in range(GH_READS):
+            verdict = self._decide(repo, pr_number, repo_path=self.project, base=self.base)
+            out = dict(verdict.to_dict() if hasattr(verdict, "to_dict") else verdict)
+            if not _timed_out(out) or i + 1 == GH_READS:
+                break
+            self.sleep(GH_RETRY_SECONDS)  # the decision only reads, so it is taken again
         live = str(out.get("head_sha") or "")
         if live and live != head_sha and out.get("decision") == mergedecide.MERGEABLE:
             out["decision"] = mergedecide.NOT_YET
@@ -705,7 +750,7 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
                                                store=store, supervised=default_transport and spawn is not None),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
-                 merge=ClaudeMerge(project, run, merge_decide, repo=repo))
+                 merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep))
 
 
 ADAPTERS["claude"] = claude_ports

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from merge_evidence_fixtures import api_payload
 
-from agentic_pipeline import mergedecide
+from agentic_pipeline import gh_run, mergedecide
 from agentic_pipeline.mergedecide import merge_exec
 
 REPO = "janne022/agentic-pipeline"  # g0:allow:secrets t_690fe63b
@@ -39,6 +39,7 @@ def make_script(monkeypatch, mapping):
                 return out
         return _Res(returncode=1, stderr=f"unmatched: {text}")
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(gh_run, "run", run)
     return run
 
 
@@ -130,6 +131,11 @@ def _stub_ladder(monkeypatch):
 def test_deleted_files_are_excluded_from_content_readback(monkeypatch):
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: (
+        calls.append(argv) or _Res(stdout=json.dumps([[
+            {"filename": "src/gone.py", "status": "removed"},
+            {"filename": "src/kept.py", "status": "modified"},
+        ]] if "/files" in argv[2] else {"changed_files": 2}))))
+    monkeypatch.setattr(gh_run, "run", lambda argv, **kw: (
         calls.append(argv) or _Res(stdout=json.dumps([[
             {"filename": "src/gone.py", "status": "removed"},
             {"filename": "src/kept.py", "status": "modified"},
@@ -270,6 +276,7 @@ class TestExecute:
                 return _Res(returncode=1, stderr="HTTP 404")
             return inner(argv, **kw)
         monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr(gh_run, "run", run)
         _stub_ladder(monkeypatch)
         _stub_dm5(monkeypatch)
         outcome = merge_exec(REPO, 16, repo_path=Path("."),
@@ -294,6 +301,7 @@ class TestExecute:
                     return _Res(returncode=1, stderr="HTTP 502")
             return inner(argv, **kw)
         monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr(gh_run, "run", run)
         _stub_ladder(monkeypatch)
         _stub_dm5(monkeypatch)
         outcome = merge_exec(REPO, 16, repo_path=Path("."),

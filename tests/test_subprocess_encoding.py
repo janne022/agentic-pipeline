@@ -41,10 +41,7 @@ EXCEPTIONS: dict[str, str] = {}  # none left: guard_adapter.py (#638) and guard_
 
 # Variable command, and every caller passes git or gh: keeps encoding="utf-8".
 GIT_GH_VARIABLE = {
-    ("mergeauth.py", "_run_gh"): "wrapper; every caller passes a gh argv",
     ("mergerepo.py", "_run"): "wrapper; every caller passes a git argv, refs and paths stay strict",
-    ("mergedecide.py", "_check_pr_body"): "argv is a gh list built just above",
-    ("mergereview.py", "pr_author"): "argv is a gh list built just above",
     ("model_routing.py", "policy_root"): "cmd is a git list built just above",
     ("handoff.py", "_default_runner"): "runs the gh argv handoff builds",
     ("belt_claude.py", "default_run"): "wrapper; every caller passes a git or gh argv",
@@ -284,18 +281,17 @@ def test_rule_sees_a_star_import() -> None:
 
 
 def test_merge_exec_decodes_gh_pr_merge_and_not_the_contents_call() -> None:
-    """``gh pr merge`` keeps strict UTF-8; ``gh api .../contents`` uses only the
-    return code, so it is not decoded at all (#558)."""
-    source = (SRC / "mergedecide.py").read_text(encoding="utf-8")
-    calls = [n for f, n in _calls(source) if f == "merge_exec"]
+    """``gh pr merge`` keeps strict UTF-8 (the ``gh_run.run`` default); ``gh api .../contents``
+    uses only the return code, so bytes that are not UTF-8 must not fail it (#558)."""
+    tree = ast.parse((SRC / "mergedecide.py").read_text(encoding="utf-8"))
+    merge_exec = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "merge_exec")
     by_verb = {}
-    for node in calls:
-        argv = [e.value for e in node.args[0].elts if isinstance(e, ast.Constant)]
-        by_verb[tuple(argv[:2])] = node
-    merge = by_verb[("gh", "pr")]
-    assert _has_utf8(merge) and not _has_double_star(merge)
-    contents = by_verb[("gh", "api")]
-    assert not _is_text_call(contents)
+    for node in ast.walk(merge_exec):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "gh_run.run":
+            argv = [e.value for e in node.args[0].elts if isinstance(e, ast.Constant)]
+            by_verb[tuple(argv[:2])] = node
+    assert _kw(by_verb[("gh", "pr")], "errors") is None
+    assert _kw(by_verb[("gh", "api")], "errors").value.value == "replace"
 
 
 def test_only_the_guard_modules_are_named_exceptions() -> None:

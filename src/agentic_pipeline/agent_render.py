@@ -434,6 +434,8 @@ def _committed(project: Path, commit: str, parts: tuple[str, ...]) -> bytes | No
             end = tree.index(b"\0", at)
             mode, name = tree[at:end].split(b" ", 1)
             if name == os.fsencode(part):
+                if found is not None:
+                    raise ValueError(f"tree {oid} names a file twice: {part}")
                 found = (mode, tree[end + 1:end + 21].hex())
             at = end + 21
         if found is None or found[0] not in (_ROLE_MODES if i == len(parts) - 1 else (b"40000",)):
@@ -484,10 +486,45 @@ def _base_head(project: Path, base_sha: str) -> tuple[str, tuple[str, ...]]:
     if run_git(project, ["merge-base", "--is-ancestor", base_sha, head], config=("-c", "core.commitGraph=false"),
                timeout=60).returncode != 0:
         raise ValueError(f"the base commit {base_sha} is not an ancestor of the worktree head {head}")
+    return head, _prefix(project)
+
+
+def _prefix(project: Path) -> tuple[str, ...]:
+    """The path of project in its git worktree; ``ValueError`` when it is in none."""
     top = next((p for p in (project, *project.parents) if (p / ".git").exists()), None)
     if top is None:
         raise ValueError(f"{project} is not in a git worktree")
-    return head, project.relative_to(top).parts
+    return project.relative_to(top).parts
+
+
+def _hidden_commits(project: Path, reported: set[str]) -> list[str]:
+    """#781: a note for roles whose committed file differs while the working file is the station's rendering.
+
+    ``reported`` holds the roles ``validate`` already names. Only a note: a role that was never committed, or a
+    worktree git cannot read, adds nothing.
+    """
+    try:
+        prefix = _prefix(project)
+        head = run_git(project, ["rev-parse", "--verify", "HEAD^{commit}"], check=True, timeout=60).stdout
+        head = head.decode().strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    folder = _paths("claude", project).relative_to(project)
+    differs: list[str] = []
+    for name in _merged(project):
+        if name in reported:
+            continue
+        parts = (*folder.parts, f"{name}.md")
+        try:
+            committed = _lf(_committed(project, head, (*prefix, *parts)))
+            if committed is not None and committed != _lf(_on_disk(project, parts)):
+                differs.append(name)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            differs.append(name)
+    if not differs:
+        return []
+    return [f"agent role(s) {', '.join(differs)}: the committed file at HEAD differs from the working file, which is "
+            f"this station's rendering; commit the working file or restore the committed one"]
 
 
 def accept_base_roles(project: Path, report: dict[str, list[str]], base_sha: str) -> dict[str, Any]:
@@ -502,8 +539,9 @@ def accept_base_roles(project: Path, report: dict[str, list[str]], base_sha: str
     project = Path(project).resolve()
     bad = list(report.get("misconfigured") or [])
     missing = list(report.get("missing") or [])
+    hidden = _hidden_commits(project, {entry.split(":", 1)[0] for entry in (*bad, *missing)})
     if not bad and not missing:
-        return dict(report)
+        return {**report, "notes": hidden} if hidden else dict(report)
     folder = _paths("claude", project).relative_to(project)
     kept: list[str] = []
     accepted: list[str] = []
@@ -527,16 +565,18 @@ def accept_base_roles(project: Path, report: dict[str, list[str]], base_sha: str
                           ("the index", _indexed(project, "/".join(parts), "/".join(full))))
                 changed = [place for place, data in places if _lf(data) != base]
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                kept.append(f"{entry} (cannot be compared with the base: {type(exc).__name__})")
+                why = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                kept.append(f"{entry} (cannot be compared with the base: {why})")
                 continue
             if changed:
                 kept.append(f"{entry} (changed after the base {base_sha} in {', '.join(changed)})")
             else:
                 accepted.append(name)
     out: dict[str, Any] = {**report, "misconfigured": kept}
-    if accepted:
-        out["notes"] = [f"agent role(s) {', '.join(accepted)} differ from this station's rendering and are accepted "
-                        f"as the feature's base commit {base_sha} has them"]
+    notes = [f"agent role(s) {', '.join(accepted)} differ from this station's rendering and are accepted "
+             f"as the feature's base commit {base_sha} has them"] if accepted else []
+    if notes or hidden:
+        out["notes"] = notes + hidden
     if kept or missing:
         out["advice"] = (f"restore each named file under {folder.as_posix()}/ in {project} to its content in the base "
                          f"commit (`git checkout {base_sha} -- <file>`, then commit if the change was committed), or "

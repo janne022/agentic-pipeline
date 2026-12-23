@@ -49,8 +49,8 @@ class LimitClaude(ScriptedClaude):
         class T(FakeClaudeTransport):
             pid = _ended_pid()  # its worker is gone by the time the next `apipe run` starts
 
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 self.init()
                 self.queue.append({**RUN3_RESULT, "session_id": self.session_id})
                 self.code = 1
@@ -92,8 +92,8 @@ class NoResultThenDoneClaude(ScriptedClaude):
         outer = self
 
         class T(FakeClaudeTransport):
-            def launch(self, argv, cwd):
-                super().launch(argv, cwd)
+            def launch(self, argv, cwd, env=None):
+                super().launch(argv, cwd, env)
                 if "qa-judge" not in " ".join(argv) and outer.bad > 0:
                     outer.bad -= 1
                     self.code = 0  # exited cleanly, nothing read
