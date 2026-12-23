@@ -76,6 +76,7 @@ PENPOT_ENTRY = {"type": "http",
                 "url": "http://localhost:9001/mcp/stream?userToken=${PENPOT_MCP_KEY}"}
 IMPECCABLE_HOOK = '"$CLAUDE_PROJECT_DIR"/.claude/skills/impeccable/scripts/impeccable hook'
 IMPECCABLE_MARK = ".claude/skills/impeccable/scripts/impeccable hook"
+IMPECCABLE_SCRIPT = IMPECCABLE_MARK.removesuffix(" hook")  # what the three hooks run
 DESIGN_HOOKS: dict[str, dict[str, Any]] = {
     "SessionStart": {"hooks": [{"type": "command", "command": IMPECCABLE_HOOK, "timeout": 5}]},
     "PostToolUse": {"matcher": "Edit|Write",
@@ -415,14 +416,15 @@ def _hook_is_impeccable(entry: Any) -> bool:
         isinstance(h, dict) and IMPECCABLE_MARK in str(h.get("command", "")) for h in inner)
 
 
-def merge_design_settings(data: dict[str, Any], force: bool
+def merge_design_settings(data: dict[str, Any], force: bool, with_hooks: bool = True
                           ) -> tuple[dict[str, Any], list[str]]:
-    """Add the impeccable hooks after whatever is there (the guard stays first)."""
+    """Add the impeccable hooks after whatever is there (the guard stays first). Without
+    `with_hooks` (their script is not there) the hooks of `data` are left as they are."""
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise InstallError("settings.json: 'hooks' must be an object")
     conflicts: list[str] = []
-    for event, want in DESIGN_HOOKS.items():
+    for event, want in DESIGN_HOOKS.items() if with_hooks else ():
         lst = hooks.setdefault(event, [])
         if not isinstance(lst, list):
             raise InstallError(f"settings.json: hooks.{event} must be a list")
@@ -576,7 +578,7 @@ def _blocked_directory(target: Path) -> tuple[str, str] | None:
     """(path, what it is) of the first directory the install needs and cannot use.
 
     The skill folders and the design files are not among them: what cannot be
-    written there is kept and named instead (`_obstacle`).
+    written there is kept and named instead (`_obstacle`, `_design_obstacle`).
     """
     def first(*rels: str) -> tuple[str, str] | None:
         return next(((r, what) for r in rels if (what := _unusable_dir(target / r))), None)
@@ -587,6 +589,37 @@ def _blocked_directory(target: Path) -> tuple[str, str] | None:
     if os.path.isfile(target / ".apipe" / "pipeline.yaml"):  # then a workflow is written
         needed.append(".github/workflows")
     return first(*needed)
+
+
+def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
+    """(path, what it is) of the first part of design file `rel` that cannot be used; None
+    when it is a file or can become one. Unlike `_obstacle`, a link that works is followed."""
+    parts = rel.split("/")
+    for i in range(1, len(parts)):
+        here = "/".join(parts[:i])
+        if what := _unusable_dir(target / here):
+            return here, what
+    try:
+        st = os.lstat(target / rel)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return rel, "not readable"
+    try:
+        followed = os.stat(target / rel)
+    except OSError:
+        return rel, "a link that leads nowhere" if _is_link(st) else "not readable"
+    return None if stat.S_ISREG(followed.st_mode) else (rel, "not a file")
+
+
+def _script_usable(target: Path) -> bool:
+    if _design_obstacle(target, IMPECCABLE_SCRIPT):
+        return False
+    try:
+        (target / IMPECCABLE_SCRIPT).read_bytes()
+    except OSError:
+        return False
+    return True
 
 
 def _unwritable(target: Path, rel: str) -> tuple[str, str] | None:
@@ -714,13 +747,13 @@ def _design_file_state(target: Path, files: dict[str, tuple[bytes, bool]]
                        ) -> tuple[list[str], list[str], list[str]]:
     """(missing, differing, notes) for the design files in the target.
 
-    A file behind a path that `_obstacle` names, or that cannot be read, is kept:
+    A file behind a path that `_design_obstacle` names, or that cannot be read, is kept:
     it is neither missing nor differing, and a note names the path.
     """
     missing, differing = [], []
     kept: dict[tuple[str, str], int] = {}
     for rel, (want, norm) in files.items():
-        found = _obstacle(target, rel)
+        found = _design_obstacle(target, rel)
         path = target / rel
         if not found:
             if not path.exists():
@@ -959,11 +992,13 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         ddiffering: list[str] = []
         dnotes: list[str] = []
         c4: list[str] = []
+        hooked = False  # whether this run may add the impeccable hooks
         if design:
-            settings, c4a = merge_design_settings(settings, force)
-            mcp, c4b = merge_design_mcp(mcp, force)
             dfiles = design_files(root)
             dmissing, ddiffering, dnotes = _design_file_state(target, dfiles)
+            hooked = IMPECCABLE_SCRIPT in dmissing + ddiffering or _script_usable(target)
+            settings, c4a = merge_design_settings(settings, force, hooked)
+            mcp, c4b = merge_design_mcp(mcp, force)
             c4 = c4a + c4b + [f"{r} differs" for r in ddiffering]
     except (InstallError, RenderError) as exc:
         print(f"apipe install: {exc}", file=sys.stderr)
@@ -1005,7 +1040,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
     verb = "would write" if dry_run else "wrote"
     for before, data, label, path in (
         (settings_before, settings,
-         ".claude/settings.json (guard hook, main agent, impeccable hooks)" if design
+         ".claude/settings.json (guard hook, main agent, impeccable hooks)" if hooked
          else ".claude/settings.json (guard hook, main agent)", settings_path),
         (mcp_before, mcp,
          ".mcp.json (apipe, apipe-dev, penpot)" if design else ".mcp.json (apipe, apipe-dev)",
@@ -1074,6 +1109,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             print("unchanged design workflow files")
         for line in dnotes:
             print(line)
+        if not hooked:
+            print(f"warning: design workflow incomplete: {IMPECCABLE_SCRIPT} cannot be used, "
+                  "so no impeccable hook is added")
         if manifest_text is None:
             print("note: no .apipe/pipeline.yaml yet; commit the proposed manifest and "
                   "re-run `apipe install claude --design` to list the vendored skill "
@@ -1227,7 +1265,12 @@ def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
         out.append(".mcp.json: mcpServers.penpot missing (design install)")
     elif servers["penpot"] != PENPOT_ENTRY:
         out.append(".mcp.json: mcpServers.penpot differs from the installed form")
-    for event, want in DESIGN_HOOKS.items():
+    usable = _script_usable(target)
+    if not usable:
+        out.append(f"design workflow incomplete: {IMPECCABLE_SCRIPT} cannot be used, so the "
+                   "impeccable hooks cannot run; replace "
+                   f"that path and run `apipe install claude --design --repo {target}`")
+    for event, want in DESIGN_HOOKS.items() if usable else ():
         lst = hooks.get(event)
         if not isinstance(lst, list) or want not in lst:
             out.append(f".claude/settings.json: hooks.{event} impeccable hook missing or differs")
@@ -1291,18 +1334,22 @@ def _architecture_warnings(target: Path) -> list[str]:
 _CLIENT_PROVIDED_MCP = frozenset({"Claude_Browser"})
 
 
-def _role_mcp_findings(target: Path, servers: dict) -> list[str]:
+def _role_mcp_findings(target: Path, servers: dict) -> tuple[list[str], list[str]]:
     """Each `mcp__<server>__<tool>` a role's `tools:` lists must be reachable (#335): its
-    server is in .mcp.json and, for the two first-party servers, the tool exists there."""
+    server is in .mcp.json and, for the two first-party servers, the tool exists there.
+
+    Returns (findings, notes); a role file that cannot be read is only noted."""
     from . import dev_mcp_tools, mcp_tools
 
     known = {"apipe": set(mcp_tools.TOOL_NAMES), "apipe-dev": set(dev_mcp_tools.TOOL_NAMES)}
     agents = target / ".claude" / "agents"
     out: list[str] = []
+    notes: list[str] = []
     for path in sorted(agents.glob("*.md")) if os.path.isdir(agents) else []:
         try:
             text = _read_text(path) or ""
-        except InstallError:  # missing roles and design files are reported by their own checks
+        except InstallError as exc:
+            notes.append(f"note: {exc}; the MCP tools it lists are not checked")
             continue
         lines = text.replace("\r\n", "\n").split("\n")
         if not lines or lines[0].strip() != "---":
@@ -1328,7 +1375,7 @@ def _role_mcp_findings(target: Path, servers: dict) -> list[str]:
             elif server in known and name not in known[server]:
                 out.append(f"agent role {path.stem}: tool {tool} is unreachable: server "
                            f"{server!r} has no tool {name!r}")
-    return out
+    return out, notes
 
 
 def doctor(target: Path, *, root: Path | None = None) -> int:
@@ -1422,7 +1469,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f".mcp.json: mcpServers.{name} missing")
         elif servers[name] != mcp_entry(script, mode):
             findings.append(f".mcp.json: mcpServers.{name} differs from the installed package")
-    findings += _role_mcp_findings(target, servers)
+    role_findings, role_notes = _role_mcp_findings(target, servers)
+    findings += role_findings
+    gate_notes += role_notes
     perms = settings.get("permissions")
     allow = perms.get("allow") if isinstance(perms, dict) else None
     if not isinstance(allow, list) or APIPE_ALLOW not in allow:

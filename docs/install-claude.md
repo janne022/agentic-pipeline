@@ -518,9 +518,15 @@ skills only, not the settings or the roles. A record without hashes (written by 
 older station) keeps every differing file.
 
 The `--design` files (the vendored skills included) follow the rule above this
-section, except behind such a link (also one WSL made), a file where a folder
-belongs or the reverse, or an unreadable file: that path is kept and named, also
-with `--force`, and `install doctor` notes it instead of reporting a finding.
+section, and a link that works is followed. Only a path that cannot be used (a
+dangling link, a loop, a link Windows cannot follow such as one WSL made, a file
+where a folder belongs or the reverse, an unreadable file) is kept and named,
+also with `--force`, and `install doctor` notes it. If that leaves
+`.claude/skills/impeccable/scripts/impeccable` unusable, no impeccable hook is
+added, the install says that the design workflow is incomplete and the doctor
+reports a finding. First-party skills differ: they keep a working link too,
+because every `install claude` writes them without being asked, while the design
+files are written only with `--design`.
 
 `apipe run` does not read these copies: it takes its `testing-*` skills from the
 target's own `skills/`, then from the station, then from the package.
