@@ -1,0 +1,132 @@
+"""The controller database reader (#831): events, links, older versions."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from agentic_pipeline import run_trace
+from agentic_pipeline.analytics import events, readers
+
+JOURNAL = ("seq INTEGER PRIMARY KEY, event_id TEXT, feature_id TEXT, milestone_id TEXT, event_type TEXT, "
+           "occurred_at TEXT, actor_role TEXT, run_id TEXT, lease_id TEXT, source_head_sha TEXT, contract_hash TEXT, "
+           "evidence_ids_json TEXT, details_json TEXT")
+
+
+def old_database(path: Path, rows: list[dict], features: bool = False) -> Path:
+    """A database of an older version: a journal and nothing else."""
+    conn = sqlite3.connect(path)
+    conn.execute(f"CREATE TABLE journal_events ({JOURNAL})")
+    if features:
+        conn.execute("CREATE TABLE features (feature_id TEXT, repository TEXT)")
+    for n, row in enumerate(rows, 1):
+        full = {"seq": n, "event_id": f"evt-{n}", "feature_id": "f1", "milestone_id": None,
+                "occurred_at": f"2026-12-01T00:00:{n:02d}+00:00", "actor_role": "controller", "run_id": None,
+                "lease_id": None, "source_head_sha": None, "contract_hash": None, "evidence_ids_json": "[]", **row}
+        full["details_json"] = json.dumps(row.get("details", {}))
+        full.pop("details", None)
+        conn.execute(f"INSERT INTO journal_events ({', '.join(full)}) VALUES ({', '.join('?' * len(full))})",
+                     list(full.values()))
+    conn.commit()
+    conn.close()
+    return path
+
+
+def read(path: Path) -> events.ReadResult:
+    return readers.ControllerReader(path).read()
+
+
+def by_kind(result: events.ReadResult, kind: str) -> list[events.Event]:
+    return [e for e in result.events if e.kind == kind]
+
+
+def test_an_older_journal_is_read_without_loss_and_says_what_is_absent(tmp_path):
+    types = sorted(run_trace.EVENT_STATIONS)
+    db = old_database(tmp_path / "old.db", [{"event_type": t} for t in [*types, "SOMETHING_NEW"]])
+    before = db.read_bytes()
+    result = read(db)
+    assert result.status == "partial"
+    assert {e.id.split("/")[0] for e in result.events} == {f"journal:evt-{n}" for n in range(1, len(types) + 2)}
+    unknown = [e for e in result.events if e.key == "SOMETHING_NEW"]
+    assert [e.station for e in unknown] == ["unknown"]
+    assert result.skipped["the table refusals is absent"] == 1
+    assert db.read_bytes() == before
+
+
+def test_a_missing_or_damaged_database_is_named(tmp_path):
+    assert read(tmp_path / "none.db").status == "missing"
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"x" * 200)
+    assert read(bad).status == "unreadable"
+
+
+def test_review_repair_and_targeted_verification_are_linked_by_what_was_recorded(tmp_path):
+    finding = {"id": "F1", "severity": "blocking", "class": "fail-open", "escaped_from": "worker",
+               "found_at": "qa-review", "disposition": "sent-back", "summary": "gate passes\x1b on a string",
+               "evidence": ["a.py:3"]}
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "SUBSTANTIVE_DEFECT_RECORDED", "source_head_sha": "a" * 40,
+         "details": {"defects": [finding, "legacy text"], "review_url": "https://github.com/o/r/pull/7#c"}},
+        {"event_type": "REPAIR_RECORDED", "source_head_sha": "b" * 40,
+         "details": {"old_head_sha": "a" * 40, "new_head_sha": "b" * 40, "affected_paths": ["a.py"],
+                     "cited_defects": ["F1"]}},
+        {"event_type": "TARGETED_VERIFICATION_RECORDED", "source_head_sha": "b" * 40},
+    ])
+    result = read(db)
+    structured, legacy = by_kind(result, "finding")
+    assert (structured.station, structured.found_at, structured.key) == ("worker", "qa-review", "fail-open")
+    assert structured.attribution == "reviewer" and structured.files == ("a.py",) and "\x1b" not in structured.summary
+    assert (legacy.station, legacy.key) == ("unknown", "unclassified")
+    links = {(x.src, x.type, x.dst) for x in result.links}
+    assert (structured.id, "found-in", "journal:evt-1") in links
+    assert (structured.id, "repaired-by", "journal:evt-2") in links
+    assert (legacy.id, "repaired-by", "journal:evt-2") not in links, "an uncited finding gets no guessed repair"
+    assert ("journal:evt-2", "followed-by", "journal:evt-3") in links
+
+
+def test_refusals_attempts_verdicts_and_notes(tmp_path):
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "RUN_TRACE_NOTE", "details": {"kind": "defect", "station": "spec-verification",
+                                                     "found_at": "qa-review", "reason": "rule missing",
+                                                     "ref": "PR#9"}},
+        {"event_type": "RUN_TRACE_NOTE", "details": {"kind": "intervention", "station": "worker",
+                                                     "reason": "fixed by hand", "ref": "c" * 40}},
+    ])
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE refusals (refusal_id INTEGER PRIMARY KEY, occurred_at TEXT, code TEXT, field_path TEXT,"
+                 " category TEXT, retryable INTEGER, method TEXT, feature_id TEXT, milestone_id TEXT, actor TEXT)")
+    conn.execute("INSERT INTO refusals VALUES (1, '2026-12-01T00:00:00Z', 'stale_head', '$.head', 'ACCEPTANCE_GAP', 1,"
+                 " 'record_review_verdict', 'f1', NULL, NULL)")
+    conn.execute("CREATE TABLE failure_attempts (attempt_id INTEGER PRIMARY KEY, feature_id TEXT, milestone_id TEXT,"
+                 " attempt_no INTEGER, classification TEXT, decision TEXT, head_sha TEXT, contract_hash TEXT,"
+                 " failing_ids_json TEXT, handoff_json TEXT, created_at TEXT)")
+    conn.execute("INSERT INTO failure_attempts VALUES (1, 'f1', 'M1', 1, 'product', 'retry', ?, 'h', '[\"case-a\"]',"
+                 " ?, '2026-12-01T00:00:00Z')", ("d" * 40, json.dumps({"output": "SECRET OUTPUT"})))
+    conn.commit()
+    conn.close()
+    result = read(db)
+    (refusal,) = by_kind(result, "refusal")
+    assert (refusal.station, refusal.key, refusal.outcome) == ("qa-review", "stale_head", "sent-back")
+    (failure,) = by_kind(result, "failure")
+    assert (failure.station, failure.key, failure.attempt, failure.milestone) == ("worker", "product", "1", "M1")
+    assert "case-a" in failure.summary and "SECRET" not in repr(result.events)
+    (defect,) = by_kind(result, "finding")
+    assert (defect.station, defect.found_at, defect.pr, defect.attribution) == ("spec-verification", "qa-review", 9, "person")
+    (note,) = by_kind(result, "intervention")
+    assert note.commit == "c" * 40 and note.attribution == "person"
+
+
+def test_durations_come_only_from_recorded_pairs(tmp_path):
+    db = old_database(tmp_path / "c.db", [
+        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1", "lease_id": "l1"},
+        {"event_type": "REQUEST_MILESTONE_VERIFICATION", "milestone_id": "M1", "lease_id": "l1",
+         "source_head_sha": "a" * 40},
+        {"event_type": "MILESTONE_VERIFIED", "milestone_id": "M1", "source_head_sha": "a" * 40},
+        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M2", "lease_id": "l2"},
+    ])
+    result = read(db)
+    timed = {e.id: (e.timed, e.seconds) for e in result.events if e.seconds is not None}
+    assert timed == {"journal:evt-1": ("worker", 1.0), "journal:evt-2": ("milestone-verification", 1.0)}
+    links = {(x.src, x.type, x.dst) for x in result.links}
+    assert ("journal:evt-2", "belongs-to", "journal:evt-1") in links
+    assert ("journal:evt-3", "belongs-to", "journal:evt-2") in links

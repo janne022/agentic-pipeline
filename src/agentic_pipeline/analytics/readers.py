@@ -1,0 +1,382 @@
+"""One reader per source. A reader never writes, and says what it read, what it skipped and why."""
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .. import review_findings, run_trace
+from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, timestamp
+
+_PR_REF = re.compile(r"(?:\bPR\s*#?|^#|/pull/)(\d{1,7})\b", re.I)
+_SHA_REF = re.compile(r"[0-9a-f]{7,40}")
+_REPO_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/")
+_FINDING_EVENTS = ("REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "REPAIR_RECORDED")  # g0:allow:secrets docs/pipeline-v2/program.md public event enums, not credentials
+_SEND_BACK_CATEGORIES = ("ACCEPTANCE_GAP", "SOURCE_DEFECT", "CI_FAILURE", "SECURITY_INCIDENT")
+
+# journal event type -> (kind, key, outcome); an unlisted type is kind "event" with the type as key.
+_JOURNAL: dict[str, tuple[str, str, str]] = {
+    "FEATURE_CREATED": ("feature", "created", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "FEATURE_CARD_UPDATED": ("feature", "card_updated", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "FEATURE_DEPENDENCIES_UPDATED": ("feature", "dependencies_updated", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "CONTRACT_APPROVED": ("approval", "contract", "passed"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "PRODUCT_DIRECTION_APPROVED": ("approval", "product_direction", "passed"),  # g0:allow:secrets #369 public event enum
+    "MODEL_ROUTED": ("routing", "model", ""),
+    "MODEL_DISPATCH_ROUTED": ("routing", "dispatch", ""),  # g0:allow:secrets journal event name
+    "MILESTONE_SCHEDULED": ("schedule", "scheduled", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "MILESTONE_LEASE_ACQUIRED": ("attempt", "lease", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "MILESTONE_LEASE_EXPIRED": ("stop", "lease_expired", "stopped"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "MILESTONE_CHECKPOINTED": ("checkpoint", "checkpoint", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "RUN_EXITED_WITHOUT_TERMINAL": ("stop", "run_exited_without_terminal", "stopped"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "REPAIR_RECORDED": ("repair", "repair", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "REQUEST_MILESTONE_VERIFICATION": ("verification-request", "requested", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "MILESTONE_VERIFIED": ("verification", "verified", "passed"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "EVIDENCE_INVALIDATED_BY_MUTATION": ("stop", "evidence_invalidated", "sent-back"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "CI_NOTIFICATION_PROCESSED": ("ci", "", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "FINAL_QA_REFUSED": ("refusal", "final_qa_refused", "sent-back"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "FINAL_QA_ELIGIBLE": ("admission", "final_qa", ""),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "REVIEW_APPROVED": ("review", "approved", "passed"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "REVIEW_INCONCLUSIVE": ("review", "inconclusive", "inconclusive"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "SUBSTANTIVE_DEFECT_RECORDED": ("review", "defects_found", "sent-back"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "TARGETED_VERIFICATION_RECORDED": ("review", "targeted_passed", "passed"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "TARGETED_VERIFICATION_FAILED": ("review", "targeted_failed", "sent-back"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "LANDING_VERIFIED": ("release", "landing_verified", "passed"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "RELEASE_MERGE_REQUESTED": ("release", "merge_requested", ""),  # g0:allow:secrets #277 public event enum
+    "RELEASE_MERGED": ("release", "merged", "passed"),  # g0:allow:secrets #277 public event enum
+    "RELEASE_UNMERGED_RESOLVED": ("release", "unmerged_resolved", ""),  # g0:allow:secrets #789 public event enum
+    "RELEASE_MERGE_REFUSED": ("refusal", "release_merge_refused", "sent-back"),  # g0:allow:secrets #277 public event enum
+    "BLOCKED_EXTERNAL": ("stop", "blocked_external", "stopped"),  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+    "TEST_CORRECTION_REQUESTED": ("correction", "requested", ""),  # g0:allow:secrets #366 public event enum
+    "TEST_CORRECTION_APPROVED": ("correction", "approved", "passed"),  # g0:allow:secrets #279 public event enum
+    "TEST_CORRECTION_REJECTED": ("correction", "rejected", "sent-back"),  # g0:allow:secrets #366 public event enum
+}
+_CI_OUTCOMES = {"SUCCESS": "passed", "FAILED": "sent-back", "CANCELLED": "sent-back"}
+
+
+def _json(text: Any, default: Any) -> Any:
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def _files(values: Any) -> tuple[str, ...]:
+    """Paths (or file:line refs, cut to the path), deduplicated and bounded."""
+    out: dict[str, None] = {}
+    for value in values if isinstance(values, (list, tuple)) else ():
+        path = re.sub(r":\d+(?:[-–]\d+)?$", "", clean(value, FIELD_MAX)).replace("\\", "/")
+        if path:
+            out[path] = None
+    return tuple(out)[:FILES_MAX]
+
+
+def _pr_number(value: Any) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def _unit(pr: int | None, repository: str, feature: str) -> str:
+    if pr:
+        return f"pr:{repository}#{pr}" if repository else f"pr:{pr}"
+    return f"feature:{feature}" if feature else ""
+
+
+def open_read_only(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+class ControllerReader:
+    """The controller database: journal, refusals, failure attempts, spec verdicts, unfinished runs."""
+
+    name = "controller"
+
+    def __init__(self, path: Path, label: str = ""):
+        self.path = Path(path)
+        self.label = label or str(path)
+        self.tag = ""
+
+    def paths(self) -> list[Path]:
+        return [self.path]
+
+    def read(self) -> ReadResult:
+        result = ReadResult(self.name, self.label)
+        if not self.path.is_file():
+            result.status = "missing"
+            result.skip("the file does not exist")
+            return result
+        try:
+            with contextlib.closing(open_read_only(self.path)) as conn:
+                conn.execute("BEGIN")  # one snapshot across the tables
+                _Controller(conn, result, self).read()
+        except sqlite3.Error as exc:
+            result = ReadResult(self.name, self.label, status="unreadable")
+            result.skip(f"sqlite: {clean(exc, FIELD_MAX)}")
+        return result
+
+
+class _Controller:
+    """The state of one read."""
+
+    def __init__(self, conn: sqlite3.Connection, result: ReadResult, reader: ControllerReader):
+        self.conn, self.result, self.reader = conn, result, reader
+        self.tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.features: dict[str, dict] = {}
+        self.events: dict[str, dict] = {}
+        self.links: set[Link] = set()
+        self.contracts: dict[tuple, str] = {}
+        self.created: dict[str, str] = {}
+        self.leases: dict[str, str] = {}
+        self.requests: dict[tuple, str] = {}
+        self.verified: dict[tuple, str] = {}
+        self.reviews: dict[tuple, str] = {}
+        self.repairs: dict[tuple, str] = {}
+        self.open_findings: dict[str, list[tuple[str, set[str]]]] = {}
+        self.seen_findings: set[tuple[str, str]] = set()
+        self.entered: dict[tuple, tuple[str, str]] = {}  # (station, key) -> (event id, time)
+
+    def rows(self, table: str, order: str) -> list[dict]:
+        if table not in self.tables:
+            self.result.status = "partial"
+            self.result.skip(f"the table {table} is absent")
+            return []
+        rows = [dict(r) for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY {order}")]
+        self.result.count(table, len(rows))
+        return rows
+
+    def add(self, event_id: str, feature: str = "", **fields: Any) -> str:
+        info = self.features.get(feature, {})
+        pr = fields.pop("pr", None) or _pr_number(info.get("pr_number"))
+        repository = clean(info.get("repository"), FIELD_MAX)
+        for name in ("key", "milestone", "attempt", "run", "commit", "evidence"):
+            fields[name] = clean(fields.get(name), FIELD_MAX)
+        fields["summary"] = clean(fields.get("summary"))
+        fields.setdefault("source", "controller")
+        fields["at"] = timestamp(fields.get("at"))
+        fields["evidence"] = fields["evidence"] or f"{self.reader.label}: {event_id}"
+        self.events[event_id] = {"id": event_id, "feature": clean(feature, FIELD_MAX), "pr": pr,
+                                 "unit": _unit(pr, repository, clean(feature, FIELD_MAX)), **fields}
+        return event_id
+
+    def link(self, src: str | None, kind: str, dst: str | None) -> None:
+        if src and dst and src != dst:
+            self.links.add(Link(src, kind, dst))
+
+    def time_pair(self, station: str, key: tuple, event_id: str) -> None:
+        """Close the open entry of ``key``; the duration goes on the entry event."""
+        entry = self.entered.pop((station, *key), None)
+        if entry is None:
+            return
+        start, end = self.events[entry]["at"], self.events[event_id]["at"]
+        if start and end and end >= start:
+            from datetime import datetime
+            seconds = (datetime.fromisoformat(end[:-1]) - datetime.fromisoformat(start[:-1])).total_seconds()
+            self.events[entry].update(seconds=seconds, timed=station)
+
+    def enter(self, station: str, key: tuple, event_id: str) -> None:
+        self.entered.setdefault((station, *key), event_id)
+
+    def read(self) -> None:
+        if "features" in self.tables:
+            self.features = {r["feature_id"]: dict(r) for r in self.conn.execute("SELECT * FROM features")}
+        else:
+            self.result.status = "partial"
+            self.result.skip("the table features is absent")
+        for row in self.rows("journal_events", "seq"):
+            self.journal(row)
+        self.refusals()
+        self.failures()
+        self.spec_verdicts()
+        self.unfinished()
+        self.result.events = [Event(**e) for e in self.events.values()]
+        self.result.links = sorted(self.links)
+
+    # ------------------------------------------------------------------ journal
+
+    def journal(self, row: dict) -> None:
+        event_type = str(row.get("event_type"))
+        details = _json(row.get("details_json"), {})
+        feature = str(row.get("feature_id") or "")
+        milestone = str(row.get("milestone_id") or "")
+        head = str(row.get("source_head_sha") or "")
+        contract = str(row.get("contract_hash") or "")
+        lease = str(row.get("lease_id") or "")
+        eid = f"journal:{row.get('event_id') or row.get('seq')}"
+        base = {"at": row.get("occurred_at"), "milestone": milestone, "run": row.get("run_id"), "commit": head,
+                "evidence": details.get("review_url")}
+        if event_type == run_trace.NOTE_EVENT:
+            self.note(eid, feature, details, base)
+            return
+        kind, key, outcome = _JOURNAL.get(event_type, ("event", event_type, ""))
+        station = run_trace.station_for_event(event_type)
+        summary = event_type
+        files: tuple[str, ...] = ()
+        if kind == "ci":
+            state = str(details.get("ci_state") or "")
+            key = state.lower()
+            outcome = "ignored" if details.get("ignored") else _CI_OUTCOMES.get(state, "")
+            summary = f"CI {state}"
+        elif event_type == "FINAL_QA_REFUSED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            reasons = [str(r) for r in details.get("reasons", []) if isinstance(r, str)]
+            key = reasons[0] if reasons else key
+            summary = f"final QA refused: {', '.join(reasons)}"
+        elif event_type == "REPAIR_RECORDED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            files = _files(details.get("affected_paths"))
+            summary = f"repair of {str(details.get('old_head_sha'))[:12]} -> {head[:12]}: {', '.join(files)}"
+        elif kind == "review":
+            who = details.get("reviewer")
+            summary = f"{event_type} by {who}" if who else event_type
+        self.add(eid, feature, station=station, kind=kind, key=key, outcome=outcome, summary=summary, files=files,
+                 **base)
+
+        if event_type == "FEATURE_CREATED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            self.created[feature] = eid
+            self.enter("planner-contract", (feature,), eid)
+        elif event_type == "CONTRACT_APPROVED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            self.contracts[(feature, contract)] = eid
+            self.link(eid, "belongs-to", self.created.get(feature))
+            self.time_pair("planner-contract", (feature,), eid)
+            if feature in self.created:
+                self.events[self.created[feature]]["outcome"] = "passed"
+        elif event_type == "MILESTONE_LEASE_ACQUIRED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            self.leases[lease] = eid
+            self.link(eid, "belongs-to", self.contracts.get((feature, contract)))
+            self.enter("worker", (lease,), eid)
+        elif kind in ("checkpoint", "stop") and lease in self.leases:
+            self.link(eid, "belongs-to", self.leases[lease])
+            self.time_pair("worker", (lease,), eid)
+        elif event_type == "REQUEST_MILESTONE_VERIFICATION":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            self.requests[(feature, milestone, head)] = eid
+            self.link(eid, "belongs-to", self.leases.get(lease))
+            self.time_pair("worker", (lease,), eid)
+            if lease in self.leases:
+                self.events[self.leases[lease]].update(outcome="passed", commit=clean(head, FIELD_MAX))
+            self.enter("milestone-verification", (feature, milestone), eid)
+        elif event_type == "MILESTONE_VERIFIED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            request = self.requests.get((feature, milestone, head))
+            self.link(eid, "belongs-to", request or self.contracts.get((feature, contract)))
+            self.verified[(feature, head)] = eid
+            self.time_pair("milestone-verification", (feature, milestone), eid)
+        elif kind == "ci" and outcome != "ignored":
+            if key in ("success", "failed", "cancelled"):
+                self.time_pair("ci", (feature, head), eid)
+            else:
+                self.enter("ci", (feature, head), eid)
+            self.link(self.repairs.get((feature, head)), "followed-by", eid)
+        elif event_type == "FINAL_QA_ELIGIBLE":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            self.enter("qa-review", (feature, head), eid)
+        elif kind == "review":
+            self.time_pair("qa-review", (feature, head), eid)
+            # the review looked at this commit: what verified it is where the defect was built
+            self.link(eid, "found-in", self.verified.get((feature, head)))
+            self.link(self.verified.get((feature, head)), "followed-by", eid)
+            self.link(self.repairs.get((feature, head)), "followed-by", eid)
+            self.reviews[(feature, head)] = eid
+        elif event_type == "RELEASE_MERGE_REQUESTED":  # g0:allow:secrets #277 public event enum
+            self.enter("release", (feature,), eid)
+        elif kind == "release":
+            self.time_pair("release", (feature,), eid)
+        elif event_type == "REPAIR_RECORDED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+            self.repair(eid, feature, details)
+        if event_type in _FINDING_EVENTS:
+            self.findings(eid, feature, event_type, details, base)
+
+    def repair(self, eid: str, feature: str, details: dict) -> None:
+        old, new = str(details.get("old_head_sha") or ""), str(details.get("new_head_sha") or "")
+        self.repairs[(feature, new)] = eid
+        self.link(self.reviews.get((feature, old)), "followed-by", eid)
+        cited = {str(c) for c in details.get("cited_defects") or () if isinstance(c, str)}
+        for finding, names in self.open_findings.get(feature, []):
+            if names & cited:  # only a repair that names the finding repairs it
+                self.link(finding, "repaired-by", eid)
+
+    def findings(self, parent: str, feature: str, event_type: str, details: dict, base: dict) -> None:
+        defects = details.get("defects")
+        for number, defect in enumerate(defects if isinstance(defects, list) else [], 1):
+            structured = review_findings.is_structured(defect) and not review_findings.validate_finding(defect)
+            record = defect if isinstance(defect, dict) else {}
+            text = record.get("summary") or record.get("description") or (defect if isinstance(defect, str) else "")
+            name = str(record.get("id") or record.get("defect_id") or "")
+            if event_type == "REPAIR_RECORDED" and (not structured or (feature, name) in self.seen_findings):  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+                continue
+            self.seen_findings.add((feature, name))
+            fields = {"station": "unknown", "key": "unclassified", "severity": "", "found_at": "qa-review",
+                      "attribution": "derived", "files": ()}
+            if structured:
+                fields.update(station=defect["escaped_from"], key=defect["class"], severity=defect["severity"],
+                              found_at=defect["found_at"], attribution="reviewer", files=_files(defect["evidence"]),
+                              outcome=defect["disposition"])
+            eid = self.add(f"{parent}/{number}", feature, kind="finding", summary=f"{name}: {text}" if name else text,
+                           **{**base, **fields})
+            self.link(eid, "belongs-to", parent)
+            if event_type != "REPAIR_RECORDED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
+                self.link(eid, "found-in", parent)
+                names = {str(v) for v in (name, text, record.get("defect_id"), record.get("description")) if v}
+                self.open_findings.setdefault(feature, []).append((eid, names))
+
+    def note(self, eid: str, feature: str, details: dict, base: dict) -> None:
+        recorded = str(details.get("kind") or "observation")
+        ref = clean(details.get("ref"), FIELD_MAX)
+        pr = _PR_REF.search(ref)
+        kind = {"defect": "finding", "intervention": "intervention"}.get(recorded, "note")
+        station = str(details.get("station") or "")
+        base = {**base, "commit": ref if _SHA_REF.fullmatch(ref) else "", "evidence": ref}
+        self.add(eid, feature, station=station if run_trace.valid_station(station) else "unknown", kind=kind,
+                 key=details.get("code") or ("unclassified" if kind == "finding" else recorded),
+                 found_at=str(details.get("found_at") or "") if kind == "finding" else "",
+                 summary=details.get("reason"), attribution="person", pr=int(pr.group(1)) if pr else None, **base)
+
+    # ------------------------------------------------------------------ side tables
+
+    def _id(self, prefix: str, number: Any) -> str:
+        return f"{prefix}:{number}{self.reader.tag}"
+
+    def refusals(self) -> None:
+        for row in self.rows("refusals", "refusal_id"):
+            category = str(row.get("category") or "")
+            self.add(self._id("refusal", row.get("refusal_id")), str(row.get("feature_id") or ""),
+                     at=row.get("occurred_at"),
+                     station=run_trace.REFUSAL_METHOD_STATIONS.get(row.get("method"), run_trace.UNKNOWN_STATION),
+                     kind="refusal", key=row.get("code"), milestone=row.get("milestone_id"),
+                     outcome="sent-back" if category in _SEND_BACK_CATEGORIES else "refused",
+                     summary=f"{row.get('method')} refused at {row.get('field_path')} [{category}]")
+
+    def failures(self) -> None:
+        attempts: list[tuple[str, str, str, str]] = []
+        for row in self.rows("failure_attempts", "attempt_id"):
+            feature, milestone = str(row.get("feature_id") or ""), str(row.get("milestone_id") or "")
+            ids = [clean(i, FIELD_MAX) for i in _json(row.get("failing_ids_json"), [])]
+            eid = self.add(self._id("attempt", row.get("attempt_id")), feature, at=row.get("created_at"),
+                           station="worker", kind="failure", key=row.get("classification"), milestone=milestone,
+                           attempt=row.get("attempt_no"), commit=row.get("head_sha"),
+                           outcome="sent-back" if row.get("classification") == "product" else "stopped",
+                           summary=f"attempt {row.get('attempt_no')} -> {row.get('decision')}; failing: {', '.join(ids)}")
+            self.link(eid, "belongs-to", self.contracts.get((feature, str(row.get("contract_hash") or ""))))
+            attempts.append((eid, feature, milestone, self.events[eid]["at"]))
+        leases = sorted((e["at"], e["id"], e["feature"], e["milestone"]) for e in self.events.values()
+                        if e["kind"] == "attempt")
+        for eid, feature, milestone, at in attempts:
+            following = next((i for t, i, f, m in leases if (f, m) == (feature, milestone) and t >= at), None)
+            self.link(eid, "followed-by", following)
+
+    def spec_verdicts(self) -> None:
+        for row in self.rows("spec_verifications", "rowid"):
+            feature = str(row.get("feature_id") or "")
+            verdict = str(row.get("verdict") or "")
+            number = sum(1 for e in self.events if e.startswith(f"spec:{feature}:")) + 1
+            eid = self.add(self._id(f"spec:{feature}", number), feature, at=row.get("recorded_at"),
+                           station="spec-verification", kind="verification", key=verdict.lower(),
+                           outcome="passed" if verdict == "ACCEPTED" else "sent-back",
+                           summary=f"spec verification {verdict} by {row.get('verifier')}")
+            self.link(eid, "belongs-to", self.contracts.get((feature, str(row.get("contract_hash") or ""))))
+
+    def unfinished(self) -> None:
+        for row in self.rows("verification_runs", "reservation_id"):
+            self.add(self._id("verification-run", row.get("reservation_id")), str(row.get("feature_id") or ""),
+                     station="milestone-verification", kind="stop", key="verification_unfinished",
+                     milestone=row.get("milestone_id"), outcome="stopped",
+                     summary="a verification was started and is not recorded as finished")
