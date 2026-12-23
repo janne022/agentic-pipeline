@@ -8,6 +8,8 @@
     pullRequests(first:50,after:$endCursor){pageInfo{hasNextPage endCursor}
     nodes{number headRefOid commits(first:100){nodes{commit{oid}}}}}}}'
     --jq '.data.repository.pullRequests.nodes[] | {pr:.number, head:.headRefOid, commits:[.commits.nodes[].commit.oid]}'
+A finding is left out only when a posted block of its head holds it (`review_findings.split_posted`); one that may
+be there is written with `maybe_posted_as`.
 Writes recovered.jsonl and recovered-unmapped.jsonl (heads without one pull request; no text).
 A `gate_note` added by hand to a row of recovered.jsonl (a reviewed allow marker) is kept.
 """
@@ -35,14 +37,14 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"no such file: {path}")
     rows = rf.read_jsonl(args.rows)
     comments = rf.read_jsonl(args.comments)
-    verdicts = rf.harvest(comments, 1, 10**9)[0]
-    found, unmapped, duplicates = rf.recover(rows, verdicts, rf.read_jsonl(args.prs), comments)
+    verdicts, posted, _, _ = rf.harvest(comments, 1, 10**9)
+    found, unmapped, duplicates = rf.recover(rows, verdicts, rf.read_jsonl(args.prs), comments, posted)
     notes = {r["id"]: r["gate_note"] for r in rf.read_jsonl(args.out / "recovered.jsonl") if "gate_note" in r}
     found = [dict(f, gate_note=notes[f["id"]]) if f["id"] in notes else f for f in found]
     rf.write_jsonl(args.out / "recovered.jsonl", found)
     rf.write_jsonl(args.out / "recovered-unmapped.jsonl", unmapped)
     print(f"rows={len(rows)} recovered={len(found)} duplicates_of_posted_blocks={duplicates} "
-          f"unmapped_reviews={len(unmapped)} without_round={sum(f['round'] is None for f in found)}")
+          f"ambiguous={sum('maybe_posted_as' in f for f in found)} unmapped_reviews={len(unmapped)} without_round={sum(f['round'] is None for f in found)}")
     return 0
 
 

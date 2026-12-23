@@ -89,10 +89,89 @@ def test_import_script_writes_both_files(tmp_path: Path) -> None:
         mod.main(["--rows", str(tmp_path / "absent")] + args[2:])
 
 
-def test_recover_skips_a_review_that_was_posted_with_its_block() -> None:
-    got, _, dup = rf.recover([row(H1), row(H1, "F2")], [verdict(5, 1, H1, "present")],
-                             [{"pr": 5, "head": H1, "commits": []}])
-    assert got == [] and dup == 2
+def posted(vid: str, fid: str = "F1", **over) -> dict:
+    """A harvested finding of a posted block: the reviewer's finding, usually reworded."""
+    said = {k: v for k, v in row(H1, fid).items() if k not in ("head", "at")} | {"evidence": ["a.py:1"]} | over
+    return {"id": f"{vid}.{fid}", "verdict": vid, "text": said["summary"], "structured": said}
+
+
+PRS5 = [{"pr": 5, "head": H1, "commits": []}]
+
+
+def test_recover_keeps_what_a_posted_subset_of_the_block_does_not_hold() -> None:
+    rows = [row(H1), row(H1, "F2", evidence=["c.py:3"]), row(H1, "F3")]
+    block = [posted("5.1", summary="reworded"), posted("5.1", "F3", summary="reworded too")]
+    got, _, dup = rf.recover(rows, [verdict(5, 1, H1, "present")], PRS5, posted=block)
+    assert dup == 2
+    # the id keeps the finding's place in the review, not in what is left of it
+    assert [(f["id"], f["structured"]["id"], f["verdict"]) for f in got] == [(f"5.s{H1[:12]}.2", "F2", "5.1")]
+    assert "maybe_posted_as" not in got[0]
+
+
+def test_an_omitted_finding_with_the_labels_and_evidence_of_a_posted_one_is_kept_marked() -> None:
+    verdicts, block = [verdict(5, 1, H1, "present")], [posted("5.1")]
+    got, _, dup = rf.recover([row(H1), row(H1, "F2")], verdicts, PRS5, posted=block)
+    assert dup == 1 and [(f["structured"]["id"], f["maybe_posted_as"]) for f in got] == [("F2", "5.1.F1")]
+    # the mark does not depend on the rows already left out, so a second harvest writes the same
+    assert rf.split_posted(got, verdicts, block) == (got, 0, 1)
+
+
+@pytest.mark.parametrize("change", [
+    {"severity": "blocking"}, {"class": "logic-bug"}, {"escaped_from": "spec"}, {"evidence": ["b.py:2"]},
+    {"id": "F9"},  # renumbered when posted
+])
+def test_recover_keeps_and_marks_a_finding_it_cannot_tell_apart(change: dict) -> None:
+    other = posted("5.1", **change)
+    got, _, dup = rf.recover([row(H1)], [verdict(5, 1, H1, "present")], PRS5, posted=[other])
+    assert dup == 0 and [f["maybe_posted_as"] for f in got] == [other["id"]]
+
+
+def test_recover_drops_nothing_for_an_empty_posted_block() -> None:
+    got, _, dup = rf.recover([row(H1)], [verdict(5, 1, H1, "present")], PRS5, posted=[])
+    assert dup == 0 and len(got) == 1 and "maybe_posted_as" not in got[0]
+
+
+@pytest.mark.parametrize("length", [7, 10, 40])
+def test_recover_matches_a_block_posted_with_a_shortened_head(length: int) -> None:
+    got, _, dup = rf.recover([row(H1)], [verdict(5, 1, H1[:length], "present")], PRS5, posted=[posted("5.1")])
+    assert (got, dup) == ([], 1)
+
+
+def block_comment(pr: int, head: str, findings: list[dict], cid: int = 1) -> dict:
+    block = json.dumps([f["structured"] for f in findings])
+    return comment(pr, f"VERDICT: APPROVE\nHEAD: {head}\n\n```json findings\n{block}\n```\n", cid)
+
+
+@pytest.mark.parametrize("head", [H1, H1[:8]])
+def test_harvest_drops_only_the_recovered_rows_the_block_holds(tmp_path: Path, head: str) -> None:
+    mod = script("harvest_review_findings")
+    rf.write_jsonl(tmp_path / "labels.jsonl", [{"id": "130.1.1"}])
+    rows, _, _ = rf.recover([row(H1), row(H1, "F2")], [], [{"pr": 400, "head": H1, "commits": []}])
+    rf.write_jsonl(tmp_path / "recovered.jsonl", rows)
+    src = tmp_path / "c.jsonl"
+    summary = f"VERDICT: APPROVE\nHEAD: {head}\n\n**Follow-ups**\n- a summary of the recovered findings\n"
+    rf.write_jsonl(src, [comment(400, summary), block_comment(400, head, [posted("400.2", summary="reworded")], 2)])
+    assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
+    first = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == first
+    assert [f["structured"]["id"] for f in rf.read_jsonl(tmp_path / "recovered.jsonl")] == ["F2"]
+    # the summary comment is not read a second time beside the recovered rows
+    assert [f["id"] for f in rf.read_jsonl(tmp_path / "later.jsonl")] == ["400.2.1"]
+
+
+def test_read_jsonl_splits_on_newlines_only(tmp_path: Path) -> None:
+    body = "one\u2028two\u2029three\x85four"
+    path = tmp_path / "c.jsonl"
+    path.write_bytes((json.dumps({"body": body}, ensure_ascii=False) + "\r\n").encode())
+    assert rf.read_jsonl(path) == [{"body": body}]
+
+
+def test_fetch_splits_on_newlines_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = script("harvest_review_findings")
+    out = json.dumps({"body": "one\u2028two"}, ensure_ascii=False) + "\n"
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": out})())
+    assert mod.fetch("o/r") == [{"body": "one\u2028two"}]
 
 
 @pytest.mark.parametrize("private", [
@@ -157,23 +236,6 @@ def test_a_quoted_report_is_not_a_verdict() -> None:
     assert rf.parse_comment("VERDICT: CANNOT_JUDGE\nno block here\n") is None
 
 
-def test_a_block_posted_later_replaces_the_recovered_rows(tmp_path: Path) -> None:
-    mod = script("harvest_review_findings")
-    rf.write_jsonl(tmp_path / "labels.jsonl", [{"id": "130.1.1"}])
-    rf.write_jsonl(tmp_path / "recovered.jsonl", [{"id": f"400.s{h[:12]}.1", "pr": 400, "head": h} for h in (H1, H2)])
-    src = tmp_path / "c.jsonl"
-    rf.write_jsonl(src, [
-        comment(400, f"VERDICT: APPROVE\nHEAD: {H1}\n\n**Follow-ups**\n- a summary of the recovered findings\n"),
-        comment(400, trailing(H1), 2, "2026-12-02T10:00:00Z"),
-    ])
-    assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
-    first = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-    assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
-    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == first
-    assert [f["head"] for f in rf.read_jsonl(tmp_path / "recovered.jsonl")] == [H2]
-    assert [f["id"] for f in rf.read_jsonl(tmp_path / "later.jsonl")] == ["400.2.1"]
-
-
 def test_findings_of_an_invalid_block_are_kept_without_labels() -> None:
     block = json.dumps([{"id": "F1", "severity": "blocking", "summary": "gate passes on a failed run",
                          "evidence": ["src/x.py:3", "docs/x.md", 7]},
@@ -225,9 +287,18 @@ def test_committed_dataset_is_valid_unique_and_has_no_private_text() -> None:
     assert recovered and all(f["source"] == "session-log" and f["pr"] and len(f["head"]) == 12 for f in recovered)
     verdict_urls = {v["id"]: (v["pr"], v["url"]) for v in rf.read_jsonl(DATA / "verdicts.jsonl")}
     assert not [f["id"] for f in recovered if f["verdict"] and verdict_urls.get(f["verdict"]) != (f["pr"], f["url"])]
-    posted = {(v["pr"], v["head"]) for v in rf.read_jsonl(DATA / "verdicts.jsonl")
-              if v.get("findings_block") == "present"}
-    assert not [f["id"] for f in recovered if (f["pr"], f["head"][:12]) in posted]
+    # No finding is counted twice: a recovered row beside a posted block of its head is none of that block's findings.
+    blocks = [f for f in findings if "structured" in f and f.get("source") != "session-log"]
+    verdicts = rf.read_jsonl(DATA / "verdicts.jsonl")
+    kept, matched, unsure = rf.split_posted(recovered, verdicts, blocks)
+    assert (kept, matched, unsure) == (recovered, 0, 0)
+    present = {v["id"]: v for v in verdicts if v.get("findings_block") == "present"}
+    # A posted block whose comment names no head counts for every head of its pull request.
+    said = {(f["pr"], (present[f["verdict"]]["head"] or "")[:7], f["text"]) for f in blocks if f["verdict"] in present}
+    assert not [f["id"] for f in recovered
+                if {(f["pr"], f["head"][:7], f["text"]), (f["pr"], "", f["text"])} & said]
+    # The three the head-wide rule lost.
+    assert {"575.s75c04385b398.5", "577.s8b03eb48fb1a.5", "580.sd72dd1b3a405.4"} <= set(ids)
     holding = {p.stem for p in DATA.glob("*.jsonl") if any("severity" in r for r in rf.read_jsonl(p))}
     assert holding == {"raw", "manual", "later", "recovered"}  # the files docs/review-findings.md names
     for path in DATA.glob("*.jsonl"):

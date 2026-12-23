@@ -255,6 +255,11 @@ def _check_verdict_matches(verdict: str, defects: list[dict]) -> list[dict]:
 COMMENT_MAX_CHARS = 65536  # GitHub's limit for one comment
 _VERDICT_LINE = re.compile(r"^[ \t#>*`]*VERDICT[ \t*`]*:(.*)$", re.M)
 _HEAD_LINE = re.compile(r"^[ \t#>*`]*HEAD[ \t*`]*:(.*)$", re.M)
+# The same lines behind a list marker, a table cell, a quote or emphasis, which `dev_mcp.last_verdict` and a reader
+# take for the verdict too. Only a recognised value counts, so a sentence about the head is not one.
+_WRAPPED = r"^(?:[^\w\n]|_|\d+[.)]|\[[xX]\])*{}[ \t*_`]*[:|][\W_]*({})(?![A-Za-z0-9])"
+_WRAPPED_VERDICT = re.compile(_WRAPPED.format("VERDICT", r"APPROVE|REQUEST[ _\-]CHANGES|CANNOT[ _\-]JUDGE"), re.M | re.I)
+_WRAPPED_HEAD = re.compile(_WRAPPED.format("HEAD", "[0-9a-f]{7,40}"), re.M | re.I)
 
 
 def _normalise_verdict(value: str) -> str:
@@ -281,6 +286,7 @@ def verdict_comment(data: bytes, head: str) -> str:
     verdicts = {_normalise_verdict(m.group(1)) for m in _VERDICT_LINE.finditer(text)}
     if not verdicts:
         raise FindingsError("report has no VERDICT line")
+    verdicts |= {_normalise_verdict(m.group(1)) for m in _WRAPPED_VERDICT.finditer(text)}
     if len(verdicts) > 1:
         raise FindingsError(f"report has contradicting VERDICT lines: {', '.join(sorted(verdicts))}")
     verdict = verdicts.pop()
@@ -296,6 +302,9 @@ def verdict_comment(data: bytes, head: str) -> str:
         raise FindingsError(f"report HEAD {named!r} is not a full 40-hex SHA")
     if named != head:
         raise FindingsError(f"report HEAD {named} is not the head given with --head ({head}); review the current head")
+    others = sorted({m.group(1) for m in _WRAPPED_HEAD.finditer(text) if not head.startswith(m.group(1).lower())})
+    if others:
+        raise FindingsError(f"report names more than one HEAD: {head} and {', '.join(others)}")
     _check_verdict_matches(verdict, defects)
     rest = _HEAD_LINE.sub("\x00", _VERDICT_LINE.sub("\x00", text))
     rest = rest.replace("\x00\n", "").replace("\x00", "").strip("\n")
@@ -572,7 +581,7 @@ def harvest(comments: Iterable[dict], min_pr: int = 120, max_pr: int = 268,
         for ordinal, p in enumerate(sorted(by_pr[pr], key=lambda x: (x["created_at"], x["cid"])), 1):
             vid = f"{pr}.{ordinal}"
             # The reviewer's own block, recovered from the session log, replaces a summary without it.
-            if p["findings_block"] != "present" and p["head"] and (pr, p["head"][:12]) in recovered:
+            if p["findings_block"] != "present" and any(n == pr and _same_head(h, p["head"]) for n, h in recovered):
                 p.update(findings=[], findings_block="recovered")
             verdicts.append({"id": vid, "pr": pr, "ordinal": ordinal,
                              "round": p["round"] if p["round"] is not None else ordinal,
@@ -651,17 +660,60 @@ def _titled(comments: list[dict], pr: int, head: str) -> tuple[int | None, None,
     return None, None, ""
 
 
-def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
-            comments: Iterable[dict] = ()) -> tuple[list[dict], list[dict], int]:
+def _same_head(a: str | None, b: str | None) -> bool:
+    """Whether two heads, each full or shortened, name one commit."""
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def _identity(finding: dict) -> tuple:
+    """What a finding keeps when its summary is reworded: its labels and its file:line evidence."""
+    refs = frozenset(e.strip() for e in finding.get("evidence") or [] if _EVIDENCE.fullmatch(e.strip()))
+    return finding.get("severity"), finding.get("class"), finding.get("escaped_from"), refs
+
+
+def split_posted(rows: list[dict], verdicts: list[dict], findings: list[dict]) -> tuple[list[dict], int, int]:
+    """(recovered rows to keep, rows a posted block holds, kept rows that may be in one).
+
+    A row is in a posted block of its pull request and head when a finding there has its id, severity, class,
+    station and evidence; summaries were reworded when posted, so the text does not count. A row whose id is there
+    with other values, or whose values and evidence are there under another id, cannot be told apart: it is kept
+    with `maybe_posted_as` naming that finding, for a reader to judge."""
+    blocks = {v["id"]: v for v in verdicts if v.get("findings_block") == "present"}
+    posted = [(blocks[f["verdict"]], f) for f in findings if "structured" in f and f.get("verdict") in blocks]
+    kept: list[dict] = []
+    matched = unsure = 0
+    for row in rows:
+        here = {i for i, v in blocks.items() if v["pr"] == row["pr"] and _same_head(v["head"], row["head"])}
+        if not here:
+            kept.append(row)
+            continue
+        said = row.get("structured") or {}
+        near = [(f["id"], f["structured"]) for v, f in posted if v["id"] in here]
+        if any(s["id"] == said.get("id") and _identity(s) == _identity(said) for _, s in near):
+            matched += 1
+            continue
+        maybe = ([i for i, s in near if s["id"] == said.get("id")]
+                 or [i for i, s in near if _identity(s)[-1] and _identity(s) == _identity(said)])
+        row = {k: v for k, v in row.items() if k != "maybe_posted_as"}
+        if maybe:
+            row["maybe_posted_as"] = maybe[0]
+            unsure += 1
+        kept.append(row)
+    return kept, matched, unsure
+
+
+def recover(rows: list[dict], verdicts: list[dict], prs: list[dict], comments: Iterable[dict] = (),
+            posted: Iterable[dict] = ()) -> tuple[list[dict], list[dict], int]:
     """(findings, unmapped reviews, duplicates skipped) for findings recovered from a session log.
 
     Rows keep 12 characters of the head, as verdicts.jsonl does: the secrets gate refuses a quoted
     40-hex string. `rows` are findings with `head` and `at`; `verdicts` the harvested verdict comments; `prs` dicts
-    with `pr`, `head` and `commits`. A head is mapped by the commits of one pull request, a verdict
+    with `pr`, `head` and `commits`; `posted` the harvested findings, of which `split_posted` finds the rows that a
+    posted block already holds. A head is mapped by the commits of one pull request, a verdict
     comment naming it deciding between several; otherwise it is listed, never guessed. The round is the
     place of the head's verdict comment among the PR's verdicts, else the "round N" of the heading of a
     comment naming the head there, else null."""
-    comments = list(comments)
+    comments, posted = list(comments), list(posted)
     by_head: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by_head[r["head"]].append(r)
@@ -681,11 +733,9 @@ def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
             continue
         pr = candidates.pop()
         own = sorted((v for v in named if v["pr"] == pr), key=lambda v: v["ordinal"])
-        if any(v.get("findings_block") == "present" for v in own):
-            duplicates += len(items)
-            continue
         number, verdict_id, url = (own[-1]["ordinal"], own[-1]["id"], own[-1]["url"]) if own else _titled(comments, pr, head)
-        for index, item in enumerate(items, 1):
+        rows_of_head: list[dict] = []
+        for index, item in enumerate(items, 1):  # the index is the finding's place in the review, posted or not
             structured = {k: item[k] for k in (*FINDING_KEYS, "level") if k in item}
             structured["summary"] = redact_private(structured["summary"])
             evidence = [redact_private(str(e)) for e in structured.get("evidence") or []]
@@ -701,7 +751,10 @@ def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
             other = [e for e in evidence if e not in structured["evidence"]]
             if other:
                 row["other_evidence"] = other
-            found.append(row)
+            rows_of_head.append(row)
+        kept, matched, _ = split_posted(rows_of_head, own, posted)
+        found.extend(kept)
+        duplicates += matched
     found.sort(key=lambda f: (f["pr"], f["head"], f["index"]))
     unmapped.sort(key=lambda u: u["head"])
     return found, unmapped, duplicates
@@ -712,7 +765,8 @@ def recover(rows: list[dict], verdicts: list[dict], prs: list[dict],
 def read_jsonl(path: Path) -> list[dict]:
     if not path.exists():
         return []
-    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # Newlines only: a JSON string may hold U+2028 and the like, which `splitlines` would cut at.
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").split("\n") if ln.strip()]
 
 
 def write_jsonl(path: Path, rows: list[dict]) -> None:

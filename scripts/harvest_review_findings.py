@@ -7,8 +7,8 @@ Check:   python scripts/harvest_review_findings.py --missing-since YYYY-MM-DD
          (lists verdict comments without a findings block, exit 1 if any)
 Rows of pull requests outside --min-pr..--max-pr are kept as they are. Where --out
 has a labels.jsonl, the default starts at PR 269, raw.jsonl keeps the labelled
-findings and every other finding goes to later.jsonl. Rows of recovered.jsonl whose head now has
-a verdict comment with its block are dropped.
+findings and every other finding goes to later.jsonl. A row of recovered.jsonl that a posted block of
+its head now holds is dropped; one that may be in it is kept and marked (`split_posted`).
 The offline fixture is JSON lines with id, html_url, issue_url, created_at, body
 (the shape `gh api repos/OWNER/NAME/issues/comments` returns).
 """
@@ -33,7 +33,7 @@ def fetch(repo: str) -> list[dict]:
     out = subprocess.run(
         ["gh", "api", "--paginate", f"repos/{repo}/issues/comments?per_page=100", "--jq", _JQ],
         check=True, capture_output=True, text=True, encoding="utf-8").stdout
-    return [json.loads(ln) for ln in out.splitlines() if ln.strip()]
+    return [json.loads(ln) for ln in out.split("\n") if ln.strip()]
 
 
 def _day(value: str) -> str:
@@ -71,9 +71,8 @@ def main(argv: list[str] | None = None) -> int:
                           + [(v["pr"], v["head"]) for v in rf.read_jsonl(args.out / "verdicts.jsonl")
                              if v.get("findings_block") == "recovered"])
     verdicts, findings, followups, unparsed = rf.harvest(comments, args.min_pr, args.max_pr, recovered)
-    posted = {(v["pr"], v["head"]) for v in verdicts if v["findings_block"] == "present"}
-    kept = [r for r in rows if (r["pr"], r["head"][:12]) not in posted]
-    if kept != rows:  # the block was posted after the import: the comment's findings replace these
+    kept, superseded, unsure = rf.split_posted(rows, verdicts, findings)
+    if kept != rows:  # a block was posted after the import: the comment's findings replace the ones it holds
         rf.write_jsonl(args.out / "recovered.jsonl", kept)
     def merged(names: tuple[str, ...], rows: list[dict], pr_of=lambda r: r["pr"]) -> list[dict]:
         return _merge([args.out / f"{n}.jsonl" for n in names], rows, pr_of, args.min_pr, args.max_pr)
@@ -87,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
                    merged(("unparsed",), unparsed, lambda r: int(r["verdict"].split(".")[0])))
     print(f"verdicts={len(verdicts)} findings={len(findings)} followup_comments={len(followups)} "
           f"unparsed={len(unparsed)}")
+    print(f"recovered rows superseded={superseded} ambiguous={unsure}")
     blocks = [v["findings_block"] for v in verdicts]
     print(f"structured_blocks={blocks.count('present')} missing={blocks.count('missing')} "
           f"invalid={blocks.count('invalid')} (missing/invalid use the heuristic parser)")
