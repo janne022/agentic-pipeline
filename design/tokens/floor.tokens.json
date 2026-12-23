@@ -1,0 +1,183 @@
+{
+  "$description": "Floor, the desktop app (#840). Proposed, not approved. W3C DTCG. Hand-written to mirror design/floor/index.html; Penpot was not connected. color.dark and color.light have identical keys, so one generator pass per theme gives the CSS variables.",
+  "color": {
+    "$type": "color",
+    "dark": {
+      "bg": { "$value": "#15181a", "$description": "Window and canvas background." },
+      "surface": { "$value": "#1e2225", "$description": "Panels, title bar, stations." },
+      "raised": { "$value": "#272c30", "$description": "Hover, pressed segment, toast, menu." },
+      "line": { "$value": "#3a4147", "$description": "Decorative dividers only, never the only edge of a control." },
+      "edge": { "$value": "#66717a", "$description": "Arrows, station and control borders. At least 3:1 on bg and surface." },
+      "grid-dot": { "$value": "#2c3236" },
+      "text": { "$value": "#ecebe6" },
+      "muted": { "$value": "#aeb4b9" },
+      "focus": { "$value": "#9ecbff" },
+      "desk": { "$value": "#ffd24a", "$description": "Desk header and the chip of a run that waits for the owner." },
+      "desk-ink": { "$value": "#1d1700" },
+      "state": {
+        "queued": { "$value": "#bfc3c8" },
+        "running": { "$value": "#5fd8b2" },
+        "waiting-ci": { "$value": "#8cbcff" },
+        "quiet": { "$value": "#a9c9bb" },
+        "stalled": { "$value": "#ffa766" },
+        "waiting-owner": { "$value": "#ffd45c" },
+        "failed": { "$value": "#ff938a" },
+        "tooling-failed": { "$value": "#eba3e6" },
+        "done": { "$value": "#98cf8e" },
+        "cancelled": { "$value": "#a9adb4" }
+      },
+      "tint": {
+        "queued": { "$value": "#313539" },
+        "running": { "$value": "#263836" },
+        "waiting-ci": { "$value": "#2b343f" },
+        "quiet": { "$value": "#2f3637" },
+        "stalled": { "$value": "#39322d" },
+        "waiting-owner": { "$value": "#39372c" },
+        "failed": { "$value": "#393031" },
+        "tooling-failed": { "$value": "#37323c" },
+        "done": { "$value": "#2d3732" },
+        "cancelled": { "$value": "#2f3336" }
+      }
+    },
+    "light": {
+      "bg": { "$value": "#eceff0" },
+      "surface": { "$value": "#ffffff" },
+      "raised": { "$value": "#f4f6f7" },
+      "line": { "$value": "#c5ccd1" },
+      "edge": { "$value": "#747e86" },
+      "grid-dot": { "$value": "#cfd5d9" },
+      "text": { "$value": "#1b2024" },
+      "muted": { "$value": "#4d555c" },
+      "focus": { "$value": "#1657b0" },
+      "desk": { "$value": "#ffd84d" },
+      "desk-ink": { "$value": "#1d1700" },
+      "state": {
+        "queued": { "$value": "#50575e" },
+        "running": { "$value": "#08684f" },
+        "waiting-ci": { "$value": "#1d539f" },
+        "quiet": { "$value": "#42624f" },
+        "stalled": { "$value": "#8f4500" },
+        "waiting-owner": { "$value": "#725000" },
+        "failed": { "$value": "#a3231a" },
+        "tooling-failed": { "$value": "#852785" },
+        "done": { "$value": "#2b6423" },
+        "cancelled": { "$value": "#565d64" }
+      },
+      "tint": {
+        "queued": { "$value": "#eeeeef" },
+        "running": { "$value": "#e6f0ed" },
+        "waiting-ci": { "$value": "#e8eef5" },
+        "quiet": { "$value": "#ecefed" },
+        "stalled": { "$value": "#f4ece6" },
+        "waiting-owner": { "$value": "#f1eee6" },
+        "failed": { "$value": "#f6e9e8" },
+        "tooling-failed": { "$value": "#f3e9f3" },
+        "done": { "$value": "#eaf0e9" },
+        "cancelled": { "$value": "#eeeff0" }
+      }
+    },
+    "window-close-hover": { "$value": "#c42b1c", "$description": "Windows close button, both themes." },
+    "window-close-hover-ink": { "$value": "#ffffff" }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "sans": { "$value": ["Segoe UI Variable Text", "Segoe UI", "system-ui", "sans-serif"] },
+      "mono": { "$value": ["Cascadia Mono", "Consolas", "monospace"] }
+    },
+    "size": {
+      "$type": "dimension",
+      "meta": { "$value": "13px", "$description": "Smallest size anywhere." },
+      "compact": { "$value": "14px", "$description": "List titles, history, buttons, facts." },
+      "body": { "$value": "15px" },
+      "title": { "$value": "16px", "$description": "Station and card titles (h3)." },
+      "section": { "$value": "19px", "$description": "Panel headings (h2)." },
+      "page": { "$value": "24px", "$description": "The run's title." }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular": { "$value": 400 },
+      "strong": { "$value": 600 },
+      "heading": { "$value": 700 }
+    },
+    "line-height": {
+      "$type": "number",
+      "heading": { "$value": 1.3 },
+      "list": { "$value": 1.4 },
+      "body": { "$value": 1.5 }
+    }
+  },
+  "space": {
+    "$type": "dimension",
+    "1": { "$value": "4px" },
+    "2": { "$value": "8px" },
+    "3": { "$value": "12px" },
+    "4": { "$value": "16px" },
+    "5": { "$value": "24px" },
+    "6": { "$value": "32px" }
+  },
+  "radius": {
+    "$type": "dimension",
+    "process-node": { "$value": "4px" },
+    "agent-node": { "$value": "28px" },
+    "control": { "$value": "8px" },
+    "chip": { "$value": "10px" },
+    "popover": { "$value": "12px" },
+    "panel": { "$value": "14px" },
+    "end": { "$value": "20px" }
+  },
+  "border-width": {
+    "$type": "dimension",
+    "hairline": { "$value": "1px" },
+    "node": { "$value": "1.5px" },
+    "node-current": { "$value": "2.5px" },
+    "process-top-bar": { "$value": "6px" },
+    "current-halo": { "$value": "4px" },
+    "arrow": { "$value": "1.8px" },
+    "arrow-taken": { "$value": "3.5px" },
+    "focus": { "$value": "3px" }
+  },
+  "size": {
+    "$type": "dimension",
+    "window-min-width": { "$value": "960px" },
+    "window-min-height": { "$value": "640px" },
+    "window-default-width": { "$value": "1280px" },
+    "window-default-height": { "$value": "800px" },
+    "small-window-width": { "$value": "380px" },
+    "small-window-height": { "$value": "640px" },
+    "breakpoint-side-desk": { "$value": "1260px" },
+    "breakpoint-right-rail": { "$value": "1600px" },
+    "titlebar-height": { "$value": "45px" },
+    "caption-button-width": { "$value": "46px" },
+    "target-min": { "$value": "44px" },
+    "icon": { "$value": "16px" },
+    "desk-width": { "$value": "296px" },
+    "desk-width-wide": { "$value": "340px" },
+    "node-width": { "$value": "166px" },
+    "node-height": { "$value": "120px" },
+    "node-gap-x": { "$value": "76px" },
+    "node-gap-y": { "$value": "96px" }
+  },
+  "canvas": {
+    "scale-min": { "$type": "number", "$value": 1, "$description": "Never shrink. A larger flow pans." },
+    "scale-max": { "$type": "number", "$value": 1.35 }
+  },
+  "shadow": {
+    "popover": { "$type": "shadow", "$value": { "color": "#00000059", "offsetX": "0px", "offsetY": "12px", "blur": "32px", "spread": "0px" } }
+  },
+  "motion": {
+    "duration": {
+      "$type": "duration",
+      "popover": { "$value": "150ms" },
+      "row-change": { "$value": "200ms" },
+      "desk-turns": { "$value": "240ms" },
+      "handoff": { "$value": "600ms" },
+      "edge-march": { "$value": "1200ms" },
+      "wsl-starting": { "$value": "1400ms" }
+    },
+    "easing": {
+      "$type": "cubicBezier",
+      "out": { "$value": [0.2, 0, 0, 1] }
+    }
+  }
+}
