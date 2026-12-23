@@ -459,7 +459,7 @@ def test_an_allowed_spawn_does_not_read_the_manifest(target, monkeypatch):
     def fail(*_args):
         raise AssertionError("manifest read for an allowed name")
 
-    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #809 env var name, not a credential
     monkeypatch.setattr(guard_hook, "_read_manifest", fail)
     payload = {"tool_name": "Agent", "tool_input": {"subagent_type": "backend-worker"},
                "cwd": str(target)}
