@@ -11,11 +11,11 @@ covers:
   - src/agentic_pipeline/_controller_release.py
 file_hashes:
   - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
-  - 293813261ae5 src/agentic_pipeline/_controller_features.py
+  - d6e83f4fc22c src/agentic_pipeline/_controller_features.py
   - e523ea291777 src/agentic_pipeline/_controller_release.py
   - f91c1b8a8721 src/agentic_pipeline/approval_signature.py
   - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:29c36cae0576a9ceb5934efeed9d1539923e59682354469e2a1e9b15f714ea17
+fingerprint: sha256:19d4521bf90d1b4efc877b669f26408044b9ab8a4af400e65bbc87b1a4a586c4
 ---
 
 # Authority inventory: where a name string grants authority (#279)

@@ -119,7 +119,8 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from . import agent_render, ci_events, testing_contracts, verify_sequence
-from .belt_prompt import worker_prompt
+from .belt_git import git_review_base, git_review_diff, git_untracked
+from .belt_prompt import ReviewPromptTooLarge, review_prompt, worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
 from .controller import Controller, ControllerError, demanding_roots
 from .mergeprovenance import ControllerReview
@@ -259,6 +260,8 @@ class Ports:
     ci: Any  # observe(repo, pr_number) -> receipt
     qa: Any  # review(feature_id, *, head_sha, pr_number) -> verdict
     merge: Any  # decide(pr_number, head_sha) -> merge-decision verdict dict
+    # #747: (repository, head) -> the merge base of the head with the repository's default branch, or None
+    review_base: Callable[[str, str], str | None] | None = None
 
 
 # harness name -> factory(project, state_dir=..., review_source=...) -> Ports. ``state_dir`` is the belt's own state
@@ -476,6 +479,7 @@ class Belt:
                  changed_paths: Callable[[Path, str, str], list[str]] = git_changed_paths,
                  descends: Callable[[Path, str, str], bool] | None = None,
                  at_head: Callable[[Path, str], bool] | None = None,
+                 review_base: Callable[[str, str], str | None] | None = None,
                  hold_note: str = "", quota: dict[str, Any] | None = None) -> None:
         self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
         self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
@@ -488,6 +492,7 @@ class Belt:
         self.events = ci_events.CiEvents(listen, clock=clock, sleep=sleep, poll_seconds=POLL_SECONDS)
         self.changed_paths = changed_paths
         self.descends, self.at_head = descends or _git_descends, at_head or _git_at_head
+        self.review_base = review_base
         self._empty_schedule: tuple | None = None  # what the last schedule that returned nothing saw (#746)
         self.fid = ""
         self.st: dict[str, Any] = {}
@@ -1722,11 +1727,20 @@ class Belt:
         tries = tried["tries"] if tried.get("head") == head else 0
         if tries >= REVIEW_TRIES:
             return self._no_verdict_stop(head, tries, tried["why"])
+        try:  # before the try is counted: a prompt that cannot fit starts no reviewer
+            prompt = self._review_prompt(f, head, pr)
+        except ReviewPromptTooLarge as exc:
+            return self._stop(
+                "owner_decision", None,
+                f"review prompt too large: {exc.size} bytes without any file row or diff; a command-line argument is "
+                f"limited to {PROMPT_LIMIT_BYTES} bytes",
+                "review and merge this PR outside the belt, or approve a shorter contract",
+                {"stop": "prompt_too_large", "bytes": exc.size, "limit": PROMPT_LIMIT_BYTES})
         # counted before the reviewer starts: a belt killed while it runs has used a try
         self.st["no_verdict"] = {"head": head, "tries": tries + 1,
                                  "why": "a reviewer run was started and did not report back"}
         self._save()
-        r = self.qa.review(self.fid, head_sha=head, pr_number=pr)
+        r = self.qa.review(self.fid, head_sha=head, pr_number=pr, prompt=prompt)
         self._record_usage(r.get("usage"), f"review:{r.get('run_id') or head}", FINAL_QA_KEY)
         if r.get("harness_limit"):  # #684: a refusing harness is not a review and does not use up a try
             limit = str(r["harness_limit"])
@@ -1746,6 +1760,24 @@ class Belt:
             defects=r.get("defects") or None, review_content=r.get("review_content", ""),
             expected_revision=f["revision"], idempotency_key=self._key("review", head, f["revision"]))
         return None
+
+    def _review_prompt(self, f: dict, head: str, pr: int) -> str:
+        """#747: the controller's evidence and git's diff for `head`, never the worker's report or the PR text."""
+        evidence = self.ctl.review_evidence(self.fid, head_sha=head)
+        try:
+            at_head = self.at_head(self.project, head)
+        except (OSError, subprocess.SubprocessError):
+            at_head = None
+        # The base comes from the controller, or from GitHub's answer about the pushed head; no local ref or
+        # branch is read, so a worker cannot move the base past its own changes.
+        base = evidence.get("base_sha")
+        found = self.review_base(str(f.get("repository") or ""), head) if self.review_base else None
+        merged = git_review_base(self.project, base, found, head)
+        base = merged or base
+        evidence = {**evidence, "base_sha": base, "base_from_default_branch": merged is not None,
+                    "diff": git_review_diff(self.project, base, head), "worktree_at_head": at_head,
+                    "untracked": git_untracked(self.project)}
+        return review_prompt(self.fid, head_sha=head, pr_number=pr, evidence=evidence, limit=PROMPT_LIMIT_BYTES)
 
     def _signature_stop(self, f: dict) -> RunResult | None:
         """#794: the belt cannot sign. Where a signed verdict is demanded it stops before a reviewer starts."""
@@ -1853,7 +1885,7 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                         review_source=ControllerReview(args.db.resolve(), args.feature,
                                                        root=getattr(controller, "root", None)))  # #794
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
-                    harness=args.harness, project=project, state_dir=state_dir,
+                    harness=args.harness, project=project, state_dir=state_dir, review_base=getattr(ports, "review_base", None),
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
                     ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
                     hold_note=HOLD_LIMIT, quota=quota_from_env())

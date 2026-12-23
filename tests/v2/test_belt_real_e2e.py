@@ -64,7 +64,7 @@ class _CI:
 
 
 class _QA:
-    def review(self, feature_id, *, head_sha, pr_number):
+    def review(self, feature_id, *, head_sha, pr_number, prompt=None):
         return {"verdict": "APPROVED", "reviewer": "qa-judge", "defects": [], "review_content": "ok"}
 
 
