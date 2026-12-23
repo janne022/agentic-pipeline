@@ -294,6 +294,19 @@ def test_report_that_is_only_a_markdown_fenced_block_is_not_approved(opener, inn
     assert "no usable VERDICT" in r["defects"][0]
 
 
+@pytest.mark.parametrize("report", [
+    f"```\n\t```\n{_PLAIN_APPROVE}\n```",  # a tab is four columns: neither closes
+    f"\t```\n```\n{_PLAIN_APPROVE}\n```",  # nor opens
+    f"```\n \t```\n{_PLAIN_APPROVE}\n```",
+    f"```\nx\f```\n{_PLAIN_APPROVE}\n```",  # form feed and U+2028 do not end a Markdown line
+    f"```\nx\u2028```\n{_PLAIN_APPROVE}\n```",
+])
+def test_report_fenced_around_a_false_delimiter_is_not_approved(report):
+    r = belt_claude.parse_review(report, HEAD_2)
+    assert r["verdict"] == "DEFECTS_FOUND"
+    assert "no usable VERDICT" in r["defects"][0]
+
+
 def test_plain_approve_after_a_nested_fence_block_is_approved():
     _assert_approved(f"~~~\n```\nls\n```\n~~~\n````\n```\n````\n``` inline ```\n```\n```\n\n{_PLAIN_APPROVE}")
 

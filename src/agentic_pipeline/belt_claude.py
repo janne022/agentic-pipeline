@@ -61,7 +61,7 @@ _LOOSE_VERDICT_RE = re.compile(r"^[ \t>*_#+-]*VERDICT[ \t]*:.*$", re.M | re.I)
 _LOOSE_HEAD_RE = re.compile(r"^[ \t>*_#+-]*HEAD[ \t]*:.*$", re.M | re.I)
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
 # an opening fence as Markdown reads it: a backtick fence has no backtick after it (that is inline code)
-_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")  # a leading tab is four columns: not a fence
 
 
 def _fence_split(text: str) -> Iterator[tuple[bool, str]]:
@@ -83,9 +83,9 @@ def _outside_matched_fences(text: str) -> str:
     """The lines outside fences as Markdown pairs them: a fence is closed only by a bare run of the same
     character at least as long as the opener; an unclosed fence hides the rest."""
     opener, kept = "", []
-    for line in text.splitlines():
+    for line in re.split(r"\r\n|\r|\n", text):  # Markdown line endings only, not splitlines()'s extras
         if opener:
-            if re.fullmatch(rf"[ \t]{{0,3}}{opener[0]}{{{len(opener)},}}[ \t]*", line):
+            if re.fullmatch(rf" {{0,3}}{opener[0]}{{{len(opener)},}}[ \t]*", line):
                 opener = ""
         elif match := _FENCE_OPEN_RE.match(line):
             opener = match.group(1)
