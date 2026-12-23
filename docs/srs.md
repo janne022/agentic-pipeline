@@ -9,11 +9,11 @@ covers:
   - src/agentic_pipeline/portable_ci.py
   - src/agentic_pipeline/landing.py
 file_hashes:
-  - 417b18668d53 src/agentic_pipeline/cli.py
+  - 111a888212b9 src/agentic_pipeline/cli.py
   - 52cdc28eabae src/agentic_pipeline/landing.py
   - e6212c4dc7c8 src/agentic_pipeline/portable_ci.py
   - 858871306bd0 src/agentic_pipeline/testing_contracts.py
-fingerprint: sha256:0ea072a3d733a057d5575334b4ab808ba6fca6a4c9c32398c8acb0a70e533401
+fingerprint: sha256:e299a45ad7cb6ff23bf09eb1500499689055b25bdd98a63301e3bf1acde59c7c
 ---
 
 # agentic-pipeline system requirements specification
