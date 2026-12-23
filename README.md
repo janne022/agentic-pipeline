@@ -75,7 +75,7 @@ Reach says whether a feature arrives in a target repo: `default` (installed or g
 | `report tournaments` | Count how often a prototype tournament changed the decision. | default | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `report usage` | Count calls per pipeline tool and role from the activity ledger, and list tools never called. | default |  |
 | `routing show` | Show the effective model routing per stage and role (read-only, offline). | default |  |
-| `run` | Drive one feature from intake to a merge decision (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
+| `run` | Drive one feature from intake to a merge decision, or to a verified merge when release.auto_merge is on (the belt). | hermes-only | [#335](https://github.com/janne022/agentic-pipeline/issues/335) |
 | `run-trace note` | Append an intervention, defect or observation to the run trace. | hermes-only |  |
 | `run-trace report` | Print the run trace and station attribution summary. | hermes-only |  |
 | `spec lint` | Advisory findings for a planned contract. | default |  |

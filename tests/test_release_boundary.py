@@ -439,7 +439,7 @@ def test_landed_but_unasserted_merge_is_unresolved(tmp_path):
 def test_cli_submit_release_reports_release_disabled(tmp_path, capsys):
     from agentic_pipeline.cli import main
     ctrl, head = _eligible(tmp_path, None)
-    rc = main(["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", FEATURE,
+    rc = main(["controller", "--db", str(ctrl.db_path), "--repo", str(ctrl.root), "submit-release", "--feature", FEATURE,
                "--expected-head-sha", head, "--idempotency-key", "cli-1"])
     assert rc == 1
     assert "release_disabled" in capsys.readouterr().err

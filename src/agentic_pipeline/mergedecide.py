@@ -27,6 +27,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 from . import gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
@@ -599,7 +600,12 @@ def merge_exec(
 
     `expected_head_sha` pins the head the caller reviewed (#277): a PR whose
     live head differs is refused with `head_moved` before anything is merged.
-    `expected_base` likewise pins the branch merged into (#829).
+    `expected_base` likewise pins the branch merged into (#829). With it (the
+    merge nobody watches) a diff on a path that the base also changed since the
+    branch left it is refused too: the rebased file would differ from the
+    reviewed one, and the landing could not be verified.
+
+    ``needs_owner`` marks a refusal that another run cannot get past.
 
     Without `confirm` the command is a verdict-only dry run (safe default).
     ``review_source`` is passed to both ``decide`` calls (#794).
@@ -662,6 +668,7 @@ def merge_exec(
         return out
     out["enforcement_paths"] = enforcement["enforcement_paths"]
     if enforcement["workflow_or_gates"] and not workflows_change_approved:
+        out["needs_owner"] = True
         out["refused"] = (
             "D-M2: this diff touches the enforcement layer "
             f"({', '.join(enforcement['enforcement_paths'][:5])}); "
@@ -683,6 +690,20 @@ def merge_exec(
             )
             return out
         out["conflict_assertion"] = "clean"
+
+    if expected_base is not None:
+        try:
+            both = _changed_on_both(repo, number, before, actual_base)
+        except SourceError as exc:
+            out["refused"] = f"what {actual_base} changed since the branch left it is unreadable: {exc}"
+            return out
+        if both:
+            out["needs_owner"] = True
+            out["refused"] = (
+                f"{actual_base} changed {', '.join(both[:5])} since the branch left it, so the landed files would "
+                f"differ from the reviewed head and the landing could not be verified; nothing was merged"
+            )
+            return out
 
     try:
         if (mergerepo.pr_oid(repo, number) != before or
@@ -793,6 +814,35 @@ def merge_exec(
         "changed_paths_checked": len(paths),
     })
     return out
+
+
+#: The compare API lists at most this many files, so a list this long may be cut.
+_COMPARE_FILES_LIMIT = 300
+
+
+def _changed_on_both(repo: str, number: int, head: str, base: str) -> list[str]:
+    """The paths of PR ``number`` that ``base`` changed too since ``head`` left it; ``SourceError`` unless complete."""
+    data = mergeauth.gh_api(f"repos/{repo}/compare/{head}...{quote(base, safe='')}")
+    ahead = data.get("ahead_by") if isinstance(data, dict) else None
+    if type(ahead) is not int:
+        raise SourceError("the comparison of the head with the base has no ahead_by")
+    if ahead == 0:
+        return []
+    files = data.get("files")
+    if not isinstance(files, list) or len(files) >= _COMPARE_FILES_LIMIT:
+        raise SourceError("the base's changes are not listed completely")
+    theirs: set[str] = set()
+    for row in files:
+        name = row.get("filename") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name:
+            raise SourceError("the comparison lists a file without a name")
+        theirs.add(name)
+        if isinstance(row.get("previous_filename"), str):
+            theirs.add(row["previous_filename"])
+    ours = _pr_changed_paths(repo, number, include_removed=True)
+    if ours is None:
+        raise SourceError("the PR's changed-file list could not be read")
+    return sorted(theirs & set(ours))
 
 
 def _pr_changed_paths(repo: str, number: int, *, include_removed: bool = False) -> list[str] | None:

@@ -56,6 +56,7 @@ class _Remote:
         self.files = [{"filename": "test_pages.py", "status": "modified"}]
         self.ci = ("completed", "success")
         self.on_merge = None  # replaces what the merge command does
+        self.main_changed = []  # what main changed since the branch left it
 
     def answer(self, argv):
         text = " ".join(argv)
@@ -74,18 +75,26 @@ class _Remote:
                          "base": {"ref": self.base, "repo": {"full_name": TEST_REPO}},
                          "changed_files": len(self.files)})
         if "/branches/" in text:
+            if not argv[2].endswith("/branches/main"):  # the PR's branch is deleted after a merge
+                return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
             return done({"commit": {"sha": TIP}})
+        if f"/compare/{self.head}...main" in text:
+            return done({"ahead_by": len(self.main_changed), "files": [dict(row) for row in self.main_changed]})
         if "/compare/" in text:
             return done({"status": "ahead", "base_commit": {"sha": LANDED}, "merge_base_commit": {"sha": LANDED}})
         if "/git/trees/" in text:
-            return done({"truncated": False, "tree": [
-                {"path": "test_pages.py", "mode": "100644", "type": "blob", "sha": "a" * 40}]})
+            tree = [{"path": "test_pages.py", "mode": "100644", "type": "blob", "sha": "a" * 40}]
+            if LANDED in text:  # the rebased commit also holds what main got meanwhile
+                tree += [{"path": row["filename"], "mode": "100644", "type": "blob", "sha": "b" * 40}
+                         for row in self.main_changed if row["filename"] != "test_pages.py"]
+            return done({"truncated": False, "tree": tree})
         if "baseRefName" in text:
             return done({"baseRefName": self.base})
         if "mergedAt" in text:
             state = "MERGED" if self.merged else self.pr_state
             return done({"state": state, "mergedAt": "t" if self.merged else None,
-                         "mergeCommit": {"oid": LANDED} if self.merged else None})
+                         "mergeCommit": {"oid": LANDED} if self.merged else None,
+                         "headRefOid": self.head, "autoMergeRequest": None})
         if "mergeStateStatus" in text:
             return done({"mergeable": self.status[0], "mergeStateStatus": self.status[1]})
         if "/jobs" in text:
@@ -289,6 +298,8 @@ def test_there_is_no_flag_that_turns_merging_on(station, capsys):
 def test_the_setting_in_the_candidate_worktree_counts_for_nothing(station):
     s = station(OFF)
     candidate = s.worktree / ".apipe" / "pipeline.yaml"
+    before = candidate.read_bytes() if candidate.exists() else None  # the worktree is shared by the module
+    made = not candidate.parent.exists()
     candidate.parent.mkdir(exist_ok=True)
     candidate.write_text(_manifest(ON), encoding="utf-8")
     try:
@@ -299,7 +310,12 @@ def test_the_setting_in_the_candidate_worktree_counts_for_nothing(station):
         assert code == 0 and out["outcome"] == "merge_decision" and "worktree" in err
         assert s.github.merges == []
     finally:
-        shutil.rmtree(candidate.parent)
+        if before is None:
+            candidate.unlink()
+        else:
+            candidate.write_bytes(before)
+        if made:
+            candidate.parent.rmdir()
 
 
 def test_a_linked_worktree_as_the_installation_does_not_merge(station):
@@ -567,7 +583,7 @@ def test_a_landing_that_cannot_be_verified_stops_and_is_verified_later(station):
     real, broken = s.github.answer, [True]
 
     def answer(argv):
-        if broken and "/compare/" in " ".join(argv):
+        if broken and f"/compare/{LANDED}" in " ".join(argv):
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 500")
         return real(argv)
 
@@ -598,3 +614,86 @@ def test_a_manual_release_is_not_touched_while_the_setting_is_off(station):
         s.ctrl.submit_release(FID, expected_head_sha=s.head, idempotency_key="manual")
     code, out, _ = s.run()
     assert code == 1 and "unhandled state MERGING" in out["decision"]["evidence"]["summary"], out
+
+
+# -- main moved on ---------------------------------------------------------------
+
+def test_main_that_moved_elsewhere_is_merged_and_the_landing_verified(station):
+    s = station()
+    s.github.main_changed = [{"filename": "other.py", "status": "added"}]
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+@pytest.mark.parametrize("changed", [
+    [{"filename": "test_pages.py", "status": "modified"}],
+    [{"filename": "new.py", "previous_filename": "test_pages.py", "status": "renamed"}],
+], ids=["modified", "renamed"])
+def test_main_that_moved_on_a_path_of_the_pr_is_not_merged(station, changed):
+    """The landed file would differ from the reviewed one and ``verify_landing`` would refuse it for good."""
+    s = station()
+    s.github.main_changed = changed
+    code, out, _ = s.run()
+    _refused(s, code, out, "could not be verified")
+    assert "owner" in out["decision"]["needed"]
+
+
+@pytest.mark.parametrize("answer", [
+    {}, {"ahead_by": 1}, {"ahead_by": 1, "files": [{}]},
+    {"ahead_by": 1, "files": [{"filename": f"f{i}"} for i in range(300)]},
+], ids=["empty", "no-files", "no-name", "cut"])
+def test_an_incomplete_comparison_with_main_is_not_merged(station, answer):
+    s = station()
+    real = s.github.answer
+
+    def fake(argv):
+        if f"/compare/{s.head}...main" in " ".join(argv):
+            return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+        return real(argv)
+
+    s.github.answer = fake
+    _refused(s, *s.run()[:2], needle="unreadable")
+
+
+def test_a_base_retargeted_under_the_merge_command_is_not_taken_for_a_landing(station):
+    """GitHub has no expected base: a later run verifies against the base the request pinned."""
+    s = station()
+
+    def retarget_then_merge(argv):
+        s.github.base, s.github.merged = "release-1", True
+        _timeout(argv)
+
+    s.github.on_merge = retarget_then_merge
+    for extra in ((), ("--no-merge",)):
+        code, out, _ = s.run(*extra)
+        assert code == 1 and s.state == "MERGING", out
+        assert "not verified" in out["decision"]["evidence"]["summary"]
+    assert len(s.github.merges) == 1
+
+
+def test_a_default_branch_changed_during_the_run_does_not_merge(station, monkeypatch):
+    s = station()
+    real = belt_claude.ClaudeMerge.decide
+
+    def decide(self, *a, **k):
+        manifest = s.ctrl.root / ".apipe" / "pipeline.yaml"
+        manifest.write_text(_manifest(ON).replace("default_branch: main", "default_branch: release-1"),
+                            encoding="utf-8")
+        s.github.base = "release-1"
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
+    code, out, _ = s.run()
+    assert out["outcome"] == "merge_decision" and s.github.merges == []
+
+
+def test_the_release_block_is_not_part_of_the_frozen_harness(tmp_path):
+    """A feature that is already running keeps its harness although the manifest gained ``release:``."""
+    from agentic_pipeline.acceptance_executor import freeze
+    base = "version: 1\ngates: {}\n"
+    (tmp_path / ".apipe").mkdir()
+    (tmp_path / ".apipe" / "pipeline.yaml").write_text(base, encoding="utf-8")
+    before = freeze(tmp_path)
+    (tmp_path / ".apipe" / "pipeline.yaml").write_text(base + ON, encoding="utf-8")
+    assert freeze(tmp_path) == before

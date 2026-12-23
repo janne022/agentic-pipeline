@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--check", action="store_true",
                          help="exit 1 when any requirement is not verified")
 
-    p_run = sub.add_parser("run", help="drive one feature from intake to a merge decision or merge (the belt)")
+    p_run = sub.add_parser("run", help="drive one feature from intake to a merge decision, or to a verified merge (the belt)")
     p_run.add_argument("--feature", required=True)
     p_run.add_argument("--harness", default="claude")
     p_run.add_argument("--db", type=Path, default=Path(".apipe/artifacts/pipeline-v2/controller.db"))

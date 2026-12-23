@@ -73,5 +73,5 @@ def factory(project, state_dir=None, **kw):
 
 belt.ADAPTERS["claude"] = factory
 args = argparse.Namespace(harness="claude", project=None, db=Path(cfg["db"]), feature=cfg["feature"],
-                          as_json=False, **cfg.get("args", {}))
+                          as_json=False, **{"no_merge": True, **cfg.get("args", {})})  # no real merge
 sys.exit(belt.run_cli(args))

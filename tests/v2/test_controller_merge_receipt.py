@@ -386,7 +386,9 @@ def _apipe_run(tmp_path, monkeypatch, ctrl, run, capsys):
     monkeypatch.setitem(belt.ADAPTERS, "claude", factory)
     monkeypatch.setattr(belt.ci_events, "start_gh", None)  # no real `gh event listen`
     capsys.readouterr()
-    code = cli.main(["run", "--feature", FID, "--harness", "claude", "--db", str(tmp_path / "c.db"), "--json"])
+    # --no-merge: these tests read the decision; the repository's own manifest has auto merge on (#829)
+    code = cli.main(["run", "--feature", FID, "--harness", "claude", "--db", str(tmp_path / "c.db"), "--json",
+                     "--no-merge"])
     return code, json.loads(capsys.readouterr().out)
 
 

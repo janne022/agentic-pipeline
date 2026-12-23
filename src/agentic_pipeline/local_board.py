@@ -168,8 +168,8 @@ WIDGET_EVENTS_SHOWN = 5
 WIDGET_OTHERS_SHOWN = 10
 
 WIDGET_STEPS = (("worker", "Worker"), ("verification", "Verification"), ("ci", "CI"),
-                ("review", "Review"), ("merge", "Merge decision"))
-_CLOSED_STATES = {"LANDED_VERIFIED": "Landed", "CANCELLED": "Cancelled", "SUPERSEDED": "Superseded"}
+                ("review", "Review"), ("merge", "Merge"))
+_CLOSED_STATES = {"LANDED_VERIFIED": "Merged", "CANCELLED": "Cancelled", "SUPERSEDED": "Superseded"}
 _STATE_STEP = {"INTEGRATION_READY": "ci", "CI_WAIT": "ci", "QA_READY": "review", "QA_DEFECTS": "review",
                "QA_APPROVED": "merge", "MERGE_READY": "merge", "MERGING": "merge", "MERGE_RETRY": "merge",
                "LANDED_VERIFIED": "merge"}
@@ -178,7 +178,8 @@ _OWNER_STATES = {
     "CONTRACT_APPROVED": "The contract is approved but the feature has not been made ready.",
     "PAUSED": "The feature is paused.",
     "BLOCKED_EXTERNAL": "The feature is blocked on something outside the pipeline.",
-    "QA_APPROVED": "Review is recorded as approved. The merge is your decision.",
+    "QA_APPROVED": "Review is recorded as approved and no merge is recorded. Merge it yourself, or run apipe run "
+                   "again if release.auto_merge is on.",
     "MERGE_READY": "The feature is recorded as ready to merge. The merge is your decision.",
 }
 #: Events that repeat without moving the run on, so they never reset the stall clock.

@@ -520,7 +520,7 @@ class Belt:
                  hold_note: str = "", quota: dict[str, Any] | None = None,
                  auto_merge: Callable[[], AutoMerge] | None = None) -> None:
         self.auto_merge = auto_merge  # #829: None never merges
-        self._auto_at_start = False
+        self._auto_at_start = AutoMerge(False, "")
         self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
         self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
         self.ctl = controller
@@ -552,7 +552,7 @@ class Belt:
         self.st = self._load()
         self._empty_schedule = None
         # a setting switched on while the run works (a worker can write files) does not count for this run
-        self._auto_at_start = self.auto_merge is not None and self.auto_merge().on
+        self._auto_at_start = AutoMerge(False, "") if self.auto_merge is None else self.auto_merge()
         steps = 0
         while True:
             feature = self.ctl.get_feature(feature_id)
@@ -591,7 +591,7 @@ class Belt:
         state = f["feature_state"]
         if state == "LANDED_VERIFIED" and f.get("landing_verified"):
             return self._merged(f, f["landing_sha"])
-        if state == "MERGING" and (self._auto_at_start or self._merge_request() is not None):
+        if state == "MERGING" and (self._auto_at_start.on or self._merge_request() is not None):
             return self._landing(f)
         pd = self.ctl.get_product_direction(self.fid)
         if pd.get("required") and pd.get("state") != "approved":
@@ -1944,10 +1944,10 @@ class Belt:
         head = f["head_sha"]
         verdict = self.merge.decide(pr, head)
         decided = RunResult("merge_decision", merge_verdict=verdict)
-        if verdict.get("decision") != MERGEABLE or not self._auto_at_start:
+        if verdict.get("decision") != MERGEABLE or not self._auto_at_start.on:
             return decided
-        policy = self.auto_merge()
-        if not policy.on:
+        policy = self.auto_merge()  # read again: switched off or pointed elsewhere since the start, nothing merges
+        if not policy.on or policy.base != self._auto_at_start.base:
             return decided
         if int(pr) != f.get("pr_number"):
             return self._stop("owner_decision", None,
@@ -2004,8 +2004,9 @@ class Belt:
         if not details:  # refused before the request: the release conditions that are not met
             unmet = self.ctl.evaluate_release(self.fid, expected_head_sha=head)["reasons"]
         why = "; ".join([str(details.get("refused") or exc), *unmet])
-        needed = (f"this diff changes the line itself, so the owner checks PR #{pr} and merges it" if "D-M2" in why
-                  else f"{exc.required_action}; then run apipe run again, which passes every check again")
+        needed = (f"the owner checks PR #{pr} and merges it on GitHub; another run would be refused again"
+                  if (details.get("merge_exec") or {}).get("needs_owner")
+                  else "remove the cause, then run apipe run again; it passes every check again")
         return self._stop("owner_decision", None,
                           f"the merge of PR #{pr} at {head[:12]} was refused and nothing was merged: {exc.code}: {why}",
                           needed, {"code": exc.code, "category": exc.category})
@@ -2040,15 +2041,19 @@ class Belt:
                 f"{self.fid} --expected-revision {f['revision']} --approver <owner-name> --idempotency-key <new-key>; "
                 f"if it merges later, run apipe run again")
         try:
-            base = (self.auto_merge().base if self.auto_merge is not None else "") or mergeauth.pr_base_branch(repo, pr)
+            # the base the request pinned; a request made by hand pinned none
+            base = (requests[-1]["details"].get("expected_base") if requests else None) or \
+                (self.auto_merge().base if self.auto_merge is not None else "") or mergeauth.pr_base_branch(repo, pr)
             self.ctl.verify_landing(self.fid, landing_sha=landed, target_branch=base,
                                     idempotency_key=self._key("landing", head, landed))
         except (ControllerError, mergeauth.SourceError) as exc:
             return self._stop(
                 "owner_decision", None,
                 f"PR #{pr} is merged as {landed}, but its landing is not verified: {exc.__cause__ or exc}",
-                f"run apipe run again to verify it, or: {controller} verify-landing --feature {self.fid} "
-                f"--landing-sha {landed} --target-branch <base> --idempotency-key <new-key>; do not merge again")
+                f"do not merge again. If GitHub could not be read, run apipe run again, or: {controller} "
+                f"verify-landing --feature {self.fid} --landing-sha {landed} --target-branch <base> "
+                f"--idempotency-key <new-key>. If the merged files differ from the reviewed head, this is refused "
+                f"each time: the owner checks the commit on {repo}, and the feature stays MERGING")
         return self._merged(f, landed)
 
 

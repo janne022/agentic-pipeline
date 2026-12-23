@@ -1186,6 +1186,7 @@ class _ReleaseMixin:
                              (new_rev, _now_iso(), feature_id))
                 requested = {"feature_id": feature_id, "expected_head_sha": expected_head_sha,
                              "status": "merge_requested", "prior_feature_state": f_row["feature_state"],
+                             **({} if expected_base is None else {"expected_base": expected_base}),
                              "state": self._serialize_feature(conn, feature_id)}
                 self._append_journal(
                     conn, feature_id=feature_id, milestone_id=None, event_type="RELEASE_MERGE_REQUESTED",
