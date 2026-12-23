@@ -1,3 +1,17 @@
+---
+doc_id: design-workflow
+kind: feature
+title: "Design workflow (React)"
+status: current
+covers:
+  - src/agentic_pipeline/agent_roles_data/designer.md
+  - tools/penpot/up.sh
+file_hashes:
+  - 2bcfa4db7f56 src/agentic_pipeline/agent_roles_data/designer.md
+  - c8a1d8c32bae tools/penpot/up.sh
+fingerprint: sha256:5bfc8955a206cea618ad97c4ad7584a274ea0b0b2de1dd30dcf2299c06e86146
+---
+
 # Design workflow (React)
 
 Design is decided and stored in the repository before logic is built, and the UI
@@ -170,8 +184,9 @@ The `designer` role holds the Penpot MCP tools and read-only built-in browser to
   download host (the checksum still applies, but only to what the manifest
   lists). The unversioned `~/.impeccable/bin/impeccable` is probed, not hashed.
   Set these only in the owner's own environment, never in committed config.
-- The `designer` subagent has only Read, Grep, Glob, Write and Edit: no Bash and
-  no WebFetch, so it cannot run commands or reach the network. Its write scope
+- The `designer` subagent has no Bash and no WebFetch. Besides Read, Grep,
+  Glob, Write and Edit it has the Penpot tools, the browser tools and read-only
+  `apipe` queries, so it can open pages but cannot run commands. Its write scope
   (`design/`, `PRODUCT.md`, `DESIGN.md`) is also enforced by the pipeline-guard
   hook: Claude Code puts `agent_type` in the hook input of a call made inside a
   subagent, and the hook refuses a Write/Edit by `designer` outside that scope.

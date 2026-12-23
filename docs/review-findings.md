@@ -1,3 +1,17 @@
+---
+doc_id: review-findings
+kind: feature
+title: "Review findings: schema, harvest and first pattern report"
+status: current
+covers:
+  - src/agentic_pipeline/review_findings.py
+  - scripts/harvest_review_findings.py
+file_hashes:
+  - 0abf2d49b333 scripts/harvest_review_findings.py
+  - bc0bec288f5b src/agentic_pipeline/review_findings.py
+fingerprint: sha256:04bd2cee582a5b46211a12e8402d4252b20a93186c8fb950ef37a217f0895b0c
+---
+
 # Review findings: schema, harvest and first pattern report
 
 Part of #265 (Phase 0e). Source framing: `NORTH-STAR.md` (#268): when an output
@@ -18,7 +32,7 @@ confirmed defects.
 
 | File | Content | Produced by |
 |---|---|---|
-| `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `round`, `head` (first 12 hex chars), `verdict`, `url`, `created_at`, `n_findings` | harvest |
+| `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `ordinal`, `round`, `head` (first 12 hex chars), `verdict`, `url`, `created_at`, `n_findings`, `findings_block` | harvest |
 | `data/review-findings/raw.jsonl` | one line per finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text` (capped at 480 chars; the comment `url` has the full text), `refs` (file:line), `url` | harvest |
 | `data/review-findings/followups.jsonl` | issue comments "Follow-ups from the qa-judge review of #N", with their items (cross-check) | harvest |
 | `data/review-findings/unparsed.jsonl` | verdicts the parser could not read a blocking finding from | harvest |
@@ -46,7 +60,7 @@ A finding, as labelled:
 
 Stations (the run-trace vocabulary of PR #267): `spec`, `product-direction`,
 `planner-contract`, `spec-verification`, `worker`, `milestone-verification`,
-`ci`, `qa-review`, `release`, `gate:<name>`, `pipeline-tooling`. The list and
+`ci`, `qa-review`, `release`, `gate` or `gate:<name>`, `pipeline-tooling`. The list and
 `valid_station` are imported from `agentic_pipeline.run_trace`. Pipeline order for "found late" is spec,
 product-direction, planner-contract, spec-verification, worker, gate,
 milestone-verification, ci, qa-review, release. `pipeline-tooling` is unordered.

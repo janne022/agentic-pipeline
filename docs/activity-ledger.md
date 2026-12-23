@@ -9,6 +9,12 @@ covers:
   - src/agentic_pipeline/usage_report.py
   - tests/test_report_usage.py
   - src/agentic_pipeline/feature_surfaces.py
+file_hashes:
+  - 81b827c867ab src/agentic_pipeline/activity_ledger.py
+  - c7f1691fd92c src/agentic_pipeline/feature_surfaces.py
+  - 034f7827e1ac src/agentic_pipeline/usage_report.py
+  - 4027016d1bb8 tests/test_activity_ledger.py
+  - 573eb13ab005 tests/test_report_usage.py
 fingerprint: sha256:774a92b1b2aa5d426b905d99e77531d13fc2809d9c5a276c2f206ee6369a85dc
 ---
 
@@ -22,7 +28,8 @@ A hook payload is reduced to one JSON line in `.apipe/runs/<session_id>.jsonl`:
 `ts`, `event`, `actor`, `agent_id`, `tool`, `path` (only for Write, Edit,
 MultiEdit, NotebookEdit), and for Agent/Task calls `spawn` (the
 `subagent_type`, or `general-purpose`) and `model`. `actor` is the
-`agent_type` when `agent_id` is set, else `main`.
+`agent_type` when the payload has one (also a main session started as an agent,
+for example `planner`), else `subagent` when `agent_id` is set, else `main`.
 
 Never recorded: command text, prompts, file contents, tool output. The
 directory carries its own `.gitignore` (`*`).

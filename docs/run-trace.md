@@ -1,3 +1,15 @@
+---
+doc_id: run-trace
+kind: feature
+title: "Run trace and intervention log"
+status: current
+covers:
+  - src/agentic_pipeline/run_trace.py
+file_hashes:
+  - 3c6a8f2f72f1 src/agentic_pipeline/run_trace.py
+fingerprint: sha256:5e26282b8f6bf0b18c026e155e6a99c4c7e9591b056e628258177f250e2ec98e
+---
+
 # Run trace and intervention log
 
 Part of #265 (phase 0b). When output is wrong, name the station that let it
@@ -29,7 +41,8 @@ A closed vocabulary. `gate` may carry a name as `gate:<name>` (for example
 | `pipeline-tooling` | the pipeline itself (bugs, blocked external) |
 
 Each journal event type maps to a station in `run_trace.EVENT_STATIONS`. A test
-fails if `controller.py` emits an event type that is not in that table. An event
+fails if `controller.py` or one of its `_controller_*.py` modules emits an event
+type that is not in that table. An event
 type unknown to the table is shown under station `unknown` and listed under
 "unmapped event types" in the report; it is never dropped.
 
@@ -71,11 +84,13 @@ merges journal events (with stage changes `A -> B` taken from the recorded
 feature state), spec-verification verdicts, failure-ledger attempts with their
 classification and decision, and notes. The summary gives interventions per
 station, defects by escaping station and by where they were found, the
-found-late count, refusals per code, failure attempts per classification, and
-gate results recorded.
+found-late count, refusal reasons per code (QA refusals and notes), controller
+refusals per code and per station, failure attempts per classification, gate
+results recorded, and structured QA findings (also timeline entries) by class,
+`escaped_from` and disposition.
 
 `--all` sums the summaries and lists refusal codes defined in `controller.py`
-that never fired, next to the codes that did, with counts. Treat that list as
+and the `_controller_*.py` modules that never fired, next to the codes that did, with counts. Treat that list as
 "never fired in recorded features (not proof the rule is dead)": only refusals
 since the `refusals` table existed are counted, and codes raised with a
 non-literal first argument are not listed.
@@ -116,10 +131,15 @@ summary:
   defects by escaping station: spec-verification=1
   defects by where found: qa-review=1
   defects found late: 1
-  refusals by code: none
+  refusals by code (QA reasons and notes): none
+  controller refusals by code: none
+  controller refusals by station: none
   failure attempts by classification: none
   gate results recorded: none
   unmapped event types: none
+  structured QA findings by class: none
+  structured QA findings by escaped_from: none
+  structured QA findings by disposition: none
 ```
 
 Reading it: the refund rule escaped spec verification and was found at QA review,

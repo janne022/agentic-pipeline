@@ -1,3 +1,17 @@
+---
+doc_id: failure-handoff
+kind: feature
+title: "Failure handoff and retry policy (#151)"
+status: current
+covers:
+  - src/agentic_pipeline/failure_handoff.py
+  - src/agentic_pipeline/failure_policy.py
+file_hashes:
+  - bdb6aa08171b src/agentic_pipeline/failure_handoff.py
+  - 082efa0aecd5 src/agentic_pipeline/failure_policy.py
+fingerprint: sha256:96b0b97ca9d91af068b1574dc674ece959a8c79191bad48b6882f601cc3a6359
+---
+
 # Failure handoff and retry policy (#151)
 
 When an attempt fails, the controller records it and decides what happens
@@ -53,7 +67,7 @@ Defaults N=2 (`HandoffConfig.max_source_repair_attempts`, D5) and E=1
 - `budget_exhausted` and `decision_required` set the milestone to
   `BLOCKED_EXTERNAL` and refuse leases (`failure_decision_open`). Only
   `resolve_failure_decision` (decider must not be a worker or the recorder; the
-  name is not authenticated, as with test corrections) requeues it and restarts
+  name is not authenticated) requeues it and restarts
   the product budget. Earlier attempts stay in the ledger.
 - `test_correction_required` refuses `acquire_lease` for the milestone, so an
   implementer cannot retry by rewriting the test. The oracle is cleared only

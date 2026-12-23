@@ -1,3 +1,5 @@
+> Historical record of the Pipeline 2.0 program: it is not updated and may not match the current code.
+
 # Pipeline 2.0 implementation program
 
 ## Authority and durable navigation

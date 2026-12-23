@@ -16,6 +16,8 @@ already in git.
     covers:                    # files this doc is the documentation FOR
       - src/agentic_pipeline/repo_graph/service.py
       - src/agentic_pipeline/repo_graph/store.py
+    file_hashes:             # written by --stamp; names what changed
+      - 1f0c2a9b7d3e src/agentic_pipeline/repo_graph/service.py
     fingerprint: sha256:9f2c...  # written by --stamp
     ---
 
@@ -28,10 +30,11 @@ Statuses:
     UNPINNED no fingerprint yet -- run --stamp
     BROKEN   a covered file does not exist (renamed or deleted)
     NOFILES  declares no `covers:` -- nothing to check, which is a doc bug
-    exempt   a decision record (docs/decisions/*.md): it records a choice, not code, so
-             it has no `covers:` and nothing to go stale.
-    template not a doc: the template itself, or a doc whose `covers:` are still
-             placeholders. Never checked, never stamped -- see _is_template.
+    exempt   a record of the past (docs/decisions/*.md, docs/releases/*.md and, in
+             docs/pipeline-v2, the records of that program, see _RECORD) with no
+             `covers:`: it says what was chosen, planned or measured then, so no later
+             change makes it stale.
+    template not a doc: the file named `_template.md`. Never checked, never stamped.
 
 Exit 1 if anything is not `ok`, so it is a gate. --json for machines.
 """
@@ -101,6 +104,34 @@ def fingerprint(paths, root="."):
     return "sha256:" + h.hexdigest()
 
 
+def _file_hashes(paths, root="."):
+    """`<short hash> <path>` per covered file, LF-normalised like the fingerprint.
+
+    Recorded so a stale doc can name what changed without git history (CI checks out
+    with depth 1). The fingerprint alone decides the state.
+    """
+    out = []
+    for p in sorted(paths):
+        full = os.path.join(root, p)
+        if os.path.isfile(full):
+            with open(full, "rb") as fh:
+                data = fh.read().replace(b"\r\n", b"\n")
+            out.append(f"{hashlib.sha256(data).hexdigest()[:12]} {p}")
+    return out
+
+
+def _changed(fm, covers, root):
+    """Covered files that differ from the recorded `file_hashes:`, or all of them
+    when the stamp predates that key."""
+    stated = fm.get("file_hashes")
+    if not isinstance(stated, list) or not stated:
+        return sorted(covers)
+    old = {path: digest for digest, _, path in (e.partition(" ") for e in stated)}
+    new = {path: digest for digest, _, path in
+           (e.partition(" ") for e in _file_hashes(covers, root))}
+    return sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
+
+
 def _covers(fm):
     """The `covers:` list, normalised: a bare scalar counts, empty entries drop."""
     covers = fm.get("covers") or []
@@ -109,35 +140,21 @@ def _covers(fm):
     return [c for c in covers if c]
 
 
-def _is_template(path, fm):
-    """Is this file a template rather than a doc?
-
-    A template is not a doc: its `covers:` name nothing, so it reports BROKEN forever
-    and makes the gate permanently red -- and a check that always fails gets ignored.
-    Measured 2026-09-27.
-
-    Two ways a file says so, and BOTH paths (check_doc and --stamp) must ask:
-      - it is the template by name;
-      - its `covers:` are still placeholders (`<path/to/module.py>`), which is what a
-        copy of the template carries before its headings are edited.
-    Exempting on a `_` prefix silently exempted any real doc whose name began with one
-    (docs/_hidden.md covering a nonexistent file reported `template`, exit 0), and the
-    name alone left `cp docs/_template.md docs/my-feature.md` BROKEN forever.
-
-    ponytail: "<" in a path is the placeholder heuristic; a filename containing "<" is
-    legal but absurd here. Confine with a real key if covers ever names such a file.
-    """
-    if os.path.basename(path) == "_template.md":
-        return True
-    return any("<" in c for c in _covers(fm))
+def _is_template(path):
+    """The template is not a doc: its `covers:` name nothing. By file name only, so a
+    doc cannot exempt itself; a copy with placeholders is a BROKEN doc."""
+    return os.path.basename(path) == "_template.md"
 
 
-def _is_decision_record(path, root="."):
-    """Is this file directly under <root>/docs/decisions/ (or <root>/decisions/
-    when root is the docs directory itself)?"""
-    rel = os.path.relpath(path, root)
-    parts = os.path.normpath(rel).replace("\\", "/").split("/")
-    return parts[:-1] in (["docs", "decisions"], ["decisions"])
+# Below docs/. By path, not by a front-matter key: a document cannot exempt itself.
+_RECORD = re.compile(r"(decisions|releases)/[^/]+|pipeline-v2/(p\d+-testing|progress|program|"
+                     r"execution-briefs|inventory|testing-extension|decisions|rfc)\.md")
+
+
+def _is_record(path, root="."):
+    """Is this a record of the past? <root> may be the repository or docs/ itself."""
+    rel = os.path.normpath(os.path.relpath(path, root)).replace("\\", "/")
+    return bool(_RECORD.fullmatch(rel.removeprefix("docs/")))
 
 
 def _read(path):
@@ -148,13 +165,13 @@ def _read(path):
 
 def check_doc(path, root="."):
     fm, _body = _read(path)
-    rel = os.path.relpath(path, root)
+    rel = os.path.relpath(path, root).replace("\\", "/")
 
-    if _is_template(path, fm):
+    if _is_template(path):
         return {"doc": rel, "state": "template", "why": "template, not a doc"}
 
-    if _is_decision_record(path, root) and not _covers(fm):
-        return {"doc": rel, "state": "exempt", "why": "decision record, no `covers:`"}
+    if _is_record(path, root) and not _covers(fm):
+        return {"doc": rel, "state": "exempt", "why": "record of the past, no `covers:`"}
 
     covers = _covers(fm)
     if not covers:
@@ -171,6 +188,7 @@ def check_doc(path, root="."):
     if actual != stated:
         return {"doc": rel, "state": "STALE", "covers": len(covers),
                 "stated": stated, "actual": actual,
+                "changed": _changed(fm, covers, root),
                 "why": "covered code changed since this doc was last verified"}
     return {"doc": rel, "state": "ok", "covers": len(covers)}
 
@@ -181,14 +199,18 @@ def stamp(path, root="."):
     A template is never written to: its `fingerprint:` placeholder is the only thing
     telling an agent not to hand-write a value there. Returns (None, None) for one.
     """
-    with open(path, encoding="utf-8") as fh:
+    # newline="" both ways: stamping must not convert the doc's line endings.
+    with open(path, encoding="utf-8", newline="") as fh:
         text = fh.read()
     fm, _ = split_frontmatter(text)
-    if _is_template(path, fm):
+    if _is_template(path):
         return None, None
     covers = _covers(fm)
     if not covers:
         return None, "no `covers:` in frontmatter"
+    missing = [c for c in covers if not os.path.isfile(os.path.join(root, c))]
+    if missing:
+        return None, f"covered file(s) do not exist: {', '.join(missing)}"
     value = fingerprint(covers, root)
     # Replace ONLY the key inside the frontmatter block. A bare `count=1` over the whole
     # file hits the first literal `fingerprint:` anywhere -- and docs/doc-standard.md
@@ -197,16 +219,30 @@ def stamp(path, root="."):
     m = re.match(r"^(---\r?\n)(.*?)(\r?\n---\r?\n?)", text, re.S)
     if not m:
         return None, "no frontmatter block"
-    block = m.group(2)
-    if re.search(r"^fingerprint:.*$", block, re.M):
-        block = re.sub(r"^fingerprint:.*$", f"fingerprint: {value}", block,
-                       count=1, flags=re.M)
-    else:
-        block = block + f"\nfingerprint: {value}"
-    text = text[:m.start(2)] + block + text[m.end(2):]
-    with open(path, "w", encoding="utf-8") as fh:
+    eol = "\r\n" if "\r\n" in m.group(1) else "\n"
+    lines, skipping = [], False
+    for line in m.group(2).splitlines():
+        if skipping and line.lstrip().startswith("-"):
+            continue
+        skipping = line.startswith("file_hashes:")
+        if not skipping and not line.startswith("fingerprint:"):
+            lines.append(line)
+    lines.append("file_hashes:")
+    lines += [f"  - {entry}" for entry in _file_hashes(covers, root)]
+    lines.append(f"fingerprint: {value}")
+    text = text[:m.start(2)] + eol.join(lines) + text[m.end(2):]
+    with open(path, "w", encoding="utf-8", newline="") as fh:
         fh.write(text)
     return value, None
+
+
+#: What to do about each failing state before stamping.
+_NEXT_STEP = {
+    "STALE": "read it against the code",
+    "UNPINNED": "read it against the code",
+    "BROKEN": "point `covers:` at the files the text describes now",
+    "NOFILES": "add `covers:` naming the files the text describes",
+}
 
 
 def main():
@@ -220,10 +256,16 @@ def main():
     docs = []
     for raw in a.paths:
         if os.path.isdir(raw):
-            for dirpath, _d, files in os.walk(raw):
-                docs += [os.path.join(dirpath, f) for f in files if f.endswith(".md")]
-        elif raw.endswith(".md"):
+            found = [os.path.join(dirpath, f) for dirpath, _d, files in os.walk(raw)
+                     for f in files if f.endswith(".md")]
+            if not found:
+                ap.error(f"no .md file under: {raw}")
+            docs += found
+        elif raw.endswith(".md") and os.path.isfile(raw):
             docs.append(raw)
+        else:
+            # A gate pointed at nothing must not pass.
+            ap.error(f"not a directory or a .md file: {raw}")
     docs.sort()
 
     results, bad = [], 0
@@ -232,8 +274,11 @@ def main():
             # Skip templates here too, or the documented `--stamp` writes to a file the
             # check then refuses to read as a doc -- and rewriting the template moves
             # doc-standard.md's fingerprint, because it covers the template.
-            if _is_template(d, _read(d)[0]):
-                results.append({"doc": d, "template": True})
+            skip = ("template, not a doc" if _is_template(d) else
+                    "record of the past, no `covers:`"
+                    if _is_record(d, a.root) and not _covers(_read(d)[0]) else "")
+            if skip:
+                results.append({"doc": d, "skipped": skip})
                 continue
             val, err = stamp(d, a.root)
             results.append({"doc": d, "stamped": val, "error": err})
@@ -253,13 +298,22 @@ def main():
     else:
         for r in results:
             if a.stamp:
-                if r.get("template"):
-                    print(f"SKIPPED {r['doc']} template, not a doc")
+                if r.get("skipped"):
+                    print(f"SKIPPED {r['doc']} {r['skipped']}")
                 else:
                     print(f"{'STAMPED' if r['stamped'] else 'ERROR  '} {r['doc']} "
                           f"{r['stamped'] or r['error']}")
             else:
                 print(f"{r['state']:9} {r['doc']}" + (f"  -- {r['why']}" if r.get("why") else ""))
+                for changed in r.get("changed", []):
+                    print(f"            changed: {changed}")
+                for missing in r.get("missing", []):
+                    print(f"            missing: {missing}")
+                if r["state"] in _NEXT_STEP:
+                    root = "" if a.root == "." else f" --root {a.root}"
+                    print(f"            next: {_NEXT_STEP[r['state']]}; "
+                          "correct the text first, then stamp: "
+                          f"uv run python scripts/doc-stale.py{root} --stamp {r['doc']}")
         if not a.stamp:
             print(f"\n{len(results)} doc(s), {bad} not ok.")
     return 1 if bad else 0
