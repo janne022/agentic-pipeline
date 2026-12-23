@@ -12,8 +12,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 5e8991ba356d src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 4a15346d6243 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:4836936154c8da93005263436ba6af7b933ce28a2872e5543946c1fce0cabae4
+  - 31678a484216 src/agentic_pipeline/install_claude.py
+fingerprint: sha256:4f994f5ab1530dbf849f51932059a7047395c47cadbcc5d4e206fb637f54c0a9
 ---
 
 # Install the Claude Code mode on another repo
@@ -36,7 +36,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
-| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
+| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
 | `CLAUDE.md` | Exactly `@AGENTS.md`, so Claude Code, Codex and OpenCode read the same text. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
 | `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
 | `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
@@ -527,11 +527,21 @@ a gate file, an agent role, the generated workflow, the rules block) stops the
 install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
 
-The install also stops with exit 2 before its first write, also with `--force`,
-when a directory it needs is not one or is a link that leads nowhere (dangling,
-a loop, or one Windows cannot follow): `.claude`, its `agents` folder, `.apipe`,
-`.apipe/pipeline` (vendored gates only), `.github`, and `.github/workflows`
-(with a manifest only). The message names the path.
+The install also stops with exit 2 before its first write, also with `--force`
+and `--dry-run`, when a target cannot be used. The message names the path.
+
+- A directory it needs is not one, is a link that leads nowhere (dangling, a
+  loop, or one Windows cannot follow) or cannot be listed and entered:
+  `.claude`, its `agents` folder, `.apipe`, `.apipe/pipeline` (vendored gates
+  only), `.github`, and `.github/workflows` (with a manifest only).
+- A file it is about to write is read-only, or the folder it goes into (the
+  nearest one that exists) is. This covers the design files. A file or folder
+  that needs no change may be read-only. Skill files follow "Your own skills"
+  instead: they are kept and named.
+
+A write can still fail after that (a lock, an ACL Python cannot read, a full
+disk). The install then exits 2 and names the path, what was already written and
+what may be partly written; run it again once the cause is fixed.
 
 `.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
 again": an edited one is kept and named, `--force` replaces it.
@@ -570,6 +580,15 @@ files are written only with `--design`.
 `apipe run` does not read these copies: it takes its `testing-*` skills from the
 target's own `skills/`, then from the station, then from the package.
 
+## The generated workflow in `install doctor`
+
+With a `.apipe/pipeline.yaml`, `doctor` compares `.github/workflows/pipeline.yml`
+(line endings ignored) with what `apipe ci-template` makes for that manifest, and
+prints a `warning:` when it differs, is missing or cannot be compared. A warning
+does not change the exit code: a change you made on purpose, a damaged file and
+the output of an older station are the same differing bytes, so `doctor` cannot
+tell them apart.
+
 ## Updating
 
 The station is the checkout `APIPE_HOME` points to. `apipe install claude`
@@ -598,7 +617,9 @@ not a release tag, and (main channel) any branch but `main`; it never resets
 or forces.
 
 Re-installing writes guard-protected files, so run it yourself, outside the
-Claude session: `apipe install claude --force --repo <repo>`. `--apply` runs
+Claude session: `apipe install claude --force --repo <repo>`. Without `--force`
+a rules block or workflow that the new version renders differently is a conflict
+and nothing is written. `--apply` runs
 it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
 (exit 3, command printed instead).
 

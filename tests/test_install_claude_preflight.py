@@ -1,0 +1,323 @@
+"""The install stops before its first write, keeps line endings, and the doctor's
+workflow and impeccable messages (ticket 773-install-errors; #773, #766, #475)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agentic_pipeline import guard_hook, install_claude
+from agentic_pipeline.cli import main
+from agentic_pipeline.init import propose_manifest_yaml
+
+SKILLS = install_claude.SKILLS_DIR
+AGENTS = install_claude.AGENTS_DIR
+SCRIPT = install_claude.IMPECCABLE_SCRIPT
+WORKFLOW = ".github/workflows/pipeline.yml"
+BEGIN, END = install_claude.BLOCK_BEGIN, install_claude.BLOCK_END
+ROOT = os.name != "nt" and os.geteuid() == 0
+
+needs_permissions = pytest.mark.skipif(ROOT, reason="root reads and writes everything")
+needs_folder_permissions = pytest.mark.skipif(
+    ROOT or os.name == "nt",
+    reason="root ignores permissions, and Windows cannot take read or write access to a "
+           "folder away with chmod")
+
+
+@pytest.fixture
+def target(tmp_path: Path) -> Path:
+    repo = tmp_path / "target"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setattr(install_claude, "build_snapshot", lambda _target: None)
+    monkeypatch.setattr(install_claude.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setenv("APIPE_HOME", str(guard_hook.pipeline_root()))
+
+
+def install(target: Path, *extra: str) -> int:
+    return main(["install", "claude", "--repo", str(target), *extra])
+
+
+def doctor(target: Path) -> int:
+    return main(["install", "doctor", "--harness", "claude", "--repo", str(target)])
+
+
+def tree(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else b""
+            for p in folder.rglob("*")}
+
+
+def commit_a_manifest(target: Path) -> None:
+    path = target / ".apipe" / "pipeline.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(propose_manifest_yaml(target).encode("utf-8"))
+
+
+def stopped(target: Path, capsys, rel: str, mode: int, *extra: str) -> str:
+    """Run the install with `rel` at `mode`; it exits 2, names `rel` and changes nothing."""
+    before = tree(target)
+    path = target / rel
+    old = path.stat().st_mode
+    path.chmod(mode)
+    try:
+        code = install(target, *extra)
+    finally:
+        path.chmod(old)
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert f"{target.resolve() / rel} is " in err and "nothing was written" in err, err
+    assert tree(target) == before
+    return err
+
+
+# --- requirement 1: every target is checked before the first write ----------------------
+
+
+@needs_folder_permissions
+@pytest.mark.parametrize("extra", [(), ("--force",), ("--dry-run",)],
+                         ids=["plain", "force", "dry-run"])
+@pytest.mark.parametrize("mode,what", [(0o000, "not readable"), (0o333, "not readable"),
+                                       (0o555, "read-only")],
+                         ids=["no-access", "no-read", "no-write"])
+@pytest.mark.parametrize("rel", [".apipe", ".apipe/pipeline", ".github", ".github/workflows"])
+def test_a_needed_folder_without_permission_stops_the_install(target, capsys, rel, mode, what,
+                                                              extra):
+    if rel == ".github/workflows":
+        commit_a_manifest(target)
+    (target / rel).mkdir(parents=True, exist_ok=True)
+    assert f"is {what};" in stopped(target, capsys, rel, mode, *extra)
+
+
+@needs_folder_permissions
+def test_an_up_to_date_target_with_read_only_folders_is_not_stopped(target, capsys):
+    """Only what will be written has to be writable."""
+    assert install(target) == 0
+    commit_a_manifest(target)
+    assert install(target) == 0
+    folders = [target / r for r in (".apipe/pipeline", ".apipe", ".github/workflows", ".github")]
+    old = [f.stat().st_mode for f in folders]
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        assert install(target) == 0, capsys.readouterr().err
+    finally:
+        for folder, mode in zip(folders, old):
+            folder.chmod(mode)
+
+
+@needs_permissions
+@pytest.mark.parametrize("extra", [(), ("--force",)], ids=["plain", "force"])
+@pytest.mark.parametrize("rel", [f"{AGENTS}/designer.md", f"{SKILLS}/impeccable/SKILL.md"])
+def test_a_read_only_design_file_stops_the_install(target, capsys, rel, extra):
+    assert install(target, "--design") == 0
+    (target / rel).write_bytes(b"stale\n")
+    capsys.readouterr()
+    assert "is read-only;" in stopped(target, capsys, rel, 0o444, "--design", *extra)
+
+
+@needs_folder_permissions
+@pytest.mark.parametrize("extra", [(), ("--force",)], ids=["plain", "force"])
+@pytest.mark.parametrize("rel", [f"{SKILLS}/impeccable", f"{SKILLS}/impeccable/scripts"])
+def test_a_design_folder_that_cannot_be_written_stops_the_install(target, capsys, rel, extra):
+    (target / rel).mkdir(parents=True)
+    assert "is read-only;" in stopped(target, capsys, rel, 0o555, "--design", *extra)
+
+
+@needs_permissions
+@pytest.mark.parametrize("rel", [".claude/settings.json", ".mcp.json", "AGENTS.md", ".gitignore",
+                                 ".apipe/pipeline/run_gate.py", ".apipe/station.json"])
+def test_a_read_only_file_that_would_change_stops_the_install(target, capsys, rel):
+    assert install(target) == 0
+    content = {".claude/settings.json": b"{}\n", ".mcp.json": b"{}\n", "AGENTS.md": b"# mine\n",
+               ".gitignore": b"x\n", ".apipe/pipeline/run_gate.py": b"# old\n",
+               ".apipe/station.json": b"{}\n"}
+    (target / rel).write_bytes(content[rel])
+    capsys.readouterr()
+    stopped(target, capsys, rel, 0o444, "--force")
+
+
+# --- requirement 2: a write that fails halfway ------------------------------------------
+
+
+@pytest.mark.parametrize("fails,done,not_done", [
+    ("CLAUDE.md", [".claude/settings.json", ".mcp.json", "AGENTS.md"], ".apipe/station.json"),
+    ("run_gate.py", ["AGENTS.md", "CLAUDE.md", ".claude/agents/"], ".apipe/station.json"),
+], ids=["a-single-file", "in-the-gate-ladder"])
+def test_a_write_that_fails_halfway_names_the_path_and_what_was_written(
+        target, capsys, monkeypatch, fails, done, not_done):
+    real = Path.write_bytes
+
+    def write_bytes(self, data):
+        if self.name == fails and target.resolve() in self.parents:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    assert install(target) == 2
+    err = capsys.readouterr().err
+    assert f"{fails}: Permission denied" in err and "Traceback" not in err
+    written = err.split("already written: ", 1)[1]
+    for rel in done:
+        assert rel in written
+    assert not_done not in written
+    assert not (target / not_done).exists()
+
+
+# --- requirement 3: line endings --------------------------------------------------------
+
+OLD_BLOCK = f"{BEGIN}\nold rules\n{END}\n"
+
+
+def block(eol: str) -> bytes:
+    return install_claude.rules_block().replace("\n", eol).encode("utf-8")
+
+
+@pytest.mark.parametrize("head,eol,tail", [
+    ("# Mine\n\nkeep \n\n", "\n", "\n## Later\nand this\n"),
+    ("# Mine\r\n\r\nkeep \r\n\r\n", "\r\n", "\r\n## Later\r\nand this\r\n"),
+    ("\ufeff# Mine\r\nunix\nwindows\r\n\n", "\r\n", "a\nb\r\nno newline at the end"),
+    ("# Mine\r\nunix\nwindows\r\n\n", "\n", "a\r\nb\n\n\n"),
+], ids=["lf", "crlf", "mixed-crlf-block", "mixed-lf-block"])
+def test_force_replaces_only_the_block_byte_for_byte(target, head, eol, tail):
+    path = target / "AGENTS.md"
+    old = OLD_BLOCK.replace("\n", eol)
+    path.write_bytes((head + old + tail).encode("utf-8"))
+    assert install(target) == 1
+    assert install(target, "--force") == 0
+    assert path.read_bytes() == head.encode("utf-8") + block(eol) + tail.encode("utf-8")
+    assert install(target) == 0
+
+
+@pytest.mark.parametrize("before,added", [
+    (b"# Mine\n", block("\n")),
+    (b"# Mine\r\n", b"\r\n" + block("\r\n")),
+    (b"a\n# Mine\r\nlast", b"\r\n\r\n" + block("\r\n")),
+], ids=["lf", "crlf", "mixed"])
+def test_a_new_block_is_appended_after_the_users_bytes(target, before, added):
+    (target / "AGENTS.md").write_bytes(before)
+    assert install(target) == 0
+    have = (target / "AGENTS.md").read_bytes()
+    assert have.startswith(before) and have.endswith(added), have[:80]
+
+
+def test_an_up_to_date_crlf_agents_md_is_left_alone(target, capsys):
+    data = b"# Mine\r\n\r\n" + block("\r\n")
+    (target / "AGENTS.md").write_bytes(data)
+    assert install(target) == 0
+    assert "unchanged AGENTS.md rules block" in capsys.readouterr().out
+    assert (target / "AGENTS.md").read_bytes() == data
+
+
+def test_moved_claude_md_text_uses_the_line_ending_of_agents_md(target):
+    (target / "AGENTS.md").write_bytes(b"# Mine\r\n" + OLD_BLOCK.replace("\n", "\r\n").encode())
+    (target / "CLAUDE.md").write_bytes(b"from claude\nsecond\n")
+    assert install(target, "--force") == 0
+    data = (target / "AGENTS.md").read_bytes()
+    assert b"from claude\r\nsecond\r\n\r\n" + BEGIN.encode() in data
+    assert data.count(b"\n") == data.count(b"\r\n")
+
+
+# --- requirement 4: the impeccable script is only missing -------------------------------
+
+
+def test_doctor_says_to_install_again_when_the_impeccable_script_is_only_missing(target, capsys):
+    assert install(target, "--design") == 0
+    (target / SCRIPT).unlink()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    line = next(ln for ln in capsys.readouterr().out.splitlines()
+                if "design workflow incomplete" in ln)
+    assert "is missing" in line and f"apipe install claude --design --repo {target.resolve()}" in line
+    assert "replace" not in line
+
+
+def test_doctor_says_to_replace_a_path_the_impeccable_script_cannot_be_written_at(target, capsys):
+    assert install(target, "--design") == 0
+    (target / SCRIPT).unlink()
+    (target / SCRIPT).mkdir()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "replace that path" in capsys.readouterr().out
+
+
+# --- requirement 5: the doctor compares the generated workflow --------------------------
+
+
+def installed_with_manifest(target: Path) -> Path:
+    assert install(target) == 0
+    commit_a_manifest(target)
+    assert install(target) == 0
+    return target / WORKFLOW
+
+
+def workflow_warnings(target: Path, capsys, code: int = 0) -> list[str]:
+    capsys.readouterr()
+    have = doctor(target)
+    out = capsys.readouterr().out
+    assert have == code, out
+    return [ln for ln in out.splitlines() if ln.startswith("warning:") and WORKFLOW in ln]
+
+
+def test_doctor_is_silent_about_the_generated_workflow_also_with_crlf(target, capsys):
+    path = installed_with_manifest(target)
+    assert workflow_warnings(target, capsys) == []
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert workflow_warnings(target, capsys) == []
+
+
+@pytest.mark.parametrize("change,says", [
+    (lambda p: p.write_text("name: other\non: push\njobs: {}\n", encoding="utf-8"), "differs"),
+    (lambda p: p.write_bytes(p.read_bytes() + b"# mine\n"), "differs"),
+    (lambda p: p.write_bytes(b"\xff\xfe"), "cannot be compared"),
+    (lambda p: p.unlink(), "is missing"),
+], ids=["replaced", "edited", "unreadable", "removed"])
+def test_doctor_warns_but_passes_when_the_workflow_differs(target, capsys, change, says):
+    """A deliberate change cannot be told apart from damage, so this never fails."""
+    change(installed_with_manifest(target))
+    (line,) = workflow_warnings(target, capsys)
+    assert says in line
+
+
+def test_doctor_does_not_judge_the_workflow_without_a_manifest(target, capsys):
+    assert install(target) == 0
+    (target / WORKFLOW).parent.mkdir(parents=True)
+    (target / WORKFLOW).write_text("name: mine\n", encoding="utf-8")
+    assert workflow_warnings(target, capsys, code=1) == []  # 1: no manifest yet
+
+
+def test_doctor_warns_that_an_invalid_manifest_cannot_be_compared(target, capsys):
+    installed_with_manifest(target)
+    (target / ".apipe" / "pipeline.yaml").write_text("version: 1\ngates: 3\n", encoding="utf-8")
+    capsys.readouterr()
+    doctor(target)
+    assert f"warning: {WORKFLOW} cannot be compared" in capsys.readouterr().out
+
+
+# --- upgrade and the shipped sentence ---------------------------------------------------
+
+ENFORCEMENT = ("The enforcement applies where the guard hook is active and where CI runs "
+               "the gates.")
+
+
+def test_the_rules_block_says_where_the_rules_are_enforced():
+    assert ENFORCEMENT in " ".join(install_claude.RULES_BODY.split())
+
+
+def test_an_upgrade_of_an_unchanged_older_install_passes_the_doctor(target, capsys):
+    installed_with_manifest(target)
+    path = target / "AGENTS.md"
+    data = path.read_bytes()
+    start, stop = data.index(BEGIN.encode()), data.index(END.encode())
+    path.write_bytes(data[:start] + f"{BEGIN}\nolder rules\n".encode() + data[stop:])
+    (target / WORKFLOW).write_bytes((target / WORKFLOW).read_bytes() + b"# older generator\n")
+    assert install(target) == 1  # as before: a block of another version needs --force
+    assert install(target, "--force") == 0
+    assert workflow_warnings(target, capsys) == []

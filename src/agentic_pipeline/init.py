@@ -565,6 +565,15 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     `.gitignore` path.
     """
     path = Path(repo_root) / ".gitignore"
+    data = gitignore_update(repo_root)
+    if data is not None:
+        path.write_bytes(data)
+    return path
+
+
+def gitignore_update(repo_root: Path) -> bytes | None:
+    """What `ensure_artifacts_gitignored` would write; None when nothing is missing."""
+    path = Path(repo_root) / ".gitignore"
     # Bytes in, bytes appended: what the target has stays as it is, whatever
     # its line ends or encoding.
     data = path.read_bytes() if path.exists() else b""
@@ -576,13 +585,12 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
         if e.strip("/") not in ignored
     ]
     if not missing:
-        return path
+        return None
     eol = b"\r\n" if b"\r\n" in data else b"\n"
     if data and not data.endswith(b"\n"):
         data += eol
     added = [ARTIFACTS_GITIGNORE_COMMENT, *missing]
-    path.write_bytes(data + b"".join(line.encode("utf-8") + eol for line in added))
-    return path
+    return data + b"".join(line.encode("utf-8") + eol for line in added)
 
 
 # Every PR template this tool has published or written since (SHA-256, LF line
@@ -641,6 +649,15 @@ def write_manifest_proposal(repo_root: Path, gate_source: "GateSource | None" = 
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
     return path, _write_proposal(path, text, force, dry_run)
+
+
+def proposal_would_write(repo_root: Path, *, force: bool = False) -> bool:
+    """Whether `write_manifest_proposal` would change the file."""
+    path, written = write_manifest_proposal(repo_root, force=force, dry_run=True)
+    if not written:
+        return False
+    new = _seal(propose_manifest_yaml(repo_root).encode("utf-8"))
+    return not path.is_file() or path.read_bytes().replace(b"\r\n", b"\n") != new
 
 
 def kept_note(repo_root: Path, path: Path, command: str = "apipe init") -> str:

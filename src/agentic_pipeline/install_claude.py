@@ -32,9 +32,10 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
 from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
@@ -106,7 +107,8 @@ RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
 
 The guard hook and the gates enforce the rules. The rest is expected too:
-nothing checks the guidance, so follow it yourself.
+nothing checks the guidance, so follow it yourself. The enforcement applies where
+the guard hook is active and where CI runs the gates.
 
 ### Rules
 
@@ -272,13 +274,19 @@ def _dump(data: dict[str, Any]) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
-def _read_text(path: Path) -> str | None:
+def _read_raw(path: Path) -> str | None:
+    """The file's text with its own line endings; None when there is no file."""
     try:
-        return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        return path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
         raise InstallError(f"cannot read {path}: {exc}") from exc
+
+
+def _read_text(path: Path) -> str | None:
+    text = _read_raw(path)
+    return None if text is None else text.replace("\r\n", "\n")
 
 
 def _is_our_hook(entry: Any) -> bool:
@@ -586,21 +594,66 @@ def _unusable_dir(path: Path) -> str | None:
     return None if stat.S_ISDIR(followed.st_mode) else "not a folder"
 
 
-def _blocked_directory(target: Path) -> tuple[str, str] | None:
-    """(path, what it is) of the first directory the install needs and cannot use.
+def _unusable_folder(path: Path) -> str | None:
+    """`_unusable_dir`, and also a folder whose files cannot be listed and opened."""
+    if what := _unusable_dir(path):
+        return what
+    return "not readable" if path.exists() and not os.access(path, os.R_OK | os.X_OK) else None
 
-    The skill folders and the design files are not among them: what cannot be
-    written there is kept and named instead (`_obstacle`, `_design_obstacle`).
+
+def _unwritable_target(target: Path, rel: str) -> tuple[str, str] | None:
+    """(path, what it is) of what stops a write of file `rel`; None when it can be written.
+
+    Every folder on the way is usable, the nearest one that exists can be written, and so can
+    the file if it is there. A link that works is followed.
+    """
+    parts = rel.split("/")
+    folder = "."
+    for i in range(1, len(parts)):
+        here = "/".join(parts[:i])
+        if what := _unusable_folder(target / here):
+            return here, what
+        if not os.path.lexists(target / here):
+            break
+        folder = here
+    if not os.access(target / folder, os.W_OK | os.X_OK):
+        return folder, "read-only"
+    path = target / rel
+    if not os.path.lexists(path):
+        return None
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:  # a dangling link: a write creates its target, if it can
+        if os.path.isdir(os.path.dirname(os.path.realpath(path))):
+            return None
+        return rel, "a link that leads nowhere"
+    except OSError:
+        return rel, "a link that leads nowhere" if os.path.islink(path) else "not readable"
+    if not stat.S_ISREG(st.st_mode):
+        return rel, "not a file"
+    if not os.access(path, os.R_OK):
+        return rel, "not readable"
+    return None if os.access(path, os.W_OK) else (rel, "read-only")
+
+
+def _preflight(target: Path, writes: Iterable[str] = ()) -> tuple[str, str] | None:
+    """(path, what it is) of the first target the install cannot use; None when all can be.
+
+    Looks at the folders the install reads and, once the plan is known, at every file in
+    `writes`. The skill files are not among them: what cannot be written there is kept and
+    named instead (`_obstacle`), as is a design file behind `_design_obstacle`.
     """
     def first(*rels: str) -> tuple[str, str] | None:
-        return next(((r, what) for r in rels if (what := _unusable_dir(target / r))), None)
+        return next(((r, what) for r in rels if (what := _unusable_folder(target / r))), None)
 
     if found := first(os.path.dirname(AGENTS_DIR), AGENTS_DIR, ".apipe", ".github"):
         return found
     needed = [] if _release_gate_source(target)[0] is not None else [".apipe/pipeline"]
     if os.path.isfile(target / ".apipe" / "pipeline.yaml"):  # then a workflow is written
         needed.append(".github/workflows")
-    return first(*needed)
+    if found := first(*needed):
+        return found
+    return next((found for rel in writes if (found := _unwritable_target(target, rel))), None)
 
 
 def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
@@ -861,14 +914,37 @@ def add_gitattributes(text: str | None, dirs: list[str]) -> str:
     return body + GITATTRIBUTES_COMMENT + eol + "".join(f"{ln}{eol}" for ln in new)
 
 
+def _eol(text: str, at: int) -> str:
+    """The line ending of the line that holds position `at`, else of the last line ending."""
+    end = text.find("\n", at)
+    if end == -1:
+        end = text.rfind("\n")
+    return "\r\n" if end > 0 and text[end - 1] == "\r" else "\n"
+
+
 def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
-    """Insert or replace the rules block; a differing block needs force."""
-    new, problems = apply_managed_block(text, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
+    """Insert or replace the rules block; a differing block needs force.
+
+    `text` keeps its own line endings: every byte outside the block stays, and the block is
+    written with the line ending of its begin marker (appended: of the last line).
+    """
+    text = text or ""
+    flat = text.replace("\r\n", "\n")
+    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
     wording = {
         PROBLEM_UNBALANCED: "AGENTS.md: unbalanced apipe markers; fix by hand",
         PROBLEM_DIFFERS: "AGENTS.md: managed rules block differs",
     }
-    return new, [wording[p] for p in problems]
+    if problems or new == flat:
+        return text, [wording[p] for p in problems]
+    start = text.find(BLOCK_BEGIN)
+    if start == -1:
+        eol = _eol(text, len(text))
+        sep = "" if not text else eol if text.endswith("\n") else eol * 2
+        return text + sep + rules_block().replace("\n", eol), []
+    stop = text.find(BLOCK_END, start + 1) + len(BLOCK_END)
+    stop += next((len(n) for n in ("\r\n", "\n") if text.startswith(n, stop)), 0)
+    return text[:start] + rules_block().replace("\n", _eol(text, start)) + text[stop:], []
 
 
 def _norm_md(text: str) -> str:
@@ -906,9 +982,10 @@ def plan_docs(agents: str | None, claude: str | None, force: bool
         before, rest = agents_new, ""
     else:
         before, rest = agents_new[:idx], agents_new[idx:]
-    head = before.rstrip("\n") + "\n\n" if before.strip() else ""
-    tail = "\n\n" + rest if rest else "\n"
-    return head + residual + tail, CLAUDE_MD, conflicts
+    eol = _eol(agents_new, max(idx, 0))
+    head = before.rstrip("\r\n") + eol * 2 if before.strip() else ""
+    tail = eol * 2 + rest if rest else eol
+    return head + residual.replace("\n", eol) + tail, CLAUDE_MD, conflicts
 
 
 def _lf(data: bytes) -> bytes:
@@ -961,10 +1038,45 @@ def build_snapshot(target: Path) -> None:
     build_graph(target, incremental=True)
 
 
+@dataclass
+class _Writes:
+    """What an install has written, for the message when a later step fails."""
+
+    done: list[str] = field(default_factory=list)
+    now: str | None = None
+
+    @contextmanager
+    def __call__(self, rel: str) -> Iterator[None]:
+        self.now = rel
+        yield
+        self.done.append(rel)
+        self.now = None
+
+
 def install(target: Path, *, force: bool = False, dry_run: bool = False,
             root: Path | None = None, design: bool = False, graph: bool = True) -> int:
+    writes = _Writes()
+    try:
+        return _install(target, writes, force=force, dry_run=dry_run, root=root,
+                        design=design, graph=graph)
+    except OSError as exc:  # what the preflight cannot see: a lock, an ACL, a full disk
+        where = exc.filename or (writes.now and target.resolve() / writes.now) or target
+        if not writes.done and writes.now is None:
+            state = "nothing was written"
+        else:
+            state = f"already written: {', '.join(writes.done) or 'no whole file'}"
+            if writes.now is not None:
+                state += f"; {writes.now} may be partly written"
+        print(f"apipe install: {where}: {exc.strerror or exc}; {state}. Fix that and run the "
+              "install again.", file=sys.stderr)
+        return 2
+
+
+def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root: Path | None,
+             design: bool, graph: bool) -> int:
     from .citemplate import generate_workflow
-    from .init import (ensure_artifacts_gitignored, kept_note, vendor_pipeline,
+    from .init import (VENDORED_MODULES, ensure_artifacts_gitignored, gitignore_update,
+                       kept_note, proposal_would_write, vendor_pipeline,
                        write_manifest_proposal, write_pr_template)
     from .manifest import ManifestError, load_validate
 
@@ -980,17 +1092,20 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 print(f"apipe install: {exe} is missing; reinstall agentic-pipeline "
                       "(`uv tool install <wheel>`)", file=sys.stderr)
                 return 2
-    if blocked := _blocked_directory(target):
-        print(f"apipe install: {target / blocked[0]} is {blocked[1]}; nothing was written. "
-              "Remove or replace it and run the install again.", file=sys.stderr)
+    def refuse(found: tuple[str, str]) -> int:
+        print(f"apipe install: {target / found[0]} is {found[1]}; nothing was written. Make it "
+              "usable (or remove or replace it) and run the install again.", file=sys.stderr)
         return 2
+
+    if blocked := _preflight(target):
+        return refuse(blocked)
     settings_path = target / ".claude" / "settings.json"
     mcp_path = target / ".mcp.json"
     try:
         settings_before, mcp_before = _read_json(settings_path), _read_json(mcp_path)
         settings, c1 = merge_settings(_read_json(settings_path), force, mode)
         mcp, c2 = merge_mcp(_read_json(mcp_path), force, mode)
-        agents_before = _read_text(target / "AGENTS.md")
+        agents_before = _read_raw(target / "AGENTS.md")
         md_before = _read_text(target / "CLAUDE.md")
         agents_md, claude_md, c3 = plan_docs(agents_before, md_before, force)
         roles = agent_render.validate("claude", target)
@@ -1012,35 +1127,76 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             settings, c4a = merge_design_settings(settings, force, hooked)
             mcp, c4b = merge_design_mcp(mcp, force)
             c4 = c4a + c4b + [f"{r} differs" for r in ddiffering]
+        manifest_path = target / ".apipe" / "pipeline.yaml"
+        workflow_path = target / ".github" / "workflows" / "pipeline.yml"
+        manifest_text = _read_text(manifest_path) if design else None
+        attrs_path = target / ".gitattributes"
+        attrs_raw = attrs_new = ""
+        if design:
+            attrs_raw = _read_raw(attrs_path) or ""
+            attrs_new = add_gitattributes(attrs_raw, design_vendored_dirs(dfiles))
+        workflow = have_workflow = None
+        if manifest_path.is_file():
+            workflow = generate_workflow(load_validate(manifest_path), target)
+            have_workflow = _read_text(workflow_path)
     except (InstallError, RenderError) as exc:
         print(f"apipe install: {exc}", file=sys.stderr)
+        return 2
+    except ManifestError as exc:
+        print(f"apipe install: {manifest_path} is invalid: {'; '.join(exc.errors)}",
+              file=sys.stderr)
         return 2
     pinned_gates = _release_gate_source(target)[0] is not None
     missing, differing = ([], []) if pinned_gates else _ladder_state(target)
     conflicts = c1 + c2 + c3 + c4
     conflicts += [f".apipe/pipeline/{n} differs" for n in differing]
     conflicts += [f".claude/agents: {m}" for m in roles["misconfigured"]]
-    manifest_path = target / ".apipe" / "pipeline.yaml"
-    workflow_path = target / ".github" / "workflows" / "pipeline.yml"
-    workflow = None
-    if manifest_path.is_file():
-        try:
-            workflow = generate_workflow(load_validate(manifest_path), target)
-        except ManifestError as exc:
-            print(f"apipe install: {manifest_path} is invalid: {'; '.join(exc.errors)}",
-                  file=sys.stderr)
-            return 2
-        have = _read_text(workflow_path)
-        if have is not None and have != workflow.replace("\r\n", "\n"):
-            conflicts.append(".github/workflows/pipeline.yml differs from the generated workflow")
+    workflow_changes = workflow is not None and have_workflow != workflow.replace("\r\n", "\n")
+    if workflow_changes and have_workflow is not None:
+        conflicts.append(".github/workflows/pipeline.yml differs from the generated workflow")
     vendored_new: str | None = None
-    manifest_text = _read_text(manifest_path) if design else None
     if design and manifest_text is not None:
         edited, problem = add_vendored(manifest_text, design_vendored_dirs(dfiles))
         if problem:
             conflicts.append(f".apipe/pipeline.yaml: {problem}")
         elif edited != manifest_text:
             vendored_new = edited
+
+    now = su.station_state(root)
+    short = now["commit"][:su.SHORT] if now["commit"] else None
+
+    def record_is_current(skills: dict[str, str]) -> bool:
+        return rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
+                                    rec.get("source"), rec.get("skills")) == (
+            now["version"], short, now["channel"], now["source"], skills)
+
+    def skill_record(unwritten: set[str]) -> dict[str, str]:
+        # a kept folder keeps what was recorded for it; everything written holds the shipped text
+        return recorded | {rel: _skill_hash(data) for rel, (data, _) in sfiles.items()
+                           if _skill_dir(rel) not in sstate.held and rel not in unwritten}
+
+    planned = [rel for rel, changes in (
+        (".claude/settings.json", settings_before != settings or not settings_path.exists()),
+        (".mcp.json", mcp_before != mcp or not mcp_path.exists()),
+        ("AGENTS.md", agents_before != agents_md),
+        ("CLAUDE.md", md_before != claude_md),
+        (".apipe/pipeline.yaml", vendored_new is not None),
+        (".gitattributes", attrs_new != attrs_raw),
+        (".gitignore", gitignore_update(target) is not None),
+        (".github/pull_request_template.md",
+         not (target / ".github" / "pull_request_template.md").exists()),
+        (".github/workflows/pipeline.yml", workflow_changes),
+        (".apipe/pipeline.yaml.proposed",
+         workflow is None and proposal_would_write(target, force=force)),
+        (".apipe/station.json", not record_is_current(skill_record(set()))),
+    ) if changes]
+    planned += [f"{AGENTS_DIR}/{n.split(':')[0]}.md"
+                for k in ("missing", "misconfigured", "removed") for n in roles[k]]
+    planned += dmissing + ddiffering
+    if missing or differing:
+        planned += [f".apipe/pipeline/{n}" for n in (*VENDORED_MODULES, "run_gate.py")]
+    if blocked := _preflight(target, planned):
+        return refuse(blocked)
     if conflicts and not force:
         print("refusing to overwrite (use --force):", file=sys.stderr)
         for c in conflicts:
@@ -1063,8 +1219,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             continue
         print(f"{verb} {label}")
         if not dry_run:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(_dump(data), encoding="utf-8")
+            with writes(path.relative_to(target).as_posix()):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(_dump(data), encoding="utf-8")
     for before_md, new_md, label, name in (
             (agents_before, agents_md, "AGENTS.md rules block", "AGENTS.md"),
             (md_before, claude_md, "CLAUDE.md (@AGENTS.md)", "CLAUDE.md")):
@@ -1073,12 +1230,14 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         else:
             print(f"{verb} {label}")
             if not dry_run:
-                (target / name).write_bytes(new_md.encode("utf-8"))
+                with writes(name):
+                    (target / name).write_bytes(new_md.encode("utf-8"))
     changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
         if not dry_run:
-            agent_render.init("claude", target, force=True)
+            with writes(f"{AGENTS_DIR}/"):
+                agent_render.init("claude", target, force=True)
     else:
         print("unchanged .claude/agents")
     changed_skills = sstate.missing + sstate.outdated
@@ -1091,6 +1250,7 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 try:
                     (target / rel).parent.mkdir(parents=True, exist_ok=True)
                     (target / rel).write_bytes(sfiles[rel][0])
+                    writes.done.append(rel)
                 except OSError as exc:  # what planning cannot see (a lock, an ACL, a full disk)
                     unwritten.add(rel)
                     print(f"warning: skill file not written: {rel} ({exc}); doctor reports it "
@@ -1110,13 +1270,14 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                 print(f"  {rel}")
             if not dry_run:
                 for rel in changed:
-                    dest = target / rel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(dfiles[rel][0])
-                    src = _design_source(root, rel)
-                    if src.is_file() and (os.access(src, os.X_OK)
-                                          or dfiles[rel][0].startswith(b"#!")):
-                        dest.chmod(dest.stat().st_mode | 0o111)
+                    with writes(rel):
+                        dest = target / rel
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(dfiles[rel][0])
+                        src = _design_source(root, rel)
+                        if src.is_file() and (os.access(src, os.X_OK)
+                                              or dfiles[rel][0].startswith(b"#!")):
+                            dest.chmod(dest.stat().st_mode | 0o111)
         else:
             print("unchanged design workflow files")
         for line in dnotes:
@@ -1131,24 +1292,19 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         elif vendored_new is not None:
             print(f"{verb} .apipe/pipeline.yaml (vendored: design skill dirs)")
             if not dry_run:
-                raw = manifest_path.read_bytes()
-                out = vendored_new.replace("\n", "\r\n") if b"\r\n" in raw else vendored_new
-                manifest_path.write_bytes(out.encode("utf-8"))
+                with writes(".apipe/pipeline.yaml"):
+                    raw = manifest_path.read_bytes()
+                    out = (vendored_new.replace("\n", "\r\n") if b"\r\n" in raw
+                           else vendored_new)
+                    manifest_path.write_bytes(out.encode("utf-8"))
         else:
             print("unchanged .apipe/pipeline.yaml vendored list")
-        attrs_path = target / ".gitattributes"
-        try:
-            attrs_raw = attrs_path.read_bytes() if attrs_path.is_file() else b""
-            attrs_before = attrs_raw.decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise InstallError(f"cannot read {attrs_path}: {exc}") from exc
-        attrs_new = add_gitattributes(attrs_before, design_vendored_dirs(dfiles))
-        if attrs_new != attrs_before:
+        if attrs_new != attrs_raw:
             print(f"{verb} .gitattributes (vendored design skills: -text)")
             if not dry_run:
-                # the original bytes stay an unchanged prefix; only the tail is encoded
-                tail = attrs_new[len(attrs_before):].encode("utf-8")
-                attrs_path.write_bytes(attrs_raw + tail)
+                # the original bytes stay an unchanged prefix of the new text
+                with writes(".gitattributes"):
+                    attrs_path.write_bytes(attrs_new.encode("utf-8"))
         else:
             print("unchanged .gitattributes")
     if pinned_gates:
@@ -1160,20 +1316,26 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         print("unchanged gate ladder (.apipe/pipeline/)")
     if not dry_run:
         if missing or differing:
-            vendor_pipeline(target)
-        ensure_artifacts_gitignored(target)
+            with writes(".apipe/pipeline/"):
+                vendor_pipeline(target)
+        if gitignore_update(target) is not None:
+            with writes(".gitignore"):
+                ensure_artifacts_gitignored(target)
         if not (target / ".github" / "pull_request_template.md").exists():
-            write_pr_template(target)
+            with writes(".github/pull_request_template.md"):
+                write_pr_template(target)
     if workflow is not None:
         if _read_text(workflow_path) == workflow.replace("\r\n", "\n"):
             print("unchanged .github/workflows/pipeline.yml")
         else:
             print(f"{verb} .github/workflows/pipeline.yml")
             if not dry_run:
-                workflow_path.parent.mkdir(parents=True, exist_ok=True)
-                workflow_path.write_text(workflow, encoding="utf-8")
+                with writes(".github/workflows/pipeline.yml"):
+                    workflow_path.parent.mkdir(parents=True, exist_ok=True)
+                    workflow_path.write_text(workflow, encoding="utf-8")
     else:
-        proposed, written = write_manifest_proposal(target, force=force, dry_run=dry_run)
+        with writes(".apipe/pipeline.yaml.proposed"):
+            proposed, written = write_manifest_proposal(target, force=force, dry_run=dry_run)
         if not written:
             print(kept_note(target, proposed, "apipe install claude"))
         else:
@@ -1181,21 +1343,16 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                   else "proposed manifest: .apipe/pipeline.yaml.proposed")
         print("next: review it and commit as .apipe/pipeline.yaml, then run "
               "`apipe ci-template --repo .` (or re-run `apipe install claude`)")
-    now = su.station_state(root)
-    # a kept folder keeps what was recorded for it; everything written holds the shipped text
-    skills = recorded | {rel: _skill_hash(data) for rel, (data, _) in sfiles.items()
-                         if _skill_dir(rel) not in sstate.held and rel not in unwritten}
-    short = now["commit"][:su.SHORT] if now["commit"] else None
-    if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
-                            rec.get("source"), rec.get("skills")) == (
-            now["version"], short, now["channel"], now["source"], skills):
+    skills = skill_record(unwritten)
+    if record_is_current(skills):
         print("unchanged .apipe/station.json")
     else:
         print(f"{verb} .apipe/station.json (station {now['version']})")
         if not dry_run:
-            (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
-            (target / su.STATION_FILE).write_text(su.record_text(root, skills=skills),
-                                                  encoding="utf-8")
+            with writes(su.STATION_FILE.as_posix()):
+                (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
+                (target / su.STATION_FILE).write_text(su.record_text(root, skills=skills),
+                                                      encoding="utf-8")
     if not dry_run:
         if root is not None:
             print(f"next: set {HOME_VAR} to this agentic-pipeline checkout in the shell profile "
@@ -1279,9 +1436,12 @@ def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
         out.append(".mcp.json: mcpServers.penpot differs from the installed form")
     usable = _script_usable(target)
     if not usable:
-        out.append(f"design workflow incomplete: {IMPECCABLE_SCRIPT} cannot be used, so the "
-                   "impeccable hooks cannot run; replace "
-                   f"that path and run `apipe install claude --design --repo {target}`")
+        gone = (not _design_obstacle(target, IMPECCABLE_SCRIPT)
+                and not os.path.lexists(target / IMPECCABLE_SCRIPT))
+        again = f"run `apipe install claude --design --repo {target}`"
+        out.append(f"design workflow incomplete: {IMPECCABLE_SCRIPT} "
+                   f"{'is missing' if gone else 'cannot be used'}, so the impeccable hooks "
+                   f"cannot run; {again + ' again' if gone else 'replace that path and ' + again}")
     for event, want in DESIGN_HOOKS.items() if usable else ():
         lst = hooks.get(event)
         if not isinstance(lst, list) or want not in lst:
@@ -1340,6 +1500,30 @@ def _architecture_warnings(target: Path) -> list[str]:
         return ["warning: architecture: git cannot list tracked files, so globs are not checked"]
     return [f"warning: .apipe/pipeline.yaml: {where}: glob {glob!r} matches no tracked file"
             for where, glob in archgate.unmatched_globs(spec, files)]
+
+
+def _workflow_warnings(target: Path) -> list[str]:
+    """A `warning:` when the workflow is not what `apipe ci-template` makes for the manifest.
+
+    Never a finding: a deliberate change, damage and the output of an older station are
+    the same differing bytes.
+    """
+    from . import citemplate, manifest
+
+    path = target / ".apipe" / "pipeline.yaml"
+    if not path.is_file():
+        return []
+    rel = ".github/workflows/pipeline.yml"
+    try:
+        want = citemplate.generate_workflow(manifest.load_validate(path), target)
+        have = _read_text(target / rel)
+    except (OSError, ValueError) as exc:  # InstallError and ManifestError are ValueErrors
+        return [f"warning: {rel} cannot be compared with the manifest: {exc}"]
+    if have == want.replace("\r\n", "\n"):
+        return []
+    what = "is missing" if have is None else "differs from what the manifest generates"
+    return [f"warning: {rel} {what}; if that is not your own change, run "
+            f"`apipe ci-template --repo {target}` and commit the workflow"]
 
 
 # MCP servers the Claude Code client itself provides: never in a target's .mcp.json.
@@ -1541,6 +1725,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
     sfind, snotes = su.doctor_lines(target, root)
     findings += sfind
     gate_notes += _architecture_warnings(target)
+    gate_notes += _workflow_warnings(target)
     for f in findings:
         print(f"finding: {f}")
     for line in snotes + gate_notes:
