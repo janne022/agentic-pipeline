@@ -214,8 +214,8 @@ def test_a_receipt_superseded_by_the_feature_row(approved, statement, value):
 
 
 @pytest.mark.parametrize("event", [
-    "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED", "REPAIR_RECORDED",
-    "FINAL_QA_ELIGIBLE", "CONTRACT_APPROVED", "EVIDENCE_INVALIDATED_BY_MUTATION"])
+    "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED", "REPAIR_RECORDED",  # g0:allow:secrets #794 public event enum, not a credential
+    "FINAL_QA_ELIGIBLE", "CONTRACT_APPROVED", "EVIDENCE_INVALIDATED_BY_MUTATION"])  # g0:allow:secrets #794 public event enum, not a credential
 def test_a_receipt_superseded_by_a_later_event(approved, event):
     db, head, _ = approved
     _sql(db, "INSERT INTO journal_events (event_id, feature_id, event_type, occurred_at, actor_role, "

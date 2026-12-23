@@ -16,10 +16,10 @@ class ProvenanceError(Exception):
 
 
 #: Journal events after which an earlier approval no longer stands. Only the first two can BE the approval.
-_APPROVALS = ("REVIEW_APPROVED", "TARGETED_VERIFICATION_RECORDED")
+_APPROVALS = ("REVIEW_APPROVED", "TARGETED_VERIFICATION_RECORDED")  # g0:allow:secrets #794 public event enum, not a credential
 QA_EVENTS = frozenset({
-    *_APPROVALS, "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED",
-    "REPAIR_RECORDED", "FINAL_QA_ELIGIBLE", "CONTRACT_APPROVED", "EVIDENCE_INVALIDATED_BY_MUTATION"})
+    *_APPROVALS, "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED",  # g0:allow:secrets #794 public event enum, not a credential
+    "REPAIR_RECORDED", "FINAL_QA_ELIGIBLE", "CONTRACT_APPROVED", "EVIDENCE_INVALIDATED_BY_MUTATION"})  # g0:allow:secrets #794 public event enum, not a credential
 
 
 @dataclass(frozen=True)
