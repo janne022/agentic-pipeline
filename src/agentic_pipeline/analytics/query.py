@@ -13,6 +13,8 @@ from .index import Loaded
 NOT_FLOW = ("finding", "intervention", "note", "edit", "spawn", "misuse", "repair")
 _PR = re.compile(r"(?:pr[:#]?|#)?(\d{1,7})", re.I)
 _SHA = re.compile(r"[0-9a-f]{7,40}")
+# how a link reads when a trail goes against it: "<the case above> follows <this one>"
+INVERSE = {"belongs-to": "contains", "found-in": "found", "followed-by": "follows", "repaired-by": "repairs"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -143,13 +145,14 @@ class Graph:
         return found[0] if len(found) == 1 else ""
 
     def walk(self, start: str, outgoing: tuple, incoming: tuple) -> list[tuple[int, str, str]]:
-        """Depth-first (depth, link type, id) along the named link types; each event once."""
+        """Depth-first (depth, link, id) along the named link types; each event once. The link reads from the
+        case above: the stored type, or its inverse when the trail goes against it."""
         seen = {start}
         found: list[tuple[int, str, str]] = []
 
         def near(node: str, depth: int) -> list[tuple[int, str, str]]:
             next_ = {x.dst: x.type for x in self.out.get(node, []) if x.type in outgoing}
-            next_.update({x.src: x.type for x in self.into.get(node, []) if x.type in incoming})
+            next_.update({x.src: INVERSE[x.type] for x in self.into.get(node, []) if x.type in incoming})
             return [(depth, next_[other], other) for other in reversed(self.order(next_))]
 
         stack = near(start, 1)  # a stack, not recursion: a chain can be longer than Python's limit

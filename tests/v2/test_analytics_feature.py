@@ -137,6 +137,9 @@ def test_stations_and_trace_of_a_real_feature(tmp_path, capsys):
     assert after == [("repair", "repair"), ("ci", "success"), ("review", "targeted_passed")] or \
         {("repair", "repair"), ("review", "targeted_passed")} <= set(after)
 
+    links = {(n["link"], n["event"]["kind"]) for n in trace["came_from"]}
+    assert ("found-in", "review") in links and ("follows", "verification") in links, "a link reads from the case above"
+
     for anchor in ("40", FID, head[:12], "app.txt"):
         kinds = {n["event"]["kind"] for n in run("trace", anchor)["nodes"]}
         assert {"finding", "repair"} <= kinds, anchor

@@ -15,9 +15,9 @@ file_hashes:
   - d353fe2e0e7c src/agentic_pipeline/analytics/events.py
   - 05a39217e100 src/agentic_pipeline/analytics/index.py
   - 7ddfed5d5b27 src/agentic_pipeline/analytics/metrics.py
-  - 49a61149078a src/agentic_pipeline/analytics/query.py
+  - cd0bcfce66de src/agentic_pipeline/analytics/query.py
   - fc5fd47bccf1 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:6048e870f90cadfe9da34bf273d759d9148fa1eddcaf2a853644737a6edd6b67
+fingerprint: sha256:770793eabc8a52014416fd96db2e38092268bd699da98db66ff36fab180e9d11
 ---
 
 # apipe analytics
@@ -86,6 +86,9 @@ Links are typed and directed (`belongs-to`, `found-in`, `repaired-by`,
 `followed-by`) and come only from recorded facts: the same feature, milestone,
 run, head or PR, or an explicit reference. A repair is linked to a finding only
 when it cites that finding. A guess is not a link.
+
+`trace` reads each link from the case above it. Where it goes against the stored
+direction it says the inverse: `follows`, `repairs`, `contains`, `found`.
 
 ## Numbers and how to open them
 
