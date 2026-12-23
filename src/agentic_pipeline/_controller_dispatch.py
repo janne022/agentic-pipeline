@@ -21,10 +21,12 @@ import uuid
 from . import lease_clock
 from ._controller_git import git_text
 from .acceptance_executor import digest
+from .mergeprovenance import _APPROVALS, _VERDICTS
 from .model_routing import narrow_allowlist, trusted_allowlist
 from .testing_contracts import SHA, case_layers, resolve_strategy
 from ._controller_base import (
     DEFAULT_CODEX_ALLOWLIST,
+    MAX_REPAIRS,
     ControllerError,
     _is_supervised_metadata,
     _stranded_release_recorded,
@@ -77,23 +79,47 @@ def _milestone_contract_part(contract_json: str | None, requirement_ids: list[st
     }
 
 
+def _require_repair_budget(conn: sqlite3.Connection, feature: sqlite3.Row) -> int:
+    """The repairs recorded under the current contract; refused when ``MAX_REPAIRS`` of them are (#823).
+
+    The journal is the count. ``source_repair_rounds`` also counts full reviews with defects, so it only refuses
+    once it is past the bound, which no sequence of verdicts and repairs reaches with a repair still left."""
+    recorded = conn.execute("SELECT COUNT(*) FROM journal_events WHERE feature_id = ? AND contract_hash = ? "
+                            "AND event_type = 'REPAIR_RECORDED'",
+                            (feature["feature_id"], feature["contract_sha256"])).fetchone()[0]
+    if recorded >= MAX_REPAIRS or feature["source_repair_rounds"] > MAX_REPAIRS:
+        raise ControllerError("repair_budget_exhausted", "$.source_repair_rounds",
+                              f"at most {MAX_REPAIRS} bounded repair rounds",
+                              max(recorded, feature["source_repair_rounds"]), category="ACCEPTANCE_GAP",
+                              retryable=False)
+    return recorded
+
+
+def _recorded_repair_defects(conn: sqlite3.Connection, feature: sqlite3.Row) -> list | None:
+    """The defects a repair has to answer: those of the feature's latest verdict, when that is a defect verdict (a
+    full review or a failed targeted verification) on the current head and contract, else none. None for a failed
+    targeted verification that an earlier version recorded without any defects field (#823)."""
+    marks = ",".join("?" * len(_VERDICTS))
+    row = conn.execute(
+        f"SELECT event_type, source_head_sha, contract_hash, details_json FROM journal_events WHERE feature_id = ? "
+        f"AND event_type IN ({marks}) ORDER BY seq DESC LIMIT 1", (feature["feature_id"], *_VERDICTS)).fetchone()
+    if (row is None or row["event_type"] in _APPROVALS or row["source_head_sha"] != feature["head_sha"]
+            or row["contract_hash"] != feature["contract_sha256"]):
+        return []
+    details = json.loads(row["details_json"])
+    if "defects" not in details and row["event_type"] == "TARGETED_VERIFICATION_FAILED":  # g0:allow:secrets public event enum, not a credential
+        return None
+    return details.get("defects") or []
+
+
 def _require_repair_eligible(conn: sqlite3.Connection, feature: sqlite3.Row) -> None:
     """Refuse a repair lease unless ``record_repair`` could still accept its result (#746): recorded substantive
-    defects on the current head and contract, and the one bounded repair round not yet used."""
-    fid = feature["feature_id"]
+    defects on the current head and contract, and a repair round left (``MAX_REPAIRS``, #823)."""
     if feature["qa_state"] != "DEFECTS_FOUND":
         raise ControllerError("repair_not_eligible", "$.qa_state", "recorded substantive defects", feature["qa_state"],
                               category="ACCEPTANCE_GAP", retryable=False)
-    spent = conn.execute("SELECT 1 FROM journal_events WHERE feature_id = ? AND contract_hash = ? "
-                         "AND event_type = 'REPAIR_RECORDED' LIMIT 1", (fid, feature["contract_sha256"])).fetchone()
-    if spent is not None or feature["source_repair_rounds"] > 1:
-        raise ControllerError("repair_budget_exhausted", "$.source_repair_rounds", "at most 1 bounded repair round",
-                              feature["source_repair_rounds"], category="ACCEPTANCE_GAP", retryable=False)
-    row = conn.execute(
-        "SELECT details_json FROM journal_events WHERE feature_id = ? AND source_head_sha = ? AND contract_hash = ? "
-        "AND event_type = 'SUBSTANTIVE_DEFECT_RECORDED' ORDER BY seq DESC LIMIT 1",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
-        (fid, feature["head_sha"], feature["contract_sha256"])).fetchone()
-    if row is None or not json.loads(row["details_json"]).get("defects"):
+    _require_repair_budget(conn, feature)
+    if _recorded_repair_defects(conn, feature) == []:  # None: an earlier version's record; record_repair asks for them
         raise ControllerError("repair_not_eligible", "$.defects", "defects recorded on the current head", None,
                               category="ACCEPTANCE_GAP", retryable=False)
 
@@ -354,7 +380,7 @@ class _DispatchMixin:
         """Lease a milestone to one worker.
 
         ``repair=True`` (#746) is the only way to lease a VERIFIED milestone: the feature must be QA_DEFECTS with
-        recorded defects and the repair budget unused. The feature stays QA_DEFECTS and its head is unchanged, so
+        recorded defects and a repair round left (#823). The feature stays QA_DEFECTS and its head is unchanged, so
         ``record_repair`` still applies once the lease is released. While it applies, a plain lease and
         ``schedule_next_milestone`` are refused as ``repair_lease_required`` (#763).
 

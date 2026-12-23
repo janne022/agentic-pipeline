@@ -1,4 +1,4 @@
-"""QA defects start one bounded repair (#746).
+"""QA defects start a bounded repair (#746), at most two per contract (#823).
 
 Real Belt, Controller, ClaudeVerifier and strategy, real git commits. Fakes: the model, QA, CI and merge.
 """
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
 
 from claude_fake import FakeClaudeTransport  # noqa: E402
 
-from agentic_pipeline import _controller_dispatch, belt, belt_claude, lease_clock
+from agentic_pipeline import _controller_dispatch, belt, belt_claude, lease_clock, mergedecide
 from agentic_pipeline.claude_adapter import MAX_REPORT_CHARS, ClaudeAdapter, ClaudeAdapterError
 from agentic_pipeline.controller import Controller, ControllerError
 from belt_fakes import FakeController
@@ -48,7 +48,7 @@ class _RepairWorker(_PerMilestoneWorker):
             self.starts.append("repair")
             self.repairs.append(context)
             if self.commit_repair:
-                (self.worktree / "repair.txt").write_text("fixed\n")
+                (self.worktree / "repair.txt").write_text(f"fixed {len(self.repairs)}\n")
                 subprocess.run(["git", "add", "repair.txt"], cwd=self.worktree, check=True)
                 subprocess.run(["git", "commit", "-q", "-m", "repair"], cwd=self.worktree, check=True)
             self.runs[task["run_id"]] = _head(self.worktree)
@@ -138,21 +138,32 @@ def test_the_state_of_live_run_4_resumes_with_the_repair(tmp_path, monkeypatch):
     assert run.implementer.starts == ["M1", "M2", "repair"]
 
 
-def test_defects_after_the_targeted_review_spend_the_budget(tmp_path):
-    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND")
+def test_defects_after_the_second_targeted_review_spend_the_budget(tmp_path):
+    """#823: the old bound was one repair; a third is refused."""
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND")
     result = run.run(FID)
     assert result.outcome == "decision" and result.decision.reason == "owner_decision", result.render()
     assert "D1" in result.decision.evidence["summary"]
+    assert "the 2 bounded repair rounds are spent" in result.decision.evidence["summary"]
     text = "\n".join(result.render())
     assert "needed: " in text and f"resume: apipe run --feature {FID}" in text
-    assert run.implementer.starts == ["M1", "M2", "repair"]
+    assert run.implementer.starts == ["M1", "M2", "repair", "repair"]
     again = run.run(FID)
-    assert again.decision.reason == "owner_decision" and run.implementer.starts == ["M1", "M2", "repair"]
+    assert again.decision.reason == "owner_decision" and len(run.implementer.starts) == 4
+    assert len(run.qa.heads) == 3 and len(_events(ctrl, "REPAIR_RECORDED")) == 2
     f = ctrl.get_feature(FID)
     with pytest.raises(ControllerError) as spent:
         ctrl.acquire_lease(FID, "M2", worker_id="w", run_id="more", expected_revision=f["revision"],
                            idempotency_key="more", repair=True)
     assert spent.value.code == "repair_budget_exhausted"
+    (repo / "repair.txt").write_text("a third repair by hand\n")
+    subprocess.run(["git", "commit", "-q", "-am", "third"], cwd=repo, check=True)
+    with pytest.raises(ControllerError) as third:
+        ctrl.record_repair(FID, old_head_sha=f["head_sha"], new_head_sha=_head(repo), repair_diff="d",
+                           affected_paths=["repair.txt"], cited_defects=["D1"], idempotency_key="third")
+    assert third.value.code == "repair_budget_exhausted"
+    assert ctrl.get_feature(FID)["counters"]["source_repair_rounds"] == 2
+    assert ctrl.get_feature(FID)["head_sha"] == f["head_sha"]
 
 
 def test_a_repair_worker_without_a_commit_stops(tmp_path):
@@ -265,7 +276,9 @@ def test_a_reviewer_usage_limit_does_not_use_up_the_bound(tmp_path):
 def test_a_real_request_for_changes_is_a_failed_targeted_verification(tmp_path):
     ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND")
     assert run.run(FID).decision.reason == "owner_decision"
-    assert [e["event_type"] for e in _targeted_events(ctrl)] == ["TARGETED_VERIFICATION_FAILED"]  # g0:allow:secrets journal event name
+    failed = _targeted_events(ctrl)
+    assert [e["event_type"] for e in failed] == ["TARGETED_VERIFICATION_FAILED"] * 2  # g0:allow:secrets journal event name
+    assert [e["details"]["defects"] for e in failed] == [[DEFECT], [DEFECT]]
 
 
 def _fail_repaired_head(ctrl, repo, times: int, **flags) -> list:
@@ -533,16 +546,11 @@ def test_a_completed_or_asking_review_is_recorded_and_no_new_reviewer_starts(tmp
     script = [RECORDED[shape], APPROVE] if phase == "first" else [REJECT, RECORDED[shape], APPROVE]
     ctrl, run, reviewers = _claude_rig(tmp_path, *script)
     result = run.run(FID)
-    assert reviewers.started == 2
-    if phase == "first":
-        assert result.outcome == "merge_decision", result.render()
-        assert _reviews(ctrl) == ["SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets journal event names
-                                  "TARGETED_VERIFICATION_RECORDED"]  # g0:allow:secrets journal event names
-        return
-    assert result.decision.reason == "owner_decision", result.render()
+    assert result.outcome == "merge_decision", result.render()
+    assert reviewers.started == len(script)
+    failed = [] if phase == "first" else ["TARGETED_VERIFICATION_FAILED"]  # g0:allow:secrets journal event names
     assert _reviews(ctrl) == ["SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets journal event names
-                              "TARGETED_VERIFICATION_FAILED"]  # g0:allow:secrets journal event names
-    assert run.run(FID).decision.reason == "owner_decision" and reviewers.started == 2
+                              *failed, "TARGETED_VERIFICATION_RECORDED"]  # g0:allow:secrets journal event names
 
 
 UNCOMPLETED = {
@@ -648,3 +656,222 @@ def test_the_next_apipe_run_frees_the_lapsed_repair_lease_of_an_ended_worker(tmp
     assert code == 0, out
     assert f"released the worktree hold of lease {lease_id}" in out.err and "merge_decision" in out.out
     assert run.implementer.starts == ["M1", "M2", "repair"]
+
+
+# -- the second repair (#823) -----------------------------------------------------------------------------------
+
+D2 = {"defect_id": "D2", "description": "the second save drops the author"}
+SECOND_DEFECTS = {"defects": [D2]}  # a failed targeted review with its own defect
+
+
+def _interrupt(ctrl, obj, name, repairs, *, after=False):
+    """``obj.name`` raises once, at its first call while ``repairs`` repairs are on record."""
+    real, done = getattr(obj, name), []
+
+    def call(*args, **kwargs):
+        if done or len(_events(ctrl, "REPAIR_RECORDED")) != repairs:
+            return real(*args, **kwargs)
+        done.append(1)
+        if after:
+            real(*args, **kwargs)
+        raise _Stop(name)
+
+    setattr(obj, name, call)
+
+
+def test_a_second_repair_reaches_a_mergeable_approval(tmp_path, monkeypatch):
+    from test_rereview import _decision
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", SECOND_DEFECTS, "APPROVED")
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts == ["M1", "M2", "repair", "repair"]
+    first, second = run.implementer.repairs
+    assert "D1" in first and "D2" not in first
+    assert "D2" in second and "D1" not in second  # the defects of the latest review only
+
+    f = ctrl.get_feature(FID)
+    one, two = _events(ctrl, "REPAIR_RECORDED")
+    heads = [one["details"]["old_head_sha"], one["details"]["new_head_sha"], two["details"]["new_head_sha"]]
+    assert two["details"]["old_head_sha"] == heads[1] and len(set(heads)) == 3 and heads[2] == f["head_sha"]
+    assert run.qa.heads == heads  # every head is reviewed, none twice
+    assert two["details"]["cited_defects"] == ["D2"]
+    after = [e for e in ctrl.list_events(FID) if e["seq"] > two["seq"]]
+    assert any(e["event_type"] == "CI_NOTIFICATION_PROCESSED" and e["source_head_sha"] == heads[2] for e in after)  # g0:allow:secrets journal event names, not a credential
+    assert all(m["verified_head_sha"] == heads[2] for m in f["milestones"].values())
+    assert f["feature_state"] == "QA_APPROVED"
+    assert f["counters"] == {**f["counters"], "substantive_qa_reviews": 1, "source_repair_rounds": 2,
+                             "targeted_qa_verifications": 1}
+    verdict = _decision(ctrl, monkeypatch, heads[2])
+    assert verdict.decision == mergedecide.MERGEABLE, verdict.lines()
+
+
+def test_the_targeted_reviewer_of_the_second_repair_gets_the_defects_it_answers(tmp_path):
+    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND", SECOND_DEFECTS, NO_VERDICT, "APPROVED")
+    run.run(FID)
+    head = ctrl.get_feature(FID)["head_sha"]
+    repair = ctrl.review_evidence(FID, head_sha=head)["repair"]
+    assert repair["defects"] == [D2] and repair["cited_defects"] == ["D2"]
+
+
+@pytest.mark.parametrize("phase", ["lease", "leased", "dispatch", "worker", "committed", "release", "record",
+                                   "recorded", "verification", "ci", "review", "verdict", "approved"])
+def test_a_restart_in_each_phase_of_the_second_repair(tmp_path, phase):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", SECOND_DEFECTS, "APPROVED")
+    obj, name, repairs, after = {
+        "lease": (ctrl, "acquire_lease", 1, False), "leased": (ctrl, "acquire_lease", 1, True),
+        "dispatch": (ctrl, "record_dispatch_routing", 1, False),
+        "worker": (run.implementer, "start", 1, False), "committed": (run.implementer, "start", 1, True),
+        "release": (run, "_release_repair", 1, False), "record": (run, "_record_repair", 1, False),
+        "recorded": (ctrl, "record_repair", 1, True),
+        "verification": (ctrl, "run_independent_milestone_verification", 2, False),
+        "ci": (ctrl, "observe_ci", 2, False), "review": (run.qa, "review", 2, False),
+        "verdict": (ctrl, "record_targeted_verification", 2, False),
+        "approved": (ctrl, "record_targeted_verification", 2, True)}[phase]
+    _interrupt(ctrl, obj, name, repairs, after=after)
+    with pytest.raises(_Stop):
+        run.run(FID)
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts == ["M1", "M2", "repair", "repair"]
+    assert len(_events(ctrl, "REPAIR_RECORDED")) == 2 and not ctrl.get_feature(FID)["active_leases"]
+    assert [e["event_type"] for e in _targeted_events(ctrl)] == [
+        "TARGETED_VERIFICATION_FAILED", "TARGETED_VERIFICATION_RECORDED"]  # g0:allow:secrets journal event names
+
+
+def test_a_failed_verification_of_the_second_repaired_head_stops_without_a_third_worker(tmp_path):
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", SECOND_DEFECTS, "APPROVED")
+    real = ctrl.run_independent_milestone_verification
+
+    def verify(fid, mid, **kw):
+        if len(_events(ctrl, "REPAIR_RECORDED")) == 2:
+            return {"verification": {"passed": False, "failing_ids": [], "output": "broken"}}
+        return real(fid, mid, **kw)
+
+    ctrl.run_independent_milestone_verification = verify
+    for _ in range(2):
+        result = run.run(FID)
+        assert "failed verification" in result.decision.evidence["summary"], result.render()
+    assert len(run.implementer.starts) == 4 and len(run.qa.heads) == 2
+
+
+def test_a_second_repair_without_defects_does_not_start(tmp_path):
+    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND", {"defects": []})
+    result = run.run(FID)
+    assert result.outcome == "decision", result.render()
+    assert "no citable defect" in result.decision.evidence["summary"]
+    assert run.implementer.starts == ["M1", "M2", "repair"]
+    f = ctrl.get_feature(FID)
+    with pytest.raises(ControllerError) as refused:
+        ctrl.acquire_lease(FID, "M2", worker_id="w", run_id="r", expected_revision=f["revision"],
+                           idempotency_key="r", repair=True)
+    assert refused.value.code == "repair_not_eligible"
+
+
+def _one_repair_then_failed(tmp_path, *verdicts):
+    """A feature stopped after its first repair's targeted review found defects."""
+    ctrl, run, repo = _repair_rig(tmp_path, "DEFECTS_FOUND", SECOND_DEFECTS, *(verdicts or ("APPROVED",)))
+    real = run._repair
+    _interrupt(ctrl, run, "_repair", 1)
+    with pytest.raises(_Stop):
+        run.run(FID)
+    run._repair = real
+    return ctrl, run, repo
+
+
+def _as_main_wrote_it(ctrl):
+    """main's ``record_targeted_verification`` journaled no defects: they are in the belt's state file only."""
+    with ctrl._connect() as conn:
+        rows = conn.execute("SELECT seq, details_json, result_snapshot_json FROM journal_events WHERE event_type = "
+                            "'TARGETED_VERIFICATION_FAILED'").fetchall()  # g0:allow:secrets journal event name
+        for row in rows:
+            old = [{k: v for k, v in json.loads(row[c]).items() if k != "defects"}
+                   for c in ("details_json", "result_snapshot_json")]
+            conn.execute("UPDATE journal_events SET details_json = ?, result_snapshot_json = ? WHERE seq = ?",
+                         (*map(json.dumps, old), row["seq"]))
+
+
+def _state(tmp_path) -> dict:
+    return json.loads((tmp_path / "belt" / f"{FID}.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("restart", [None, "lease", "worker", "record"])
+def test_a_feature_stopped_by_the_earlier_version_continues(tmp_path, restart):
+    ctrl, run, _ = _one_repair_then_failed(tmp_path)
+    _as_main_wrote_it(ctrl)
+    f = ctrl.get_feature(FID)
+    assert (f["feature_state"], f["qa_state"]) == ("QA_DEFECTS", "DEFECTS_FOUND")
+    assert (f["counters"]["substantive_qa_reviews"], f["counters"]["source_repair_rounds"],
+            f["counters"]["targeted_qa_verifications"]) == (1, 1, 0)
+    assert _state(tmp_path)["targeted_defects"] == [D2] and _state(tmp_path)["repair"]["new_head"] == f["head_sha"]
+    with pytest.raises(ControllerError) as plain:  # #763: ordinary work would strand the repair
+        ctrl.acquire_lease(FID, "M2", worker_id="w", run_id="p", expected_revision=f["revision"], idempotency_key="p")
+    assert plain.value.code == "repair_lease_required"
+    if restart:
+        obj, name = {"lease": (ctrl, "acquire_lease"), "worker": (run.implementer, "start"),
+                     "record": (run, "_record_repair")}[restart]
+        _interrupt(ctrl, obj, name, 1)
+        with pytest.raises(_Stop):
+            run.run(FID)
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert "D2" in run.implementer.repairs[1]
+    assert run.implementer.starts == ["M1", "M2", "repair", "repair"]
+    assert _events(ctrl, "REPAIR_RECORDED")[1]["details"]["defects"] == [D2]  # journaled for the reviewer
+    assert ctrl.get_feature(FID)["counters"]["source_repair_rounds"] == 2
+
+
+@pytest.mark.parametrize("damage", ["no_defects", "other_head", "no_state_file"])
+def test_an_older_record_without_usable_defects_starts_no_repair(tmp_path, damage):
+    ctrl, run, _ = _one_repair_then_failed(tmp_path)
+    _as_main_wrote_it(ctrl)
+    path = tmp_path / "belt" / f"{FID}.json"
+    saved = _state(tmp_path)
+    if damage == "no_defects":
+        del saved["targeted_defects"]
+    elif damage == "other_head":
+        saved["repair"]["new_head"] = "a" * 40
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    if damage == "no_state_file":
+        path.unlink()
+        run.implementer.starts.clear()
+    result = run.run(FID)
+    assert result.outcome == "decision", result.render()
+    if damage != "no_state_file":
+        assert "no citable defect" in result.decision.evidence["summary"]
+        assert run.implementer.starts == ["M1", "M2", "repair"]
+    assert "repair" not in run.implementer.starts[3:] and len(_events(ctrl, "REPAIR_RECORDED")) == 1
+
+
+def test_record_repair_of_an_older_record_needs_the_defects(tmp_path):
+    ctrl, _, repo = _one_repair_then_failed(tmp_path)
+    head = ctrl.get_feature(FID)["head_sha"]
+    (repo / "repair.txt").write_text("again\n")
+    subprocess.run(["git", "commit", "-q", "-am", "again"], cwd=repo, check=True)
+
+    def record(key, **kw):
+        return ctrl.record_repair(FID, old_head_sha=head, new_head_sha=_head(repo), repair_diff="d",
+                                  affected_paths=["repair.txt"], idempotency_key=key, **kw)
+
+    def refused(code, *args, **kw):
+        with pytest.raises(ControllerError) as exc:
+            record(*args, **kw)
+        assert exc.value.code == code, exc.value
+
+    # a record with journaled defects takes no others: what the caller passes cannot replace them
+    refused("unknown_repair_defect", "new", cited_defects=["X9"], defects=[{"defect_id": "X9"}])
+    _as_main_wrote_it(ctrl)
+    refused("unknown_repair_defect", "none", cited_defects=["D2"])
+    refused("unknown_repair_defect", "other", cited_defects=["D2"], defects=[D2 | {"defect_id": "X9",
+                                                                              "description": "x"}])
+    assert record("ok", cited_defects=["D2"], defects=[D2])["new_head_sha"] == _head(repo)
+
+
+def test_a_passing_targeted_verification_takes_no_defects(tmp_path):
+    ctrl, run, _ = _repair_rig(tmp_path, "DEFECTS_FOUND", NO_VERDICT)
+    run.run(FID)
+    head = ctrl.get_feature(FID)["head_sha"]
+    with pytest.raises(ControllerError) as refused:
+        ctrl.record_targeted_verification(FID, head_sha=head, reviewer="qa-judge", passed=True, defects=[D2],
+                                          idempotency_key="t")
+    assert refused.value.code == "invalid_verdict"
+    assert ctrl.get_feature(FID)["qa_state"] == "TARGETED_REVIEW"

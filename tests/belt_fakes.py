@@ -216,9 +216,14 @@ class FakeController:
     def _refuse_unanswered_defects(self) -> None:
         """#763: ordinary work is refused while ``record_repair`` still has to answer recorded defects."""
         if (self.feature["feature_state"] == "QA_DEFECTS" and self.feature["qa_state"] == "DEFECTS_FOUND"
-                and not any(e["event_type"] == "REPAIR_RECORDED" for e in self.journal)
-                and any(e["event_type"] == EV_DEFECT and e["details"]["defects"] for e in self.journal)):
+                and sum(e["event_type"] == "REPAIR_RECORDED" for e in self.journal) < real_controller.MAX_REPAIRS
+                and self._latest_defects()):
             self._refuse("repair_lease_required")
+
+    def _latest_defects(self) -> list:
+        verdict = next((e for e in reversed(self.journal)
+                        if e["event_type"] in (EV_DEFECT, EV_TARGETED_FAILED, EV_TARGETED_OK, "REVIEW_APPROVED")), None)
+        return verdict["details"].get("defects") or [] if verdict else []
 
     def _require_ci_fix_eligible(self) -> None:
         f = self.feature
@@ -252,7 +257,7 @@ class FakeController:
         elif repair:
             if self.feature["feature_state"] != "QA_DEFECTS":
                 self._refuse("illegal_feature_transition")
-            if any(e["event_type"] == "REPAIR_RECORDED" for e in self.journal):
+            if sum(e["event_type"] == "REPAIR_RECORDED" for e in self.journal) >= real_controller.MAX_REPAIRS:
                 self._refuse("repair_budget_exhausted")
             if m["state"] not in ("VERIFIED", "CHECKPOINTED"):
                 self._refuse("illegal_milestone_transition")
@@ -490,7 +495,8 @@ class FakeController:
         self.feature["revision"] += 1
         res = self._state()
         return self._commit("record_targeted_verification", EV_TARGETED_OK if passed else EV_TARGETED_FAILED,
-                            kw["idempotency_key"], res, None, bump=False, details={"reviewer": kw["reviewer"]})
+                            kw["idempotency_key"], res, None, bump=False,
+                            details={"reviewer": kw["reviewer"], **({} if passed else {"defects": kw.get("defects") or []})})
 
 
 class FakeWorker:
