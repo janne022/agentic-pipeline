@@ -1517,7 +1517,7 @@ def _workflow_warnings(target: Path) -> list[str]:
     try:
         want = citemplate.generate_workflow(manifest.load_validate(path), target)
         have = _read_text(target / rel)
-    except (OSError, ValueError) as exc:  # InstallError and ManifestError are ValueErrors
+    except (OSError, ValueError, manifest.ManifestError) as exc:  # InstallError: a ValueError
         return [f"warning: {rel} cannot be compared with the manifest: {exc}"]
     if have == want.replace("\r\n", "\n"):
         return []

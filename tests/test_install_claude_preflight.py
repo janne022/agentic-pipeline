@@ -160,6 +160,115 @@ def test_one_stale_gate_file_is_renewed_beside_a_read_only_current_one(target, c
     assert stale.read_bytes() == shipped and current.read_bytes() == kept
 
 
+@needs_permissions
+def test_an_unusable_target_is_reported_before_a_conflict(target, capsys):
+    assert install(target) == 0
+    (target / ".apipe" / "pipeline" / "run_gate.py").write_bytes(b"# mine\n")
+    assert install(target) == 1
+    capsys.readouterr()
+    stopped(target, capsys, ".apipe/pipeline/run_gate.py", 0o444)
+
+
+def files(target: Path) -> dict[str, bytes]:
+    return {rel: data for rel, data in tree(target).items()
+            if (target / rel).is_file() and not rel.startswith(".git/")}
+
+
+def planned_and_changed(target: Path, monkeypatch, *extra: str) -> tuple[set[str], set[str]]:
+    """(what the preflight was given, what the install changed), first-party skills aside:
+    those are kept and named instead of checked."""
+    real, seen = install_claude._preflight, []
+
+    def preflight(where, writes=()):
+        seen.append(set(writes))
+        return real(where, writes)
+
+    monkeypatch.setattr(install_claude, "_preflight", preflight)
+    before = files(target)
+    assert install(target, *extra) == 0
+    after = files(target)
+    monkeypatch.setattr(install_claude, "_preflight", real)
+    changed = {rel for rel in before.keys() | after.keys() if before.get(rel) != after.get(rel)}
+    skills = set(install_claude.skill_files(guard_hook.pipeline_root()))
+    return seen[-1], changed - skills
+
+
+def installed(target: Path, *extra: str) -> None:
+    assert install(target, *extra) == 0
+    commit_a_manifest(target)
+
+
+def stale(target: Path) -> None:
+    """A design install with a manifest, then every kind of file it writes made stale."""
+    installed(target, "--design")
+    assert install(target, "--design") == 0
+    old = {".claude/settings.json": b"{}\n", ".mcp.json": b"{}\n",
+           "AGENTS.md": OLD_BLOCK.encode(), "CLAUDE.md": b"mine\n",
+           f"{AGENTS}/planner.md": b"old\n", f"{AGENTS}/designer.md": b"old\n",
+           f"{SKILLS}/impeccable/SKILL.md": b"old\n", ".apipe/pipeline/g0.py": b"# old\n",
+           ".gitignore": b"x\n", ".gitattributes": b"x\n", WORKFLOW: b"name: old\n",
+           ".apipe/station.json": b"{}\n"}
+    for rel, data in old.items():
+        (target / rel).write_bytes(data)
+    for rel in (".apipe/pipeline/run_gate.py", ".github/pull_request_template.md"):
+        (target / rel).unlink()
+    commit_a_manifest(target)  # without the `vendored:` list again
+
+
+def stale_proposal(target: Path) -> None:
+    assert install(target) == 0
+    (target / ".apipe" / "pipeline.yaml.proposed").write_bytes(b"mine\n")
+
+
+PLANS = {
+    "fresh": (lambda t: None, ()),
+    "repeated": (lambda t: install(t), ()),
+    "design": (lambda t: None, ("--design",)),
+    "manifest": (installed, ()),
+    "design-with-manifest": (installed, ("--design",)),
+    "force-over-stale": (stale, ("--design", "--force")),
+    "force-over-an-edited-proposal": (stale_proposal, ("--force",)),
+}
+
+
+@pytest.mark.parametrize("name", PLANS)
+def test_the_preflight_checks_exactly_the_files_the_install_changes(target, monkeypatch, name):
+    prepare, extra = PLANS[name]
+    prepare(target)
+    planned, changed = planned_and_changed(target, monkeypatch, *extra)
+    assert planned == changed
+    assert bool(changed) == (name != "repeated")
+
+
+@pytest.mark.parametrize("name", PLANS)
+def test_a_dry_run_writes_nothing_and_plans_what_the_install_changes(target, monkeypatch, name):
+    prepare, extra = PLANS[name]
+    prepare(target)
+    before = tree(target)
+    dry, changed = planned_and_changed(target, monkeypatch, *extra, "--dry-run")
+    assert changed == set() and tree(target) == before
+    assert planned_and_changed(target, monkeypatch, *extra) == (dry, dry)
+
+
+@needs_permissions
+@pytest.mark.parametrize("extra", [(), ("--force",)], ids=["plain", "force"])
+def test_an_installed_target_with_every_file_read_only_installs_again(target, capsys, extra):
+    installed(target, "--design")
+    assert install(target, "--design") == 0
+    paths = [target / rel for rel in files(target)]
+    old = [p.stat().st_mode for p in paths]
+    for path in paths:
+        path.chmod(0o444)
+    try:
+        before = tree(target)
+        assert install(target, "--design", *extra) == 0, capsys.readouterr().err
+        assert install(target, *extra) == 0, capsys.readouterr().err
+        assert tree(target) == before
+    finally:
+        for path, mode in zip(paths, old):
+            path.chmod(mode)
+
+
 # --- requirement 2: a write that fails halfway ------------------------------------------
 
 
@@ -259,6 +368,36 @@ def test_moved_claude_md_text_uses_the_line_ending_of_agents_md(target):
     assert data.count(b"\n") == data.count(b"\r\n")
 
 
+@pytest.mark.parametrize("data,eol", [
+    (b"a -text\nb -text\n", "\n"),
+    (b"a -text\r\nb -text\r\n", "\r\n"),
+    (b"a -text\r\nb -text\n", "\n"),
+    (b"a -text\nb -text\r\n", "\r\n"),
+    (b"a -text", "\n"),
+    (b"a -text\r\nb -text", "\r\n"),
+], ids=["lf", "crlf", "mixed-ending-lf", "mixed-ending-crlf", "no-newline", "crlf-no-newline"])
+def test_the_users_bytes_stay_and_a_second_install_changes_nothing(target, capsys, data, eol):
+    """AGENTS.md and .gitattributes: what is added follows the last line ending."""
+    agents, attrs = target / "AGENTS.md", target / ".gitattributes"
+    agents.write_bytes(data)
+    attrs.write_bytes(data)
+    assert install(target, "--design") == 0
+    end = eol.encode()
+    closed = data if data.endswith(b"\n") else data + end
+    assert agents.read_bytes() == closed + end + block(eol)
+    dirs = install_claude.design_vendored_dirs(
+        install_claude.design_files(guard_hook.pipeline_root()))
+    added = [install_claude.GITATTRIBUTES_COMMENT, *(f"{d}/** -text" for d in dirs)]
+    assert attrs.read_bytes() == closed + "".join(line + eol for line in added).encode()
+    before = tree(target)
+    assert install(target, "--design") == 0
+    assert tree(target) == before
+    capsys.readouterr()
+    doctor(target)
+    findings = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("finding:")]
+    assert findings and not [ln for ln in findings if "AGENTS.md" in ln], findings
+
+
 # --- requirement 4: the impeccable script is only missing -------------------------------
 
 
@@ -327,12 +466,15 @@ def test_doctor_does_not_judge_the_workflow_without_a_manifest(target, capsys):
     assert workflow_warnings(target, capsys, code=1) == []  # 1: no manifest yet
 
 
-def test_doctor_warns_that_an_invalid_manifest_cannot_be_compared(target, capsys):
+def test_an_invalid_manifest_stops_the_doctor_before_the_workflow_comparison(target, capsys):
+    """The roles check reads the manifest first (exit 2); the comparison does not crash either."""
     installed_with_manifest(target)
     (target / ".apipe" / "pipeline.yaml").write_text("version: 1\ngates: 3\n", encoding="utf-8")
     capsys.readouterr()
-    doctor(target)
-    assert f"warning: {WORKFLOW} cannot be compared" in capsys.readouterr().out
+    assert doctor(target) == 2
+    assert "gates: must be a mapping" in capsys.readouterr().err
+    (line,) = install_claude._workflow_warnings(target.resolve())
+    assert line.startswith(f"warning: {WORKFLOW} cannot be compared")
 
 
 # --- upgrade and the shipped sentence ---------------------------------------------------
