@@ -9,9 +9,9 @@ covers:
   - scripts/import_recovered_findings.py
 file_hashes:
   - 62949d641b38 scripts/harvest_review_findings.py
-  - 0b7cecb54ab8 scripts/import_recovered_findings.py
+  - 3d985847bdab scripts/import_recovered_findings.py
   - 83637bcd4f2b src/agentic_pipeline/review_findings.py
-fingerprint: sha256:6837bbd06fd952b39e70eef623841587b22fa0404f4c1e7dd3b7fa16d289335b
+fingerprint: sha256:e94733b4470b99d505ecdc18edea9ef44e743057a16f22fbe7b2ea1a3a95000f
 ---
 
 # Review findings: schema, harvest and first pattern report

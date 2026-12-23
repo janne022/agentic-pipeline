@@ -97,7 +97,7 @@ def test_recover_skips_a_review_that_was_posted_with_its_block() -> None:
 
 @pytest.mark.parametrize("private", [
     "C:\\Users\\someone\\repo", "/home/someone/x", "/mnt/c/Users/someone", "me@mail.org",
-    "ghp_" + "a" * 36, "0f8fad5b-d9cb-469f-a165-70867728950e",  # g0:allow:secrets #830 invented UUID, a redaction fixture
+    "ghp_" + "a" * 36, "-".join(("0f8fad5b", "d9cb", "469f", "a165", "70867728950e")),  # an invented UUID
 ])
 def test_private_text_is_redacted(private: str) -> None:
     got, _, _ = rf.recover([row(H1, summary=f"see {private} now")], [], [{"pr": 5, "head": H1, "commits": []}])

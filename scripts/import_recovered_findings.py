@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rows", type=Path, required=True)
     ap.add_argument("--comments", type=Path, required=True)
     ap.add_argument("--prs", type=Path, required=True)
-    ap.add_argument("--out", type=Path, default=ROOT / "data" / "review-findings")  # g0:allow:secrets #830 repo path, not a credential
+    ap.add_argument("--out", type=Path, default=ROOT / "data" / "review-findings")
     args = ap.parse_args(argv)
     for path in (args.rows, args.comments, args.prs):
         if not path.is_file():
