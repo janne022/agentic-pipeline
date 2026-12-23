@@ -94,13 +94,17 @@ def station_state(root: Path | None) -> dict[str, str | None]:
             "channel": station_channel(root), "source": "checkout"}
 
 
-def record_text(root: Path | None, installed_at: str | None = None) -> str:
+def record_text(root: Path | None, installed_at: str | None = None,
+                skills: dict[str, str] | None = None) -> str:
+    """`skills`: path -> short content hash of each first-party skill file the install wrote."""
     s = station_state(root)
     # 12 hex chars: a full sha in a committed file trips the target's secrets gate
     short = s["commit"][:SHORT] if s["commit"] else None
     data = {"version": s["version"], "commit": short, "channel": s["channel"],
             "source": s["source"], "installed_at": installed_at or dt.datetime.now(dt.timezone.utc)
             .strftime("%Y-%m-%dT%H:%M:%SZ")}
+    if skills is not None:
+        data["skills"] = dict(sorted(skills.items()))
     return json.dumps(data, indent=2) + "\n"
 
 

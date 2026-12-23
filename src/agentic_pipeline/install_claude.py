@@ -6,10 +6,12 @@ main session runs as `MAIN_AGENT`) in `.claude/settings.json`
 runs the station checkout's virtualenv named by $APIPE_HOME, `release` runs
 the `apipe-guard` console script next to the running interpreter), `apipe`/`apipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
-proposed manifest and the CI workflow (`init`, `citemplate`), and a marked rules
-block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
+proposed manifest and the CI workflow (`init`, `citemplate`), the first-party skills
+(FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
 
-Nothing differing is overwritten without `--force`. JSON files are merged key
+Nothing differing is overwritten without `--force`, and a skill of the user's not even with it:
+`.apipe/station.json` records a hash of each skill file written, and only a missing file or one
+still matching the shipped text or that hash is written. JSON files are merged key
 by key; the AGENTS.md block is replaced only between its markers. Other
 content in an existing `CLAUDE.md` moves into AGENTS.md only with `--force`
 (an old rules block alone migrates without it). The manifest
@@ -19,19 +21,22 @@ is never written: `init` proposes `.apipe/pipeline.yaml.proposed` for review.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
 import shlex
+import stat
 import subprocess
 import sys
 import sysconfig
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import agent_render, agent_roles, assets, guard_hook
+from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
 from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block
 from .agent_render import RenderError
 
@@ -80,6 +85,17 @@ DESIGN_HOOKS: dict[str, dict[str, Any]] = {
 DESIGN_ENV = {"IMPECCABLE_LIVE_COPY_AGENT": "chat"}
 SKILLS_DIR = ".claude/skills"
 AGENTS_DIR = ".claude/agents"
+
+#: Skills `apipe run` resolves for a strategy (testing_contracts.resolve_strategy).
+RUN_SKILLS = tuple(f"testing-{layer}" for layer in ("foundations", *testing_contracts.LAYERS))
+#: First-party skills a plain install copies (#335). A reviewed list: only what an installed
+#: role or the installer's own instructions name, plus the testing set, and only if a target can
+#: follow it. A test fails for a skill that is neither here nor listed there as left out (#766).
+FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init")))
+#: Hex characters of a skill hash in station.json: short enough for the target's secrets gate.
+SKILL_HASH_CHARS = 16
+#: The bit of a Windows reparse tag saying the entry stands for another name.
+_NAME_SURROGATE = 0x20000000
 
 RULES_BODY = """\
 ## Pipeline rules (Claude Code mode)
@@ -453,6 +469,7 @@ def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
     The designer comes from the role manifest; the `impeccable-*` agents and the
     vendored skills (every skill folder with a `VENDORED.md`) are copied byte for
     byte from `root`, or, with no root, from the checkout or the packaged assets.
+    Agent files are compared with line endings normalised, vendored files are not.
     """
     files: dict[str, tuple[bytes, bool]] = {}
     try:
@@ -461,7 +478,7 @@ def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
         raise InstallError(f"designer role: {exc}") from exc
     files[f"{AGENTS_DIR}/designer.md"] = (designer.encode("utf-8"), True)
     for path in sorted(_design_source(root, AGENTS_DIR).glob("impeccable-*.md")):
-        files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), False)
+        files[f"{AGENTS_DIR}/{path.name}"] = (path.read_bytes(), True)
     skills_root = _design_source(root, SKILLS_DIR)
     skills = sorted(p.parent for p in skills_root.glob("*/VENDORED.md"))
     if not any(p.name == "impeccable" for p in skills) or len(files) < 2:
@@ -473,6 +490,185 @@ def design_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
                 files[f"{SKILLS_DIR}/{path.relative_to(skills_root).as_posix()}"] = (
                     path.read_bytes(), False)
     return files
+
+
+def skill_files(root: Path | None = None) -> dict[str, tuple[bytes, bool]]:
+    """Target-relative path -> (LF content, True) for FIRST_PARTY_SKILLS, from the rendered
+    copies of `root`, or, with no root, of the checkout or the packaged assets."""
+    files: dict[str, tuple[bytes, bool]] = {}
+    skills_root = _design_source(root, SKILLS_DIR)
+    for name in FIRST_PARTY_SKILLS:
+        if not (skills_root / name / "SKILL.md").is_file():
+            raise InstallError(f"{root or 'the package'} lacks {SKILLS_DIR}/{name}/SKILL.md")
+        for path in sorted((skills_root / name).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files[f"{SKILLS_DIR}/{path.relative_to(skills_root).as_posix()}"] = (
+                    _lf(path.read_bytes()), True)
+    return files
+
+
+def _skill_hash(data: bytes) -> str:
+    return hashlib.sha256(_lf(data)).hexdigest()[:SKILL_HASH_CHARS]
+
+
+def _recorded_skills(record: dict[str, Any] | None) -> dict[str, str]:
+    """rel -> hash of what an earlier install wrote; nothing from a missing or malformed record."""
+    have = record.get("skills") if record else None
+    if not isinstance(have, dict):
+        return {}
+    return {k: v for k, v in have.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _skill_dir(rel: str) -> str:
+    return "/".join(rel.split("/")[:3])
+
+
+def _is_link(st: os.stat_result) -> bool:
+    """A symlink, or a Windows reparse point that stands for another name (a junction, a
+    symlink made by WSL), which `islink` does not report. Other reparse points, such as
+    OneDrive placeholders, are normal files and folders."""
+    tag = getattr(st, "st_reparse_tag", 0)  # Windows only
+    return stat.S_ISLNK(st.st_mode) or bool(tag & _NAME_SURROGATE)
+
+
+def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
+    """(path, what it is) of the first part of `rel` below `target` that an install must not
+    write into or through; None when `rel` is a real file or can become one."""
+    parts = rel.split("/")
+    for i in range(1, len(parts) + 1):
+        here = "/".join(parts[:i])
+        try:
+            st = os.lstat(target / here)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return here, "not readable"
+        if _is_link(st):
+            return here, "a link"
+        if i < len(parts) and not stat.S_ISDIR(st.st_mode):
+            return here, "not a folder"
+    if not stat.S_ISREG(st.st_mode):
+        return rel, "not a file"
+    try:
+        os.stat(target / rel)  # follows what lstat does not: Windows can refuse only here
+    except OSError:
+        return rel, "not readable"
+    return None
+
+
+def _unwritable(target: Path, rel: str) -> tuple[str, str] | None:
+    """(path, why) when `rel`, which has no obstacle, cannot be written in place."""
+    path = target / rel
+    if path.exists():
+        if path.stat().st_nlink > 1:
+            return rel, "a hard link"
+        return None if os.access(path, os.W_OK) else (rel, "read-only")
+    parent = path.parent
+    while not parent.exists():
+        parent = parent.parent
+    if os.access(parent, os.W_OK | os.X_OK):
+        return None
+    return parent.relative_to(target).as_posix(), "read-only"
+
+
+@dataclass
+class SkillState:
+    """What an install may do with the shipped skill files, settled before its first write."""
+
+    missing: list[str] = field(default_factory=list)
+    outdated: list[str] = field(default_factory=list)
+    #: folder -> its files that differ and are the user's
+    kept: dict[str, list[str]] = field(default_factory=dict)
+    #: path that stops a write -> (what it is, the skill folders it stops)
+    blocked: dict[str, tuple[str, set[str]]] = field(default_factory=dict)
+    #: folder nothing is written in -> its shipped files that are not there
+    held: dict[str, list[str]] = field(default_factory=dict)
+
+
+def _skill_state(target: Path, files: dict[str, tuple[bytes, bool]], recorded: dict[str, str]
+                 ) -> SkillState:
+    """A file is outdated while it is what an install wrote.
+
+    Any other differing file is the user's, and so is its whole skill folder; so is a folder
+    with a path that cannot be written safely (a link, a file for a folder, read-only...).
+    Nothing in such a folder is missing or outdated.
+    """
+    state = SkillState()
+    absent: dict[str, list[str]] = {}
+
+    def block(path: str, what: str, rel: str) -> None:
+        state.blocked.setdefault(path, (what, set()))[1].add(_skill_dir(rel))
+
+    for rel, (want, _norm) in files.items():
+        folder = _skill_dir(rel)
+        if found := _obstacle(target, rel):
+            block(*found, rel)
+            continue
+        path = target / rel
+        if not path.exists():
+            absent.setdefault(folder, []).append(rel)
+            if found := _unwritable(target, rel):
+                block(*found, rel)
+            else:
+                state.missing.append(rel)
+            continue
+        try:
+            have = path.read_bytes()
+        except OSError:
+            block(rel, "not readable", rel)
+            continue
+        if _lf(have) == want:
+            continue
+        if recorded.get(rel) != _skill_hash(have):
+            state.kept.setdefault(folder, []).append(rel)
+        elif found := _unwritable(target, rel):
+            block(*found, rel)
+        else:
+            state.outdated.append(rel)
+    held = set(state.kept).union(*(folders for _, folders in state.blocked.values()))
+    state.held = {f: absent.get(f, []) for f in held}
+    state.missing = [r for r in state.missing if _skill_dir(r) not in held]
+    state.outdated = [r for r in state.outdated if _skill_dir(r) not in held]
+    return state
+
+
+def _kept_lines(target: Path, state: SkillState) -> list[str]:
+    again = f"run `apipe install claude --repo {target}` again"
+
+    def names(folder: str, rels: list[str]) -> str:
+        return ", ".join(r[len(folder) + 1:] for r in rels)
+
+    lines = []
+    for folder, rels in sorted(state.kept.items()):
+        gone = state.held[folder]
+        lines.append(
+            f"note: kept your own {folder} ({names(folder, rels)}), which differs from the "
+            "shipped skill" + (f"; also missing from it: {names(folder, gone)}" if gone else "")
+            + f"; to take the shipped version, remove "
+            f"{'that file' if len(rels) == 1 else 'those files'} and {again}")
+    for path, (what, folders) in sorted(state.blocked.items()):
+        gone = [r for f in sorted(folders) for r in state.held[f]]
+        lines.append(
+            f"note: kept {path}, which is {what}; nothing is written in "
+            f"{', '.join(sorted(folders))}"
+            + (f" (missing: {names(SKILLS_DIR, gone)})" if gone else "")
+            + f"; to take the shipped files, remove or replace {path} and {again}")
+    return lines
+
+
+def _design_skill_note(target: Path, root: Path | None) -> str | None:
+    """One line naming the vendored design skills the target lacks: roles and skills name some."""
+    sources = _design_source(root, SKILLS_DIR).glob("*/VENDORED.md")
+    absent = []
+    for name in sorted(p.parent.name for p in sources):
+        rel = f"{SKILLS_DIR}/{name}/SKILL.md"
+        # behind an obstacle `--design` cannot install it, so it is not advised
+        if not _obstacle(target, rel) and not (target / rel).is_file():
+            absent.append(name)
+    if not absent:
+        return None
+    return (f"note: design skills not installed: {', '.join(absent)}; "
+            f"`apipe install claude --design --repo {target}` adds them")
 
 
 def design_vendored_dirs(files: dict[str, tuple[bytes, bool]]) -> list[str]:
@@ -699,6 +895,11 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
         md_before = _read_text(target / "CLAUDE.md")
         agents_md, claude_md, c3 = plan_docs(agents_before, md_before, force)
         roles = agent_render.validate("claude", target)
+        sfiles = skill_files(root)
+        from . import station_update as su
+        rec = su.read_record(target)
+        recorded = _recorded_skills(rec)
+        sstate = _skill_state(target, sfiles, recorded)
         dfiles: dict[str, tuple[bytes, bool]] = {}
         dmissing: list[str] = []
         ddiffering: list[str] = []
@@ -778,6 +979,26 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
             agent_render.init("claude", target, force=True)
     else:
         print("unchanged .claude/agents")
+    changed_skills = sstate.missing + sstate.outdated
+    unwritten: set[str] = set()
+    if changed_skills:
+        print(f"{verb} first-party skills: {len(changed_skills)} of {len(sfiles)} files "
+              f"in {SKILLS_DIR}/")
+        if not dry_run:
+            for rel in changed_skills:
+                try:
+                    (target / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (target / rel).write_bytes(sfiles[rel][0])
+                except OSError as exc:  # what planning cannot see (a lock, an ACL, a full disk)
+                    unwritten.add(rel)
+                    print(f"warning: skill file not written: {rel} ({exc}); doctor reports it "
+                          "until an install writes it", file=sys.stderr)
+    else:
+        print("unchanged first-party skills")
+    for line in _kept_lines(target, sstate):
+        print(line)
+    if not design and (note := _design_skill_note(target, root)):
+        print(note)
     if design:
         changed = dmissing + ddiffering
         if changed:
@@ -853,19 +1074,21 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
               else "proposed manifest: .apipe/pipeline.yaml.proposed")
         print("next: review it and commit as .apipe/pipeline.yaml, then run "
               "`apipe ci-template --repo .` (or re-run `apipe install claude`)")
-    from . import station_update as su
-    rec = su.read_record(target)
     now = su.station_state(root)
+    # a kept folder keeps what was recorded for it; everything written holds the shipped text
+    skills = recorded | {rel: _skill_hash(data) for rel, (data, _) in sfiles.items()
+                         if _skill_dir(rel) not in sstate.held and rel not in unwritten}
     short = now["commit"][:su.SHORT] if now["commit"] else None
     if rec is not None and (rec.get("version"), rec.get("commit"), rec.get("channel"),
-                            rec.get("source")) == (
-            now["version"], short, now["channel"], now["source"]):
+                            rec.get("source"), rec.get("skills")) == (
+            now["version"], short, now["channel"], now["source"], skills):
         print("unchanged .apipe/station.json")
     else:
         print(f"{verb} .apipe/station.json (station {now['version']})")
         if not dry_run:
             (target / su.STATION_FILE).parent.mkdir(parents=True, exist_ok=True)
-            (target / su.STATION_FILE).write_text(su.record_text(root), encoding="utf-8")
+            (target / su.STATION_FILE).write_text(su.record_text(root, skills=skills),
+                                                  encoding="utf-8")
     if not dry_run:
         if root is not None:
             print(f"next: set {HOME_VAR} to this agentic-pipeline checkout in the shell profile "
@@ -876,6 +1099,9 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                   f"{RELEASE_EXE} executable of this machine, so every user installs "
                   "agentic-pipeline the same way (`uv tool install <wheel>`) and runs "
                   "`apipe install claude --force` to render their own path")
+        if not manifest_path.is_file():
+            print("next: the `pipeline-init` skill in a Claude Code session asks the open "
+                  "settings and writes the manifest")
         if design:
             print("next: export PENPOT_MCP_KEY (never written to a file) and open Penpot "
                   "with File > MCP Server > Connect; see docs/install-claude.md")
@@ -901,6 +1127,21 @@ def _graph_step(target: Path, dry_run: bool) -> None:
               file=sys.stderr)
     else:
         print("built the graph snapshot")
+
+
+def _skill_findings(target: Path, root: Path | None) -> tuple[list[str], list[str]]:
+    """(findings, notes): shipped skills that are missing or outdated, with the fixing command;
+    the user's own skills of a shipped name are only noted."""
+    from . import station_update as su
+    try:
+        state = _skill_state(target, skill_files(root),
+                             _recorded_skills(su.read_record(target)))
+    except InstallError as exc:
+        return [f"skills cannot be checked: {exc}"], []
+    fix = f"apipe install claude --repo {target}"
+    return ([f"skill file missing: {r}; run `{fix}`" for r in state.missing]
+            + [f"skill file outdated: {r}; run `{fix}`" for r in state.outdated],
+            _kept_lines(target, state))
 
 
 def _design_findings(target: Path, root: Path | None, settings: dict[str, Any],
@@ -1160,6 +1401,11 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("AGENTS.md rules block differs from this version")
     if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
         findings.append("CLAUDE.md is not exactly @AGENTS.md")
+    skill_findings, skill_notes = _skill_findings(target, root)
+    findings += skill_findings
+    gate_notes += skill_notes
+    if note := _design_skill_note(target, root):
+        gate_notes.append(note)
     findings += _decision_enforcer_findings(target)
     from .citemplate import decision_step_findings
     findings += decision_step_findings(target)
@@ -1190,7 +1436,8 @@ def install_cli_main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="install_command", required=True)
     p = sub.add_parser("claude", help="install the Claude Code mode into a target repo")
     p.add_argument("--repo", default=".", type=Path)
-    p.add_argument("--force", action="store_true", help="overwrite differing content")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite differing content (never your own skill files)")
     p.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     p.add_argument("--design", action="store_true",
                    help="also install the design workflow (designer, impeccable, Penpot MCP)")

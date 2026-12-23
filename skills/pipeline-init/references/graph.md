@@ -11,6 +11,9 @@ Recommend `on` for several services with different stacks, `off` otherwise.
 
 ## AGENTS.md per service
 
+With more than one service, `apipe docs agents --write` generates these files;
+the template below is for a single service.
+
 Write one file at `<dir>/AGENTS.md` for each entry of `facts.services`, in
 order of `dir`. Skip the entry whose `dir` is `.` when the repo has a root
 `AGENTS.md` already. Never overwrite an existing file: put the proposed addition

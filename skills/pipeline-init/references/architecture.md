@@ -5,7 +5,7 @@
 - `multi_project_orchestrator`: `aspire`, `none`, `auto`. Default `aspire`.
 
 Ask `architecture` for every repo that has code. For the reasons behind each
-value see the `clean-architecture` skill. Recommend the structure the code
+value see the `clean-architecture` skill if installed (optional). Recommend the structure the code
 already has: look at the top-level directories under each `facts.services`
 entry; if there is none, recommend `vertical-slice`.
 
