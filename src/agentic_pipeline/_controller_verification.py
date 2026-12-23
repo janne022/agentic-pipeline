@@ -85,10 +85,15 @@ class _VerificationMixin:
             if lease["status"] == "ACTIVE" and owner is not None and lease["feature_id"] == owner:
                 continue
             if (lease["lease_id"] != excluding_lease and _worktree_paths_overlap(lease["canonical_worktree"], worktree)
-                    and not self._writers_terminated(lease) and not self._stranded_hold_released(conn, lease)
+                    and not (self._writers_terminated(lease) and not self._start_unaccounted(conn, lease["lease_id"]))
+                    and not self._stranded_hold_released(conn, lease)
                     and not self._ended_without_a_start(conn, lease)):
                 return lease
         return None
+
+    def _start_unaccounted(self, conn: sqlite3.Connection, lease_id: str) -> bool:
+        """#824: a start intent was not removed. No attestation about the lease's recorded processes covers it."""
+        return conn.execute("SELECT 1 FROM spawn_intents WHERE lease_id = ?", (lease_id,)).fetchone() is not None
 
     def _nothing_started(self, conn: sqlite3.Connection, lease_id: str) -> bool:
         """#824: the lease was taken without a worker and neither a process start nor any resource is recorded."""

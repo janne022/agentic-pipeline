@@ -422,3 +422,20 @@ def test_expire_leases_does_not_release_a_lease_with_no_recorded_worker(rig):
                        "--now-epoch", str(time.time() + 10**6)]) == 0
     assert rig.rows("SELECT status FROM leases") == [("EXPIRED",)]
     assert rig.release()[1] == [] and rig.held()
+
+
+@pytest.mark.parametrize("unaccounted", [False, True], ids=["control", "open-start"])
+def test_the_starting_runs_own_attestation_does_not_clear_an_open_start(rig, leased, monkeypatch, unaccounted):
+    """The same run: a start whose child was not identified, then a recorded worker that is verified ended."""
+    ctl, _, lease = leased
+    if unaccounted:
+        with monkeypatch.context() as m, pytest.raises(RuntimeError, match="identity"):
+            m.setattr(ps, "read_proc", lambda pid: None)
+            _start(ctl, lease)
+    _start(ctl, lease, [sys.executable, "-c", "import time; time.sleep(60)"])
+    feature = ctl.get_feature("first")
+    ctl.record_checkpoint("first", "M1", lease_id=lease, head_sha=feature["head_sha"], changed_paths=[], tests_run=[],
+                          open_criteria=[], owned_resources=[], next_command=[],
+                          expected_revision=feature["revision"], idempotency_key="cp")
+    assert rig.rows("SELECT status FROM leases") == [("RELEASED",)]
+    assert rig.held(ctl) is unaccounted

@@ -16,10 +16,10 @@ file_hashes:
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 5bbfadc4e293 src/agentic_pipeline/_controller_dispatch.py
   - 9a92dd3cda32 src/agentic_pipeline/_controller_release.py
-  - 0d81a441b474 src/agentic_pipeline/_controller_verification.py
+  - 3e1b83c2caaf src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - a946597d5fcb src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:d251dfc9439a64e4ed432d88268e02df397bdcbcf7cbfc9aa95c50111c71bff1
+fingerprint: sha256:6646762ac6ce922c9f413d49ac8bf369569dda905b6a04f5c0769230b7383d2d
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -356,8 +356,9 @@ interrupt; a child whose identity could not be observed (it ran, and may have st
 another session); a record that could not be written (`discard` kills the root's group and attests
 nothing); an error without the statement, also from another supervisor implementation; a removal
 that fails. A kept intent holds the worktree for good, on every lease, taken over or not, also when
-a later worker of the same lease is recorded and proven ended. This is stricter than before: an
-ordinary lease with such a recorded worker was released.
+a later worker of the same lease is recorded and proven ended, and also against the attestation of
+the run that started them. This is stricter than before: an ordinary lease with such a recorded
+worker was released.
 
 The take-over declaration assumes the holder starts processes for the lease through
 `spawn_supervised_process` only. A controller of a version before this rule writes no intent: if it
@@ -426,7 +427,7 @@ A hold refuses the operation with a `ControllerError`. `to_dict()` returns its
 | Code | Category, retryable | Trigger |
 | --- | --- | --- |
 | `worktree_lease_busy` | `INFRA_WAIT`, yes | An `ACTIVE` lease on an overlapping worktree (same path, parent or child, after `realpath` and `normcase`) belongs to another feature, or the feature already holds one lease and asks for a second. A concurrent insert that loses the unique active-lease index raises the same code. |
-| `worktree_writer_unverified` | `ACCEPTANCE_GAP`, no | An overlapping lease ended (expiry, checkpoint, recovery, verification request or block) and no supervisor attests that its writers terminated. Not a take-over lease that started nothing (#824). |
+| `worktree_writer_unverified` | `ACCEPTANCE_GAP`, no | An overlapping lease ended (expiry, checkpoint, recovery, verification request or block) and no supervisor attests that its writers terminated, or a start intent of it was not removed (#824). Not a take-over lease that started nothing (#824). |
 | `worktree_history_unknown` | `ACCEPTANCE_GAP`, no | The database was created before the verifier-history marker existed (legacy schema), so earlier verifier writers cannot be ruled out. It holds every worktree in that database. |
 
 How to see a hold:
