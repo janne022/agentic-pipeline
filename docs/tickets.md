@@ -52,6 +52,23 @@ fence blocks its Edit/Write tools.
 
 Other errors exit 2.
 
+## Hold labels (#475)
+
+`apipe ticket new` refuses an issue that carries a label of the `hold:` list of
+`.apipe/labels.yaml` (for example `triage`, the owner's drafts). The issue is
+`--issue` when given, otherwise the leading number of the ticket id
+(`475-triage-refusal` is issue 475). It writes nothing, exits 2 and names the
+issue, the label and the owner as the one who removes it. `--force` does not
+override this. It reads the labels with `gh api` on the `origin` repository,
+with the time limit of `gh_run`.
+
+Without an issue number, or with an empty `hold:` list, there is no lookup.
+When the labels cannot be read (no `gh`, offline, a timeout, no such issue, no
+`origin` remote, a missing or invalid `.apipe/labels.yaml`) the ticket is
+written and one warning on stderr says that the check did not run and why. So
+this is a check for the normal case, not a barrier: only `ticket new` makes it,
+and `--issue` with another number checks that other issue.
+
 ## Report shapes
 
 - worker (`backend-worker`, `frontend-worker`, `designer`, 2000 bytes):
