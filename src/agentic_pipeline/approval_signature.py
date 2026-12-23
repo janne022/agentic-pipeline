@@ -13,8 +13,8 @@ The payload has no nonce or timestamp. The controller rebuilds it from its own s
 every field must be derivable there. A stored signature therefore verifies again whenever the same
 statement is made, and the controller must refuse the second use itself: a test correction leaves
 REQUESTED; a further review (#763) is refused for a head that already has a verdict of the feature, also
-when the head moved back to it; a targeted verification needs a recorded repair, and a feature reaches
-that state once after it passed. A ``review_verdict`` payload does not name the contract.
+when the head moved back to it; a targeted verification needs a recorded repair, and no feature reaches
+that state again after a targeted verification passed. A ``review_verdict`` payload does not name the contract.
 
 Signing (owner, outside the agent's reach)::
 

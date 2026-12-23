@@ -35,7 +35,7 @@ RUN_4 = [event("MILESTONE_VERIFIED", 3600, "m0")] + [event("MILESTONE_SCHEDULED"
 RUN_4_DEFECTS = ([event("SUBSTANTIVE_DEFECT_RECORDED", 3600)]  # g0:allow:secrets #748 public event names and test sentinels
                  + [event("MILESTONE_SCHEDULED", 30) for _ in range(94)])
 #: The hold a controller without the run's supervisor reports from the moment a worker lease is released.
-HELD = "A previous worker may still write here; trusted worker supervision is not yet supported."
+HELD = "A previous worker may still write here; its end is not proven to this controller."
 HELD_SENTENCE = "The controller still records the worktree as held by an earlier worker."
 FUTURE, PAST = NOW.timestamp() + 3600, NOW.timestamp() - 1
 

@@ -41,6 +41,9 @@ ALLOW: dict[str, str] = {
         "recognises pre-rename guard hook entries in existing settings so they can be replaced"
     ),
     "tests/test_legacy_names.py": "this test names the legacy patterns it searches for",
+    "tests/fixtures/pr_template/v0_1_0.md": (
+        "byte copy of the PR template v0.1.0 wrote into targets, which `apipe init` must recognise"
+    ),
     "tests/test_install_claude.py": (
         "fixture of pre-rename guard hook entries that install must recognise and replace"
     ),
