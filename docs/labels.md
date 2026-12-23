@@ -10,7 +10,7 @@ covers:
   - tests/test_labels_propose.py
   - .github/workflows/labels.yml
   - tests/test_labels_workflow.py
-fingerprint: sha256:ab8ae05daed5fd7467ff76aa3ebb9470d3738ee72e391e6de65e1cb38037cd77
+fingerprint: sha256:414db4d71a849d9f19599eef1f60726c4c2b155a593360129ab776a53d216f04
 ---
 
 `apipe labels` keeps a small, prefixed label taxonomy in code, creates it on GitHub, and adds the labels an issue or PR clearly deserves.
@@ -66,7 +66,7 @@ The job has `pull-requests: write` in a public repository, so:
 - It runs on `pull_request`, because GitHub restricts `pull_request_target` on public repositories. The workflow file therefore comes from the pull request's merge commit, and a branch in this repository can change it. That gives nobody a new power: whoever can push a branch here can already add a workflow with a write token.
 - It checks out the default branch, never the PR, and keeps no git credentials. The code, the lock file and `.apipe/labels.yaml` are the default branch's, so a PR's own taxonomy change takes effect after merge. The PR is read through the REST API (title, labels, changed file names).
 - The only PR value the workflow expands is the number. The title is printed by the command with the runner's workflow commands switched off.
-- PRs from forks are skipped, and so are runs that Dependabot triggers: their token is read-only.
+- PRs from forks are skipped, and so are runs that Dependabot triggers: their token is read-only by default.
 - Only the labelling step gets the token in its environment. The two pinned actions receive it as their default input.
 
 What remains:

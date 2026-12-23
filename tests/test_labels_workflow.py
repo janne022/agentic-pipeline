@@ -94,7 +94,7 @@ def test_no_secrets(text):
 
 
 def test_forks_and_dependabot_are_skipped(job):
-    # Both get a read-only token, so labelling would fail.
+    # Both get a read-only token by default.
     assert job["if"] == (
         "github.event.pull_request.head.repo.full_name == github.repository"
         " && github.actor != 'dependabot[bot]'"

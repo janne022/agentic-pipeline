@@ -13,7 +13,7 @@
 #   runs, and `apipe labels` reads the PR through the REST API only;
 # - the only PR value it expands is the PR number. Never add the title, body,
 #   branch name or a head ref or SHA here;
-# - forks and Dependabot are skipped: their token is read-only.
+# - forks and Dependabot are skipped: their token is read-only by default.
 # GitHub starts no pull_request run while the PR has a merge conflict.
 name: labels
 on:
