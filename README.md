@@ -653,6 +653,8 @@ apipe init                 # propose a pipeline.yaml from markers, vendor the ru
                            # and gitignore .apipe/artifacts/ (the ladder's output)
 apipe check [gates...]     # run the gate ladder locally (advisory; exit 0/1/2)
 apipe ci-template          # emit .github/workflows/pipeline.yml from plan_gates
+apipe architecture export  # import-linter or dependency-cruiser config from the manifest
+                           # (docs/architecture-contracts.md: what it does not cover)
 apipe conventions          # declared toolchain defaults vs detected artifacts (exit 0/2; advisory)
 apipe graph build [--full] # build or incrementally refresh .apipe/graph/repo.duckdb
 apipe graph query KIND VALUE # definitions, references, imports, neighbors, cochange, orphans,

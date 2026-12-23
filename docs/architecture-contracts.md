@@ -139,32 +139,67 @@ pinned wheel. The module command is
 ## Exporting to a native tool
 
 A repository that already runs import-linter or dependency-cruiser can generate that
-config from the manifest instead of stating the structure twice:
+config from the manifest instead of stating the structure twice. Those two are the
+supported tools. Nothing is generated unless you run the command:
 
 ```
+apipe architecture export [--output PATH]        # the tool follows the contracts' language
 apipe architecture export --tool import-linter [--output PATH]
 apipe architecture export --tool dependency-cruiser [--output .dependency-cruiser.cjs]
 ```
 
-Without `--output` the config goes to stdout. The manifest stays the source of truth:
-the output starts with a header saying it is generated from `.apipe/pipeline.yaml`,
-is deterministic (contracts sorted by name), and is meant to be regenerated, not edited.
-The command exits 2 when the manifest has no `architecture:` section or a contract
-cannot be expressed; nothing is dropped silently.
+Without `--tool`, the tracked files the contracts match choose it: Python gives
+import-linter, TypeScript gives dependency-cruiser. When they match both, or neither,
+the command asks for `--tool`.
 
-- **import-linter** emits the `[tool.importlinter]` TOML form to append to
-  `pyproject.toml`: `layers` become one `layers` contract (top first), each `forbidden`
-  a `forbidden` contract, each `independent` an `independence` contract; the reason is a
-  comment above it. Globs must name a package or module: a leading `src/` is dropped,
-  then `pkg/sub/**` and `pkg/sub` give `pkg.sub`, and `pkg/mod.py` gives `pkg.mod`. A
-  glob with `*`/`?` inside, a segment that is not a Python identifier, or a layer or
-  independent group with more than one glob is an error naming the contract and glob.
-- **dependency-cruiser** emits `.dependency-cruiser.cjs` with `forbidden` rules. Each
+Without `--output` the config goes to stdout. The manifest stays the source of truth:
+the output starts with a header saying it is generated from `.apipe/pipeline.yaml`, is
+the same bytes on every run, and is meant to be regenerated, not edited. `--output`
+replaces only a file that starts with that header. Any other existing file is a config
+you wrote: it is kept and the command exits 2. So do not point `--output` at your
+`pyproject.toml`; append the printed section to it, or keep a separate file and run
+`lint-imports that-file.toml`.
+
+The command also exits 2 when the manifest has no `architecture:` section or a contract
+cannot be expressed at all.
+
+- **import-linter** gets the `[tool.importlinter]` TOML form. Every contract is a
+  `forbidden` one with `allow_indirect_imports = true`, because its `layers` and
+  `independence` types also follow chains of imports, which the gate does not: one per
+  layer below the top (named after the layer), one per `forbidden` entry and one per
+  group of an `independent` entry. The reason is a comment above it. Globs must name a
+  package or module: a leading `src/` is dropped, then `pkg/sub/**` and `pkg/sub` give
+  `pkg.sub`, and `pkg/mod.py` gives `pkg.mod`. A glob with `*`/`?` inside, or a segment
+  that is not a Python identifier, is an error naming the contract and glob.
+- **dependency-cruiser** gets `.dependency-cruiser.cjs` with `forbidden` rules. Each
   glob becomes an anchored, escaped regex over the repo-relative path with the gate's
   glob semantics (`*` inside a directory, `**` across, a directory glob covers what is
   below it); several globs are joined by alternation. A layer gives one rule from each
-  lower layer to every higher one, an independent entry one rule per ordered pair of
-  groups, and each rule's `comment` carries the contract reason.
+  lower layer to every higher one (`pathNot` keeps a file of two layers in the first),
+  an independent entry one rule per ordered pair of groups, and each rule's `comment`
+  carries the contract reason. The options make it count what the gate counts:
+  `import type` (`tsPreCompilationDeps`), the aliases of the root `tsconfig.json` or
+  `jsconfig.json`, and nothing under `node_modules`. It needs `typescript` installed to
+  read TypeScript. A rule with more than 25 wildcards is an error, because
+  dependency-cruiser refuses such a regex.
+
+### What the generated config does not cover
+
+The command lists these on stderr (`warning: not covered: ...`) and in a comment at the
+top of the file:
+
+- Both tools fail on every breach. The gate fails only the breaches a change adds.
+- import-linter reads only Python, and not a directory without `__init__.py`.
+- A contract, side or glob that matches only files of the other language. import-linter
+  leaves it out; dependency-cruiser keeps the rule but does not read Python.
+- import-linter: overlapping modules on the two sides of a contract (for example "no
+  file of `pkg` imports `pkg/db.py`"). It does not check imports inside the shared part.
+- import-linter: a glob naming `__init__.py` covers the whole package.
+- dependency-cruiser: it also checks imports written in `.js` files, which the gate does
+  not read.
+
+No test dependency provides either tool, so this repository's tests compare the
+generated rules with the gate's verdict using the tools' matching semantics.
 
 ## Examples
 
