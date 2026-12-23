@@ -1,3 +1,17 @@
+---
+doc_id: trial-runbook
+kind: feature
+title: "Trial runbook: one feature, supervised, end to end"
+status: current
+covers:
+  - tests/test_trial_runbook.py
+  - src/agentic_pipeline/ci_admission.py
+file_hashes:
+  - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
+  - 0af441034ef9 tests/test_trial_runbook.py
+fingerprint: sha256:decb0f9d4301819170882087a3f24c351d4b846860bad0546dacb3935cb4f7aa
+---
+
 # Trial runbook: one feature, supervised, end to end
 
 Part of #265 (phase 0c), for the trial in #273. It describes how to take one
@@ -139,8 +153,8 @@ Work through this once before the first feature. Tick every line.
 - [ ] Host is WSL (Linux). CI admission (`observe-ci`) and process supervision
   need Linux. The trial checkout is inside the WSL filesystem (for example
   `~/src/andaluz-casa-nextjs`), not under `/mnt/c`.
-- [ ] `uv --version` works (the guard hook needs `uv` on `PATH`; without it the
-  hook errors and does not block).
+- [ ] `uv --version` works (the push gates run through `uv`; without it the
+  guard blocks the push).
 - [ ] `claude --version` is 2.1.248 or later. `apipe run` refuses to start otherwise
   (`claude_unsuitable`).
 - [ ] `gh api --help` lists `--slurp`. `apipe run` refuses to start without it
@@ -303,8 +317,8 @@ When the worker has committed, request verification for that head:
 apipe controller request-verification --feature <f> --milestone <milestone-id> --lease-id <lease-id> --head-sha <sha> --summary "<what changed>" --expected-revision <n> --idempotency-key <f>-verify-1
 ```
 
-`verify-milestone` is the independent re-execution step and is refused on this
-host until #276. Skip it. Instead run the target's own checks in the worktree
+`verify-milestone` is the independent re-execution step. It runs on Linux and is
+refused elsewhere (#276). If you skip it, run the target's own checks in the worktree
 (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`) and let CI be the
 evidence. If the worker dies, use `apipe controller recover-worker`
 (see `docs/pipeline-v2/operator-runbook.md`).
@@ -406,8 +420,8 @@ apipe run-trace note --feature <f> --kind observation --station <station> --reas
   `--found-at` is where it was found. Found later than it should have been is
   "found late", the number to bring down.
 - `--kind observation`: anything useful that is neither.
-- `--code`: add it every time the controller refused you. Refusals are returned
-  to the caller and not journaled, so this is the only way they reach the report.
+- `--code`: add it every time the controller refused you. The controller journals
+  its own refusals (`run-trace.md`); `--code` is for one you saw outside it.
   Use the `code` field of the refusal output, for example
   `spec_verification_required` or `ci_receipt_required`.
 - `--ref`: the PR, commit or URL that shows it.

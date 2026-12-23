@@ -1,3 +1,15 @@
+---
+doc_id: run-trace
+kind: feature
+title: "Run trace and intervention log"
+status: current
+covers:
+  - src/agentic_pipeline/run_trace.py
+file_hashes:
+  - b7c1db6057b8 src/agentic_pipeline/run_trace.py
+fingerprint: sha256:411916bacbae97e6e38d26fc64125fd730384e8ce11094148626e049ec040afe
+---
+
 # Run trace and intervention log
 
 Part of #265 (phase 0b). When output is wrong, name the station that let it

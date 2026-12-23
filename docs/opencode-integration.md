@@ -1,3 +1,15 @@
+---
+doc_id: opencode-integration
+kind: feature
+title: "OpenCode integration"
+status: current
+covers:
+  - src/agentic_pipeline/opencode_adapter.py
+file_hashes:
+  - 4a465c1f97f4 src/agentic_pipeline/opencode_adapter.py
+fingerprint: sha256:679a534fa8f7267506b55a527b172503b9ab02f8e1308a3d0afbe59121ec594b
+---
+
 # OpenCode integration
 
 **Status:** experimental. Earlier disposable probes exercised the tested

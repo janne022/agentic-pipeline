@@ -1,3 +1,15 @@
+---
+doc_id: pipeline-v2-inventory
+kind: reference
+title: "Source-grounded inventory and gap analysis"
+status: current
+covers:
+  - src/agentic_pipeline/native_adapter.py
+file_hashes:
+  - 156b3f6109ed src/agentic_pipeline/native_adapter.py
+fingerprint: sha256:d5cedd6ff9cfe79e2d8cfae0eefa76ea5c2268b6a91f863cadc10f111d4e247b
+---
+
 # Source-grounded inventory and gap analysis
 
 ## Verified checkouts and authority

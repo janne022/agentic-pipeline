@@ -1,3 +1,17 @@
+---
+doc_id: rule-enforcers
+kind: feature
+title: "Rule to enforcer table"
+status: current
+covers:
+  - src/agentic_pipeline/enforcers.py
+  - tests/test_rule_enforcers.py
+file_hashes:
+  - 7fdd999666b1 src/agentic_pipeline/enforcers.py
+  - bd4b12a6b6e4 tests/test_rule_enforcers.py
+fingerprint: sha256:e658e67fe93c62079f11fdf723f5588037ca1aaf7af9889c4fd9c6e6e426d75d
+---
+
 # Rule to enforcer table
 
 Which rule of the root `AGENTS.md` is enforced by what, and whether it ever

@@ -1,3 +1,15 @@
+---
+doc_id: pipeline-v2-testing-extension
+kind: reference
+title: "Mandatory quality-engineering extension"
+status: current
+covers:
+  - skills/testing-foundations/SKILL.md
+file_hashes:
+  - 80f414df3a62 skills/testing-foundations/SKILL.md
+fingerprint: sha256:a00e9e4d07d5c8e7808a5dcaa6ca74ea50c22f371914ef42027688465e16f641
+---
+
 # Mandatory quality-engineering extension
 
 Authority: janne's implementation request accompanying `rfc.md`. This is additive, not a reduction of RFC Section 18. Section 22 is the execution brief; Section 18 is the program completion contract.

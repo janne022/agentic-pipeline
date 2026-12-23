@@ -1,3 +1,17 @@
+---
+doc_id: install-claude
+kind: feature
+title: "Install the Claude Code mode on another repo"
+status: current
+covers:
+  - src/agentic_pipeline/install_claude.py
+  - src/agentic_pipeline/guard_hook.py
+file_hashes:
+  - ec8233e8403c src/agentic_pipeline/guard_hook.py
+  - 073d9681647a src/agentic_pipeline/install_claude.py
+fingerprint: sha256:1e4334b637b85392a0f6f32db86b1dd6e68f64a6a3d8360d9ae1f58292bc0840
+---
+
 # Install the Claude Code mode on another repo
 
 ```bash

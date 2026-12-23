@@ -1,3 +1,15 @@
+---
+doc_id: handoff
+kind: feature
+title: "apipe handoff"
+status: current
+covers:
+  - src/agentic_pipeline/handoff.py
+file_hashes:
+  - 0a08d31cc19e src/agentic_pipeline/handoff.py
+fingerprint: sha256:86cea5fd1a010ae1f3d25e49afbf9aa3f5ff4ff1ff41379cd3b3b403e10b5e5d
+---
+
 # apipe handoff
 
 See also: `docs/tickets.md` (durable task tickets for subagent handover).

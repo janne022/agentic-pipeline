@@ -1,3 +1,15 @@
+---
+doc_id: container-containment-probe
+kind: feature
+title: "Disposable container termination probe"
+status: current
+covers:
+  - scripts/probe_container_containment.py
+file_hashes:
+  - 0c48944de42c scripts/probe_container_containment.py
+fingerprint: sha256:99e4538d8b7d05fc5f6c90d6be3de7510dc07d77b80e6491d5264b1c78e161dd
+---
+
 # Disposable container termination probe
 
 Issue #168 needs a protected supervisor and worktree boundary before the

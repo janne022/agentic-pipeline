@@ -1,3 +1,17 @@
+---
+doc_id: failure-handoff
+kind: feature
+title: "Failure handoff and retry policy (#151)"
+status: current
+covers:
+  - src/agentic_pipeline/failure_handoff.py
+  - src/agentic_pipeline/failure_policy.py
+file_hashes:
+  - bdb6aa08171b src/agentic_pipeline/failure_handoff.py
+  - 082efa0aecd5 src/agentic_pipeline/failure_policy.py
+fingerprint: sha256:96b0b97ca9d91af068b1574dc674ece959a8c79191bad48b6882f601cc3a6359
+---
+
 # Failure handoff and retry policy (#151)
 
 When an attempt fails, the controller records it and decides what happens

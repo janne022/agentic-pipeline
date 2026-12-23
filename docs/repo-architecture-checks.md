@@ -1,3 +1,15 @@
+---
+doc_id: repo-architecture-checks
+kind: feature
+title: "Architecture contracts"
+status: current
+covers:
+  - tests/test_architecture.py
+file_hashes:
+  - 5dbaa493523e tests/test_architecture.py
+fingerprint: sha256:b9abcc3d09efefd81d2a84b9b27ea4ab46d727906ca57b766d0fa1f61d0fb625
+---
+
 # Architecture contracts
 
 `[tool.apipe.architecture]` in `pyproject.toml` lists the contracts of this

@@ -8,6 +8,11 @@ covers:
   - .apipe/labels.yaml
   - tests/test_labels.py
   - tests/test_labels_propose.py
+file_hashes:
+  - e01475418f1f .apipe/labels.yaml
+  - 122ff1e5ab56 src/agentic_pipeline/labels.py
+  - cdef376c76fc tests/test_labels.py
+  - 0c4267d4501b tests/test_labels_propose.py
 fingerprint: sha256:2e093c03df5b0ed9daeec5e4956880ef07ec1c51a21f104f65887532226a18be
 ---
 

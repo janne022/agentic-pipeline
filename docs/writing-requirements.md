@@ -1,3 +1,15 @@
+---
+doc_id: writing-requirements
+kind: feature
+title: "Writing requirements the pipeline can check"
+status: current
+covers:
+  - src/agentic_pipeline/spec_lint.py
+file_hashes:
+  - 750120cf2cfa src/agentic_pipeline/spec_lint.py
+fingerprint: sha256:c1200ea6943fe41c824b762478c50b73f4d4bfe7031225be4458683d20257d3a
+---
+
 # Writing requirements the pipeline can check
 
 The pipeline checks a contract, so write one that a machine can check. Run

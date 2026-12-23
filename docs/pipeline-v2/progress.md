@@ -1,3 +1,15 @@
+---
+doc_id: pipeline-v2-progress
+kind: reference
+title: "Current checkpoint"
+status: current
+covers:
+  - docs/pipeline-v2/completion-ledger.json
+file_hashes:
+  - 3ebabdcde24c docs/pipeline-v2/completion-ledger.json
+fingerprint: sha256:9bab5a88960420c331ffe6d8f4f9195c6a8edb711124fef80e0cce2a443c19e0
+---
+
 # Current checkpoint
 
 Status: historical P1–P6 candidate checkpoint, not a current release-readiness claim. The portable controller still lacks authenticated CI and independent reviewer receipts, durable provider reconciliation, and an atomic intended-base release precondition. Provider submission is disabled pending those guarantees; see `docs/portable-lifecycle-contract.md`. The historical test results below do not prove current live or multi-harness support. Live runtime `/home/<user>/agentic-pipeline-runtime` and cross-profile installations under `~/.hermes/profiles` were not modified by this checkpoint.

@@ -4,59 +4,12 @@ kind: reference
 title: agentic-pipeline software test description
 status: current
 covers:
-  - tests/test_manifest.py
-  - tests/test_plan_gates.py
-  - tests/test_runner.py
-  - tests/test_doc_stale.py
-  - tests/test_docclaims.py
-  - tests/test_local_board.py
-  - tests/local_board.browser.test.cjs
-  - tests/test_portable_ci.py
-  - tests/test_ci_verdict.py
-  - tests/test_ci_wait.py
-  - tests/test_mergedecide.py
-  - tests/test_landing.py
-  - tests/test_opencode_adapter.py
-  - tests/test_opencode_integration_probe.py
-  - tests/test_conventions.py
-  - tests/test_uxreport.py
-  - tests/test_probe.py
-  - tests/test_advise_architecture.py
-  - tests/test_advise_registry.py
-  - tests/test_impact.py
-  - tests/test_depsscan.py
-  - tests/test_refactor_rename.py
-  - tests/test_mcp_server.py
-  - tests/test_citemplate.py
-  - tests/test_citemplate_pins.py
-  - tests/test_init.py
-  - tests/test_dotnet_support.py
-  - tests/test_self_hosted_runner.py
-  - tests/test_pipeline_guard.py
-  - tests/test_frontend_ux_skill.py
-  - tests/test_comment_budget_gate.py
-  - tests/test_stuck_card_monitor.py
-  - tests/v2/test_controller.py
-  - tests/v2/test_p3_controller.py
-  - tests/v2/test_p4_controller.py
-  - tests/v2/test_p5_native_adapter.py
-  - tests/v2/test_p6_program_audit.py
-  - tests/v2/test_program_contract.py
-  - tests/v2/test_acceptance_executor.py
-  - tests/v2/test_acceptance_reports.py
-  - tests/v2/test_testing_contracts.py
-  - tests/skills/test_skill_sync.py
-  - tests/skills/test_sync_skills_ref.py
-  - tests/skills/test_pipeline_process_skills.py
-  - features/pipeline-v2/delivery.feature
-  - features/pipeline-v2/harness.feature
-  - features/support/steps.ts
-  - plugins/pipeline-guard/__init__.py
-  - scripts/comment-budget.py
-  - scripts/stuck-card-monitor.py
-  - scripts/sync-skills.sh
-  - scripts/probe_opencode_integration.py
-fingerprint: sha256:1afc66104aa195136cd07332b6a28e4331984472137ce192e21d29b5a96532b7
+  - .apipe/pipeline.yaml
+  - tests/conftest.py
+file_hashes:
+  - eb240ba68606 .apipe/pipeline.yaml
+  - 3dbb52d05464 tests/conftest.py
+fingerprint: sha256:ada155910d734e47f4dcc09b56c3af826bb6f84b5096383d5454a9497e9f5725
 ---
 
 # agentic-pipeline software test description
@@ -106,11 +59,11 @@ The test system exists to answer one question per requirement: *what measured re
 | --- | --- | --- | --- | --- |
 | `pytest` suites | Yes, via the `unit` gate | No | No | Test report and exit code |
 | BDD acceptance | No, explicit `pnpm acceptance` | Local services only | No | Scenario report and generated artifacts |
-| Browser board test | No, explicit `node --test` | No | No | Node test report |
+| Browser board test | Yes, via the `e2e` gate (`node --test`) | No | No | Node test report |
 | OpenCode probe | No, `--live` required | Yes | Existing account | JSON result outside the repository |
 | Codex/Claude probes | No, `--run` required | Yes | Existing account | Probe JSON |
 
-The default ladder in this repository declares only `unit`; acceptance, browser and live probe runs are separate evidence and must be named as such.
+The default ladder in this repository declares `lint` (the `doc-stale.py` check), `unit`, `unit_graph` and `e2e`; acceptance and live probe runs are separate evidence and must be named as such.
 
 ## 4. Test environments
 
@@ -249,11 +202,11 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CI-09 | Merge execution is idempotent and preserves provenance | `tests/test_mergeexec.py`, `tests/test_mergeprovenance.py`, `tests/test_mergerepo.py` | One merge; provenance recorded. |
 | TC-CI-10 | Merge repair and freshness rules are enforced | `tests/test_merge_repair.py`, `tests/test_merge_freshness.py`, `tests/test_mergerule.py` | Stale or unrepaired candidate refused. |
 
-### 5.8 Planning and specification (planned cases)
+### 5.8 Planning and specification
 
-These cases do not exist yet. They are the expected tests for SRS requirements marked Proposed; they MUST NOT be cited as passing evidence.
+The features landed with issues #145 through #152. The test files that cover them are `tests/test_agent_roles.py`, `tests/test_agent_render.py`, `tests/v2/test_model_routing.py`, `tests/v2/test_testing_contracts.py`, `tests/v2/test_spec_verification.py`, `tests/v2/test_asvs_mapping.py`, `tests/v2/test_product_direction.py`, `tests/v2/test_traceability.py`, `tests/v2/test_failure_handoff.py` and `tests/v2/test_failure_policy.py`. The cases below have not been matched one to one with tests, so a case ID alone is not passing evidence.
 
-| ID | Planned test case | Target SRS | Tracking issue |
+| ID | Test case | Target SRS | Tracking issue |
 | --- | --- | --- | --- |
 | TC-PLAN-01 | Every harness initializes the six canonical roles from one manifest | FR-PLAN-001, FR-PLAN-002 | #146 |
 | TC-PLAN-02 | Worker roles cannot delegate and verifier/reviewer roles are read-only | FR-PLAN-002 | #146 |
@@ -350,7 +303,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | NC-05 | Tenant B reads or mutates tenant A data | BDD PostgreSQL scenario | Isolation assertion fails. |
 | NC-06 | Mocked DB substitutes for PostgreSQL RLS | BDD `Evidence cannot substitute a weaker testing boundary` | Gate refuses. |
 | NC-07 | Matching caller-provided reviewer/worker names or an OpenCode reviewer receipt | `test_p3_controller.py`, OpenCode adapter cases | Matching names and unsupported adapter receipts are refused; forged distinct names are not authenticated by the controller. |
-| NC-08 | Pending, failed, cancelled or stale-head CI observations | `test_p3_controller.py`, `test_ci_wait.py`, `test_portable_ci.py` | These non-success states do not admit QA. A forged caller-supplied SUCCESS is not covered and can reach controller admission. |
+| NC-08 | Pending, failed, cancelled or stale-head CI observations | `test_p3_controller.py`, `test_ci_wait.py`, `test_portable_ci.py` | These non-success states do not admit QA. A caller-supplied SUCCESS without a credentialed receipt is refused (`tests/test_ci_admission.py`). |
 | NC-09 | Duplicate or replayed event/tick | `test_controller.py`, `test_ci_wait.py` | No duplicate transition or spend. |
 | NC-10 | Stale or competing lease | `test_controller.py` lease cases | Old lease cannot advance work. |
 | NC-11 | Wrong or short SHA cited as reviewed head | `test_mergedecide.py` exact-head cases | Not exact-head evidence. |
@@ -383,7 +336,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer, release cutover, landing target and routing authorization remain partial. |
 | FR-ACC-001 to FR-ACC-012 | TC-ACC-01 to TC-ACC-10 | Implemented; FR-ACC-006 partial approval identity; suite is opt-in |
 | FR-HAR-001 to FR-HAR-014 | TC-HAR-01 to TC-HAR-12 | Implemented for OpenCode `1.18.10`; live lifecycle probe evidence retained outside the repository |
-| FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 (planned) | Proposed; no passing evidence |
+| FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 | See section 5.8 and the SRS status of each requirement |
 | FR-BRD-001 to FR-BRD-006 | TC-BRD-01 to TC-BRD-06 | Implemented; browser case opt-in |
 | FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Readback and decision coverage exists; intended landing target and controller authorization remain partial. The controller's Python provider callback has no enforced cutover control. |
 | FR-GOV-001 to FR-GOV-006 | TC-GOV-01 to TC-GOV-05 | Implemented and deterministic |
@@ -411,7 +364,7 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- |
 | INV-001 | Controller transition API; board cannot transition | TC-BRD-03 |
 | INV-002 | Independent executor + evidence binding | NC-02, NC-06 |
-| INV-003 | Admission requires complete milestones, PR and authenticated CI | NC-08 covers non-success states; forged SUCCESS remains a gap. |
+| INV-003 | Admission requires complete milestones, PR and authenticated CI | NC-08 covers non-success states; `tests/test_ci_admission.py` covers SUCCESS without a credentialed receipt. |
 | INV-004 | Self/worker review refused | NC-07 covers name matches and adapter refusal; controller identity remains unauthenticated. |
 | INV-005 | Release/landing re-check head and intended target | NC-12 covers missing readback; independently authorized target and authenticated prior evidence remain gaps. |
 | INV-006 | Fenced, expiring lease | NC-10 |
@@ -471,8 +424,8 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | --- | --- | --- | --- | --- |
 | OpenCode | Only `1.18.10` accepted; others refused before session | `tests/test_opencode_adapter.py`, `tests/test_opencode_integration_probe.py` | Disposable probe passed twice on 2026-11-04; evidence retained outside the repository | Implementer/reviewer role config, native session mapping, untrusted receipts; reviewer provenance refused |
 | Native Hermes | Public runtime API and isolated interpreter | `tests/v2/test_p5_native_adapter.py`, `test_p6_program_audit.py` | Disposable board, shadow, rollback and fault matrix verified in candidate | Pilot/shadow only; no production activation |
-| Codex | Version reported; no portable adapter claimed | `tests/test_codex_delegation_probe.py`, `tests/test_codex_app_server_probe.py` | Delegation remains unverified | Version and probe behaviour only |
-| Claude Code | Version reported; no authenticated delegation claimed | `tests/test_claude_delegation_probe.py` | Unverified | Version and probe behaviour only |
+| Codex | `codex_adapter.py`; version reported | `tests/test_codex_delegation_probe.py`, `tests/test_codex_app_server_probe.py` | Delegation remains unverified | Version and probe behaviour only |
+| Claude Code | `claude_adapter.py`; version checked | `tests/test_claude_adapter.py`, `tests/test_claude_delegation_probe.py` | One live probe, `portable-lifecycle-contract.md` | What that contract records |
 | Local board | Not a harness | `tests/test_local_board.py`, `local_board.browser.test.cjs` | Local only | Card creation/editing, not lifecycle authority |
 
 ## 10. Known gaps and limitations
@@ -480,15 +433,13 @@ These cases do not exist yet. They are the expected tests for SRS requirements m
 | Gap | Effect | Handling |
 | --- | --- | --- |
 | Authenticated reviewer/spec-verifier provenance | OpenCode reviewer receipts are refused, but controller review entry points accept caller-supplied names; independent review cannot be machine-proven | Keep the adapter refusal and do not treat controller names as authenticated review. Tracked by #148 and related work. |
-| Authenticated exact-head CI in the candidate controller | Final-QA admission can still accept a caller-supplied CI state | Marked Partial in the SRS (FR-CTL-011, INV-003); tracked by #132. |
 | Model routing authorization | The routing API accepts the effective allowlist from its caller, which can expand the permitted provider and model set | Marked Partial in the SRS (FR-CTL-017); independent policy authority is tracked by #145. |
 | Controller release cutover | `submit_release` invokes a caller-supplied Python provider callback without an enforced shadow mode or owner-authorized cutover; | Marked Partial in the SRS (FR-CTL-015, FR-CI-009). Do not treat the CLI simulation or transaction test as proof that Python callbacks cannot cause real side effects. |
 | Landing target authority | Readback verifies the caller-selected branch against the merged PR, but the controller does not bind it to an independently configured intended target | Marked Partial in the SRS (FR-CTL-016, FR-CI-008, INV-005); do not treat it as release authority. |
 | Revision and targeted reviewer enforcement | Some transitions accept no expected revision; targeted verification compares caller-supplied reviewer names | Marked Partial in the SRS (FR-CTL-002, FR-CTL-013); do not infer concurrency or reviewer identity guarantees from the narrower tests. |
 | Rebaseline approval identity | Approval is a caller-supplied string | Marked Partial (FR-ACC-006); independent approval is proposed. |
 | Semantic test/security weakening | Hash freeze catches edits, not equivalent-but-weaker assertions | Marked Partial (INV-008); tracked by #149. |
-| Stage/role model routing | Only milestone-risk routing exists | Marked Partial (FR-PLAN-003); tracked by #145. |
-| Planning, spec verification, ledger, bounded handoff, human checkpoint | Not implemented | Marked Proposed; planned cases in section 5.8. |
+| Stage/role model routing | The actual model of a run is not observed | Marked Partial (FR-PLAN-003). |
 | Full suite on Windows | Named suites need `bash`/WSL, POSIX path separators, LF-normalised hashes or non-locked SQLite files; some fixtures decode with the host locale | Linux CI is authoritative. Classify a host failure before calling it a product defect; never report a host pass as proof of the Linux contract. |
 | Pipeline guard on Windows drive-letter paths | A local run allowed `git -C C:/...` outside the workspace | FR-GRD-002 is Partial; do not claim Windows escape enforcement until a regression test passes. |
 | `conventions` on Windows paths | Nested service detection returned `web\\api` instead of `web` in local tests | FR-ADV-001 is Partial; POSIX behaviour is the verified path. |

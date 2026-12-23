@@ -1,3 +1,17 @@
+---
+doc_id: review-findings
+kind: feature
+title: "Review findings: schema, harvest and first pattern report"
+status: current
+covers:
+  - src/agentic_pipeline/review_findings.py
+  - scripts/harvest_review_findings.py
+file_hashes:
+  - 0abf2d49b333 scripts/harvest_review_findings.py
+  - bc0bec288f5b src/agentic_pipeline/review_findings.py
+fingerprint: sha256:04bd2cee582a5b46211a12e8402d4252b20a93186c8fb950ef37a217f0895b0c
+---
+
 # Review findings: schema, harvest and first pattern report
 
 Part of #265 (Phase 0e). Source framing: `NORTH-STAR.md` (#268): when an output

@@ -1,3 +1,15 @@
+---
+doc_id: pipeline-v2-p6-testing
+kind: reference
+title: "P6 program contract audit, chaos hardening and full-suite reproduction"
+status: current
+covers:
+  - tests/v2/test_p6_program_audit.py
+file_hashes:
+  - acc72b6f44d6 tests/v2/test_p6_program_audit.py
+fingerprint: sha256:f8cdf44e26eb902f7c8726238e0c3a66187af9ba22563efceedb7e07a5e620c9
+---
+
 # P6 program contract audit, chaos hardening and full-suite reproduction
 
 Status: P1–P6 candidate implementation and full-program verification gates SATISFIED at candidate level (`scripts/verify-p1.py` through `scripts/verify-p6.py` all exit 0). Single program PR published to `janne022/agentic-pipeline` for exact-head CI and independent `qa-judge` review. Live runtime cutover and merge permissions remain untouched.

@@ -8,7 +8,12 @@ covers:
   - tests/graph_fixture/test_graph_reference_scan_cost.py
   - tests/test_e2e_cleanup_paths.py
   - tests/test_merge_freshness.py
-fingerprint: sha256:45fdd623cb8f54ab5472786e8963ead18b4068e69326ef766a26a7a4498ed848
+file_hashes:
+  - 3dbb52d05464 tests/conftest.py
+  - 4570ece747bc tests/graph_fixture/test_graph_reference_scan_cost.py
+  - 642a2866d293 tests/test_e2e_cleanup_paths.py
+  - 3b2ba35fc630 tests/test_merge_freshness.py
+fingerprint: sha256:9e1281c26bc43c8509b3bfd6bc3cb6e972a634326f1d5bc4730e6a198a0ca67d
 ---
 
 A consolidated record of the test-suite timing measurements taken for issue #128
@@ -100,12 +105,12 @@ code, select by file or `-k` instead of running them.
 
 ## Known limitations
 
-- The focused command above is a fixed list for the #128 surfaces. There is no
-  tool that maps an arbitrary changed file to its tests; pick files by hand (for
-  example `rg -l <module> tests`).
-- #176 lists what it left slow: the 9-minute first index build, about ten tests that
-  each project with a different `NODE_CAPS` (around 50 s each), and no parallel
-  runs (`pytest-xdist`). None of these is addressed by this doc.
+- The focused command above is a fixed list for the #128 surfaces. To select the
+  test files a diff can reach, use `tools/affected_tests.py`, which CI runs on
+  pull requests.
+- #176 lists what it left slow: the 9-minute first index build and about ten
+  tests that each project with a different `NODE_CAPS` (around 50 s each). CI
+  now runs with `pytest-xdist` (`-n auto`); the measurements here predate it.
 
 ## Changing it
 

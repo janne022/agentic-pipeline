@@ -1,3 +1,15 @@
+---
+doc_id: catalog-spec
+kind: feature
+title: "Catalog spec — the decision-keyed package and idiom catalog"
+status: current
+covers:
+  - src/agentic_pipeline/catalog/__init__.py
+file_hashes:
+  - 769061f07ee9 src/agentic_pipeline/catalog/__init__.py
+fingerprint: sha256:7bb85878a61213f51e7c182ab6fce3e2453b79480987e0b1040c11bbfff94962
+---
+
 # Catalog spec — the decision-keyed package and idiom catalog
 
 Status: specification. No code in this PR.

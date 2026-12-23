@@ -1,3 +1,15 @@
+---
+doc_id: portable-lifecycle-contract
+kind: feature
+title: "Portable lifecycle and adapter contract (v1)"
+status: current
+covers:
+  - src/agentic_pipeline/capabilities.py
+file_hashes:
+  - 98a19009802a src/agentic_pipeline/capabilities.py
+fingerprint: sha256:5ad7aa352f00e65548ee24bd65715a4390c6b6964a13d83e3293990d40d91faf
+---
+
 # Portable lifecycle and adapter contract (v1)
 
 **Status:** v1, frozen 2026-12-02 at commit `27d832f2afb6c1d2c7831be825f5e1371ec0c669`.

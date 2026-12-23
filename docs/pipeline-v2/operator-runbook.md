@@ -1,3 +1,17 @@
+---
+doc_id: pipeline-v2-operator-runbook
+kind: reference
+title: "Pipeline 2.0 Operator Runbook — Native Adapter, Exception Recovery, Rollout & Rollback"
+status: current
+covers:
+  - src/agentic_pipeline/_controller_ci.py
+  - src/agentic_pipeline/ci_admission.py
+file_hashes:
+  - 015aea0e6870 src/agentic_pipeline/_controller_ci.py
+  - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
+fingerprint: sha256:0070742c7aa2429e8b2949feece5be7ae72e4a04c0c52422965b9d5ab48cdc48
+---
+
 # Pipeline 2.0 Operator Runbook — Native Adapter, Exception Recovery, Rollout & Rollback
 
 This runbook documents operational procedures for Pipeline 2.0 native adapter lifecycle, RFC Section 20 exception recovery, user overrides, requirement amendments (`rebaseline`), flake classification, escaped-defect tracking, privacy/retention policies, and rehearsed rollout/rollback.

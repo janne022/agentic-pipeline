@@ -7,7 +7,11 @@ covers:
   - scripts/doc-stale.py
   - tests/test_doc_stale.py
   - docs/_template.md
-fingerprint: sha256:bb2e1fdbdd110b9e09bb21ee534e7fb3b01033611ee7098855444201e8dd278a
+file_hashes:
+  - 29481a7bf71f docs/_template.md
+  - 33346d3e0026 scripts/doc-stale.py
+  - cd440ed7148b tests/test_doc_stale.py
+fingerprint: sha256:dece785a3d73fccb132d0927bc01011a76be95aa28d45352fd1b62da62b652c5
 ---
 
 # Feature documentation standard
@@ -55,7 +59,9 @@ the feature already does what it is about to build.
 An agent that forgets to update a doc is the normal case, so "please keep the docs
 updated" does not work. `scripts/doc-stale.py` makes it arithmetic.
 
-A doc declares the files it describes, and records a fingerprint of their content:
+A doc declares the files it describes, and records a fingerprint of their content.
+`--stamp` also writes a `file_hashes:` list (one short hash per covered file), so a
+`STALE` report can name the files that changed:
 
 ```yaml
 ---
@@ -73,7 +79,9 @@ scripts/doc-stale.py docs --stamp         # re-fingerprint after a deliberate up
 scripts/doc-stale.py docs --json          # for tooling
 ```
 
-Exit code is 1 if anything is not `ok`, so it drops into the gate ladder as a gate.
+Exit code is 1 if anything is not `ok`, `template` or `exempt`, so it runs as a gate.
+A failure names the document, the changed files and the command that stamps it after
+review. A path that is neither a directory nor a `.md` file is an error.
 
 | state | meaning |
 |---|---|
@@ -82,6 +90,7 @@ Exit code is 1 if anything is not `ok`, so it drops into the gate ladder as a ga
 | `UNPINNED` | no fingerprint yet — run `--stamp` |
 | `BROKEN` | a covered file does not exist (renamed or deleted) |
 | `NOFILES` | declares no `covers:` — a doc that cannot be checked |
+| `exempt` | a decision record under `docs/decisions/`; not checked |
 | `template` | not a doc: `docs/_template.md`, or a doc whose `covers:` are still placeholders. Never checked, never stamped |
 
 Four properties, each covered by a test in `tests/test_doc_stale.py`:
