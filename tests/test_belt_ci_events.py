@@ -90,7 +90,7 @@ def _run(rig, limit=3600.0, **kw):
 
 
 def _gaps(times):
-    return [b - a for a, b in zip(times, times[1:])]
+    return [b - a for a, b in zip(times, times[1:], strict=False)]
 
 
 def test_an_event_wakes_the_wait(tmp_path):
