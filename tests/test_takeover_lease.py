@@ -101,7 +101,10 @@ class Rig:
     def end(self, pid):
         os.kill(pid, signal.SIGKILL)
         deadline = time.monotonic() + 30
-        while ps.read_proc(pid) is not None:
+        while (info := ps.read_proc(pid)) is not None:
+            if info.ppid == os.getpid() and info.defunct:  # an earlier test left this process a subreaper
+                os.waitpid(pid, 0)
+                continue
             assert time.monotonic() < deadline, f"pid {pid} did not end"
             time.sleep(0.02)
 
