@@ -92,8 +92,8 @@ parent handoffs, and comments. Keep the task id explicit in every transition.
    or the target repo). It prints `mergeable`, `not yet`, or `blocked` with live,
    per-condition evidence at the exact head SHA — the same five conditions this
    skill's review loop checks (required contexts at the head, a non-author review
-   comment citing that head, mergeability, the gate ladder against the real PR
-   diff, PR body headings). If it says `not yet`, name the returned unmet
+   comment citing that head, mergeability, the gates (diff gates against the real
+   PR diff, command gates by their CI job at that head), PR body headings). If it says `not yet`, name the returned unmet
    conditions; do not hand-write a second merge checklist. If it says
    `mergeable`, `apipe merge-exec --repo <o/r> --pr <n> --confirm` performs the
    rebase-merge (never a merge commit and never a squash), re-checks the verdict

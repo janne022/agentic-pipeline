@@ -549,6 +549,12 @@ run. No automatic reset of review history or inferred successful cleanup.
   `RELEASE_MERGE_REFUSED` (#277). A request with no known outcome stays `MERGING`.
   Reviewer names are not authenticated, so the local state checks alone are not proof
   of release authority; `merge-exec` makes its own live checks.
+  Its gate condition (also that of `merge-decision` and `apipe run`, #838) runs
+  the diff gates and every gate without a CI job locally, and takes a command
+  gate from its job in the generated workflow: GitHub Actions, `pull_request`,
+  this repository, the exact head, the newest run and attempt, `success`. A diff
+  that changes what CI runs is judged by local runs only. The test suite is not
+  run a second, independent time before the merge; GitHub's result is taken.
   Local release evaluation also requires each milestone to point to a valid,
   clean, passing evidence record for the same feature, milestone, repository,
   head, and contract; this consistency check reads local evidence rows and
