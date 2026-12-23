@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .. import activity_ledger, review_findings, run_trace
+from .. import activity_ledger, review_findings, role_names, run_trace
 from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, timestamp
 
 _PR_REF = re.compile(r"(?:\bPR\s*#?|^#|/pull/)(\d{1,7})\b", re.I)
@@ -18,6 +18,7 @@ _REPO_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/")
 _DEFECT_VERDICTS = ("SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")  # g0:allow:secrets docs/pipeline-v2/program.md public event enums, not credentials
 _FINDING_EVENTS = (*_DEFECT_VERDICTS, "REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "REPAIR_RECORDED")  # g0:allow:secrets docs/pipeline-v2/program.md public event enums, not credentials
 _WORKER_ROLES = {"backend-worker": "worker", "frontend-worker": "worker"}
+_REVIEWER_ROLES = (*role_names.REQUIRED_ROLES, *role_names.OPTIONAL_ROLES, "independent_reviewer", "reviewer")
 _SEND_BACK_CATEGORIES = ("ACCEPTANCE_GAP", "SOURCE_DEFECT", "CI_FAILURE", "SECURITY_INCIDENT")
 
 # journal event type -> (kind, key, outcome); an unlisted type is kind "event" with the type as key.
@@ -79,6 +80,17 @@ def _files(values: Any) -> tuple[str, ...]:
 
 def _pr_number(value: Any) -> int | None:
     return value if type(value) is int and value > 0 else None
+
+
+def _same_as(finding: Any) -> str:
+    """The id of the finding a row says it may repeat."""
+    name = clean(finding, FIELD_MAX)
+    return f"finding:{name}" if name else ""
+
+
+def _who(name: Any) -> str:
+    """Who reviewed: a pipeline role as recorded, anybody else only as "a person", for names stay in the source."""
+    return name if name in _REVIEWER_ROLES else "a person"
 
 
 def _unit(pr: int | None, repository: str, feature: str) -> str:
@@ -234,7 +246,7 @@ class _Controller:
             summary = f"repair of {str(details.get('old_head_sha'))[:12]} -> {head[:12]}: {', '.join(files)}"
         elif kind == "review":
             who = details.get("reviewer")
-            summary = f"{event_type} by {who}" if who else event_type
+            summary = f"{event_type} by {_who(who)}" if who else event_type
         self.add(eid, feature, station=station, kind=kind, key=key, outcome=outcome, summary=summary, files=files,
                  **base)
 
@@ -400,7 +412,8 @@ class _Controller:
             eid = self.add(self._id(f"spec:{feature}", number), feature, at=row.get("recorded_at"),
                            station="spec-verification", kind="verification", key=verdict.lower(),
                            outcome="passed" if verdict == "ACCEPTED" else "sent-back",
-                           summary=f"spec verification {verdict} by {row.get('verifier')}")
+                           summary=f"spec verification {verdict}"
+                           + (f" by {_who(row['verifier'])}" if row.get("verifier") else ""))
             self.link(eid, "belongs-to", self.contracts.get((feature, str(row.get("contract_hash") or ""))))
 
     def unfinished(self) -> None:
@@ -532,7 +545,8 @@ class FindingsReader:
                 id=eid, at=review.at if review else timestamp(row.get("reviewed_on")), kind="finding",
                 severity=clean(row.get("severity"), 20),
                 commit=review.commit if review else clean(row.get("head"), 40), run=clean(row.get("verdict"), FIELD_MAX),
-                files=_files(refs), summary=clean(row.get("text")), **fields, **common(row)))
+                files=_files(refs), summary=clean(row.get("text")), duplicate_of=_same_as(row.get("maybe_posted_as")),
+                **fields, **common(row)))
             if review:
                 result.links.append(Link(eid, "found-in", review.id))
         return result

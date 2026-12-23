@@ -11,6 +11,8 @@ from .index import Loaded
 
 # Kinds that are about a station's work, not something that moved through it.
 NOT_FLOW = ("finding", "intervention", "note", "edit", "spawn", "misuse", "repair")
+# The kinds `patterns` groups.
+PATTERN_KINDS = ("finding", "refusal", "failure", "stop", "intervention", "ci", "misuse")
 _PR = re.compile(r"(?:pr[:#]?|#)?(\d{1,7})", re.I)
 _SHA = re.compile(r"[0-9a-f]{7,40}")
 # how a link reads when a trail goes against it: "<the case above> follows <this one>"
@@ -38,6 +40,9 @@ class Filter:
     flow: bool = False
     late: bool = False
     with_unit: bool = False
+    pattern_cases: bool = False  # what `patterns` looks at: its kinds, and of ci only what was sent back
+    outside: bool = False  # the dated cases before `since` or from `until`, instead of those between
+    duplicates: bool = False  # only the possible duplicates, which are in no other filter
     distinct: str = ""  # "item" or "unit": one case per item or sample unit
 
     def but(self, **changes) -> "Filter":
@@ -80,7 +85,24 @@ def has_file(wanted: str, event: Event) -> bool:
     return any(f == wanted or f.endswith("/" + wanted) for f in event.files)
 
 
+def in_window(e: Event, f: Filter) -> bool:
+    before, from_until = bool(f.since and e.at < f.since), bool(f.until and e.at >= f.until)
+    if f.outside:
+        return bool(e.at) and (before or from_until)
+    if f.since or f.until:
+        return bool(e.at) and not (before or from_until)
+    return True
+
+
+def in_patterns(e: Event) -> bool:
+    return e.kind in PATTERN_KINDS and (e.kind != "ci" or e.outcome == "sent-back")
+
+
 def matches(e: Event, f: Filter) -> bool:
+    if bool(e.duplicate_of) != f.duplicates:
+        return False
+    if f.pattern_cases and not in_patterns(e):
+        return False
     if f.station and not station_is(f.station, e.station):
         return False
     if f.kind and e.kind not in f.kind.split(","):
@@ -99,9 +121,7 @@ def matches(e: Event, f: Filter) -> bool:
         return False
     if f.file and not has_file(f.file, e):
         return False
-    if (f.since or f.until) and not e.at:
-        return False
-    if (f.since and e.at < f.since) or (f.until and e.at >= f.until):
+    if not in_window(e, f):
         return False
     if f.flow and (e.kind in NOT_FLOW or e.outcome == "refused" or not e.unit):
         return False

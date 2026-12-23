@@ -65,6 +65,8 @@ class Event:
     unit: str = ""
     seconds: float | None = None
     timed: str = ""
+    # the finding this row may repeat (`maybe_posted_as`, #830); such a case is counted apart, never in a total
+    duplicate_of: str = ""
 
     @property
     def item(self) -> str:

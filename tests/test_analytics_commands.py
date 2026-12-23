@@ -119,10 +119,24 @@ def mixed(tmp_path: Path) -> Path:
     return db
 
 
+def duplicate(repo: Path, of: str, pr: int = 1, day: int = 10) -> None:
+    """A recovered row that says it may repeat a posted finding (#830); no committed row does today."""
+    _jsonl(repo / "data" / "review-findings" / "recovered.jsonl",
+           [{"id": f"{pr}.sabc.1", "pr": pr, "head": "c" * 40, "reviewed_on": f"2026-12-{day:02d}", "url": "",
+             "verdict": None, "severity": "blocking", "text": "again", "refs": ["src/a.py:1"], "maybe_posted_as": of,
+             "structured": {"id": "F1", "severity": "blocking", "class": "fail-open", "escaped_from": "worker",
+                            "found_at": "qa-review", "disposition": "sent-back", "summary": "again",
+                            "evidence": ["src/a.py:1"]}}])
+
+
 def test_every_count_opens_to_exactly_that_many_cases(tmp_path, capsys):
     mixed(tmp_path)
+    duplicate(tmp_path, "235.1.1", pr=235, day=1)
     seen = 0
     for command in (["stations"], ["stations", "--since", "2026-11-15", "--until", "2026-12-20"],
+                    ["stations", "--since", "2030-01-01"], ["list"], ["list", "--since", "2026-12-01"],
+                    ["list", "--kind", "finding", "--distinct", "unit", "--until", "2026-11-15"],
+                    ["export", "--format", "json", "--since", "2026-11-15", "--until", "2026-12-20"],
                     ["patterns", "--since", "2026-09-01", "--until", "2026-12-20"], ["patterns", "--until", "2026-12-20"]):
         for count in counts(run(capsys, tmp_path, *command)):
             words = shlex.split(count["list"])
@@ -348,3 +362,114 @@ def test_a_grouped_list_shows_the_evidence_of_each_case(tmp_path, capsys):
     dataset(tmp_path, [1])
     assert analytics_main(["list", "--kind", "finding", "--distinct", "unit", "--repo", str(tmp_path)]) == 0
     assert "evidence: https://github.com/o/r/pull/1" in capsys.readouterr().out
+
+
+def opened(capsys, count: dict, **stand_for) -> dict:
+    words = [stand_for.get(w.strip("<>"), w) if w.startswith("<") else w for w in shlex.split(count["list"])]
+    assert analytics_main([*words[2:], "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["total"] == count["count"], count["list"]
+    return report
+
+
+def test_an_empty_window_says_so_and_how_to_see_the_data(tmp_path, capsys):
+    dataset(tmp_path, [1, 2, 3])  # reviews and findings of 10 December
+    late = ["--since", "2027-03-01"]
+    for command in (["patterns", "--until", "2027-04-01"], ["stations", *late], ["list", *late], ["export", *late],
+                    ["trace", "PR#1", *late], ["trace", "review:1.1", "--until", "2026-01-01"]):
+        assert analytics_main([*command, "--repo", str(tmp_path)]) == 0, command
+        captured = capsys.readouterr()
+        said = captured.out + captured.err
+        assert "outside the window" in said or "outside it" in said, command
+        assert "patterns: 0" not in said and "0 cases\n" not in said and "worker:" not in said, command
+    assert analytics_main(["patterns", "--until", "2027-04-01", "--repo", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "the window is empty, the data is not" in text and "newest of 2026-12-10" in text
+    assert "`--since 2026-12-10 --until 2026-12-10` shows them" in text
+
+    window = run(capsys, tmp_path, "patterns", "--until", "2027-04-01")["window"]
+    assert window["empty"] is True and window["newest"].startswith("2026-12-10")
+    assert window["outside"]["count"] == 3, "three findings; a passed or other kind is no case of patterns"
+    opened(capsys, window["outside"])
+    shown = run(capsys, tmp_path, "patterns", "--since", "2026-12-10", "--until", "2026-12-10")
+    assert len(shown["patterns"]) == 1 and shown["window"]["outside"]["count"] == 0
+
+
+def test_a_window_with_cases_says_the_newest_and_how_many_are_outside(tmp_path, capsys):
+    dataset(tmp_path, [1, 2], day=1)
+    earlier = tmp_path / "later"
+    dataset(earlier, [3], day=20)
+    for name in ("verdicts", "raw", "labels"):
+        path = tmp_path / "data" / "review-findings" / f"{name}.jsonl"
+        path.write_bytes(path.read_bytes() + (earlier / "data" / "review-findings" / f"{name}.jsonl").read_bytes())
+    window = run(capsys, tmp_path, "list", "--kind", "finding", "--until", "2026-12-05")["window"]
+    assert window["empty"] is False and window["newest"].startswith("2026-12-20") and window["outside"]["count"] == 1
+    assert opened(capsys, window["outside"])["cases"][0]["id"] == "finding:3.1.1"
+    assert analytics_main(["stations", "--until", "2026-12-05", "--repo", str(tmp_path)]) == 0
+    assert "newest case 2026-12-20; 2 cases are outside the window: apipe analytics list" in capsys.readouterr().out
+
+
+def test_a_possible_duplicate_is_counted_apart_and_can_be_listed(tmp_path, capsys):
+    dataset(tmp_path, [1, 2])
+    duplicate(tmp_path, "1.1.1", pr=9)  # a third PR, which would make a pattern if it counted
+    report = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")
+    assert report["patterns"] == [] and report["not_enough_evidence"][0]["units"]["count"] == 2
+    assert report["possible_duplicates"]["count"] == 1
+    (case,) = opened(capsys, report["possible_duplicates"])["cases"]
+    assert (case["id"], case["duplicate_of"]) == ("finding:9.sabc.1", "finding:1.1.1")
+    stations = run(capsys, tmp_path, "stations")
+    worker = next(s for s in stations["stations"] if s["station"] == "worker")
+    assert worker["blamed"]["count"] == 2 and stations["possible_duplicates"]["count"] == 1
+    listed = run(capsys, tmp_path, "list", "--kind", "finding")
+    assert listed["total"] == 2 and listed["possible_duplicates"]["count"] == 1
+    for command in (["stations"], ["patterns", "--until", "2026-12-20"], ["list"], ["export"]):
+        assert analytics_main([*command, "--repo", str(tmp_path)]) == 0
+        captured = capsys.readouterr()
+        assert "possible duplicates: 1" in captured.out + captured.err, command
+    assert analytics_main(["show", "finding:9.sabc.1", "--repo", str(tmp_path)]) == 0
+    assert "counted apart" in capsys.readouterr().out
+
+
+def test_a_database_elsewhere_and_a_home_directory_are_not_printed(tmp_path, capsys, monkeypatch):
+    from test_analytics_controller import old_database
+
+    home = tmp_path / "home" / "somebody"
+    repo = home / "work" / "repo"
+    repo.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    db = old_database(home / "kept.db", [
+        {"event_type": "REVIEW_APPROVED", "details": {"reviewer": "Somebody Real"}},
+        {"event_type": "REVIEW_APPROVED", "details": {"reviewer": "qa-judge"}},
+        {"event_type": "CI_NOTIFICATION_PROCESSED", "details": {"ci_state": "FAILED"}},
+    ])
+    args = ["--repo", str(repo), "--db", str(db)]
+    out = ""
+    for command in (["stations"], ["patterns", "--until", "2026-12-20"], ["list"], ["show", "journal:evt-1"],
+                    ["trace", "f1"], ["export"], ["export", "--format", "json"], ["refresh"]):
+        for form in ([], ["--json"]):
+            assert analytics_main([*command, *form, *args]) == 0
+            captured = capsys.readouterr()
+            out += captured.out + captured.err
+    assert "somebody" not in out.lower().replace("\\\\", "/"), "neither the home directory nor the reviewer"
+    assert "kept.db: journal:evt-1" in out and "--db '<db>'" in out and "--repo '<repo>'" in out
+    assert "REVIEW_APPROVED by a person" in out and "REVIEW_APPROVED by qa-judge" in out
+    assert analytics_main(["stations", "--json", *args]) == 0
+    count = next(counts(json.loads(capsys.readouterr().out)["stations"]))
+    opened(capsys, count, repo=str(repo), db=str(db))
+
+
+def test_an_unreadable_source_is_named_and_its_columns_are_not_zero(tmp_path, capsys):
+    db = tmp_path / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"x" * 200)
+    _jsonl(tmp_path / ".apipe" / "runs" / "s1.jsonl",
+           [{"ts": "2026-12-01T00:00:00Z", "event": "guard_refusal", "actor": "main", "rule_id": "G-P"}])
+    report = run(capsys, tmp_path, "stations")
+    assert {s["name"]: s["status"] for s in report["sources"]} == {
+        "findings": "missing", "controller": "unreadable", "ledger": "ok"}
+    for row in report["stations"]:
+        assert {"found_here", "blamed", "escaped", "repairs", "interventions"} <= set(row["not_recorded"])
+    assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "controller: unreadable" in text and "found here -, blamed -, escaped -, repairs -" in text

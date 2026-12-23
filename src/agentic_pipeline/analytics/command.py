@@ -23,6 +23,8 @@ OUTPUT_VERSION = 1
 _TEXT_CASES = 50
 _TRACE_LINES = 80
 _EVENT_FIELDS = [f.name for f in dataclasses.fields(Event)]
+# an absolute path that names a user's home, whether or not it is this process's
+_HOME = re.compile(r"(?:^~|(?:^|/)(?:Users|home)/|^/root(?:/|$))", re.I)
 
 
 class UsageError(ValueError):
@@ -46,13 +48,26 @@ def _time(value: str, *, end: bool = False) -> str:
     return stamp
 
 
+def _shown(value: str, placeholder: str) -> str:
+    """An option as it was given, unless it says where somebody's home is: then the placeholder."""
+    path = value.replace("\\", "/")
+    home = bool(_HOME.search(path))
+    if not home and Path(value).is_absolute():
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            mine = Path.home().resolve()
+            home = mine != Path(mine.anchor) and Path(value).resolve().is_relative_to(mine)
+    return placeholder if home else path
+
+
 def _readers(repo: Path, dbs: list[Path]) -> list:
     default = repo / run_trace.DEFAULT_DB
     out: list = [readers.FindingsReader(repo / "data" / "review-findings", "data/review-findings")]
     for number, path in enumerate(dbs or [default]):
-        reader = readers.ControllerReader(path, run_trace.DEFAULT_DB.as_posix() if path == default
-                                          else path.as_posix())
-        reader.tag = f"@{number}" if number else ""
+        tag = f"@{number}" if number else ""
+        # elsewhere only the file name: the rest of the path says where somebody keeps their files
+        label = run_trace.DEFAULT_DB.as_posix() if path.resolve() == default.resolve() else path.name + tag
+        reader = readers.ControllerReader(path, label)
+        reader.tag = tag
         out.append(reader)
     out.append(readers.LedgerReader(repo))
     return out
@@ -71,7 +86,7 @@ def _parser() -> argparse.ArgumentParser:
                  "timed", "attribution"):
         filters.add_argument(f"--{name}", default="")
     filters.add_argument("--pr", type=int, default=None)
-    for name in ("flow", "late", "with-unit", "undated"):
+    for name in ("flow", "late", "with-unit", "undated", "pattern-cases", "outside", "duplicates"):
         filters.add_argument(f"--{name}", action="store_true")
     filters.add_argument("--distinct", default="", choices=("", "item", "unit"))
 
@@ -117,10 +132,14 @@ class Session:
     def command(self, f: query.Filter) -> str:
         words = ["apipe", "analytics", "list", *f.flags()]
         if self.args.repo != ".":
-            words += ["--repo", self.repo.as_posix()]
+            words += ["--repo", _shown(self.args.repo, "<repo>")]
         for db in self.args.db:
-            words += ["--db", Path(db).as_posix()]
+            words += ["--db", _shown(db, "<db>")]
         return shlex.join(words)
+
+    def placeholders(self) -> list[str]:
+        given = [(self.args.repo, "<repo>"), *((db, "<db>") for db in self.args.db)]
+        return sorted({name for value, name in given if _shown(value, name) == name})
 
     @property
     def empty(self) -> bool:
@@ -142,6 +161,9 @@ class Session:
             read = ", ".join(f"{name} {n}" for name, n in sorted(source["read"].items()))
             lines.append(f"  {source['name']}: {source['status']} [{source['path']}]"
                          + (f" read {read}" if read else "") + (f" skipped: {why}" if why else ""))
+        if hidden := self.placeholders():
+            lines.append(f"in the commands below, {' and '.join(hidden)} stand for what you gave; a home directory "
+                         "is not printed")
         if self.empty:
             lines.append("no data yet")
         return lines
@@ -161,7 +183,8 @@ def _line(e: Event) -> str:
         bits.append(e.severity)
     if e.outcome:
         bits.append(e.outcome)
-    return " ".join(bits) + f"  {e.id}" + (f"  {e.summary[:100]}" if e.summary else "")
+    return (" ".join(bits) + f"  {e.id}" + (f" (possible duplicate of {e.duplicate_of})" if e.duplicate_of else "")
+            + (f"  {e.summary[:100]}" if e.summary else ""))
 
 
 _BLAME = {"reviewer": "a reviewer (one reading, not checked by a second reader)", "person": "a person",
@@ -176,16 +199,55 @@ def _record(e: Event) -> dict:
     return {**dataclasses.asdict(e), "files": list(e.files)}
 
 
+def _count(s: Session, f: query.Filter) -> dict:
+    return metrics.Counter(s.data.events, s.command)(f)
+
+
+def _apart(s: Session, f: query.Filter) -> dict:
+    """The possible duplicates of a view: counted here and in none of its totals."""
+    return _count(s, f.but(duplicates=True, distinct=""))
+
+
+def _apart_line(apart: dict) -> list[str]:
+    return [f"possible duplicates: {apart['count']}, in no number here: {apart['list']}"] if apart["count"] else []
+
+
+def _window(s: Session, f: query.Filter) -> tuple[dict, list[str]]:
+    """What a time window leaves out: (the JSON block, the lines that say it)."""
+    every = query.cases(s.data.events, f.but(since="", until="", distinct=""))
+    dated = sorted(e.at for e in every if e.at)
+    inside = any(query.matches(e, f.but(distinct="")) for e in every)
+    info = {"since": f.since, "until": f.until, "newest": dated[-1] if dated else "",
+            "outside": _count(s, f.but(outside=True, distinct="")), "empty": bool(every) and not inside}
+    outside, undated = info["outside"], len(every) - len(dated)
+    lines = []
+    if info["empty"]:
+        lines.append(f"no case between {f.since[:10] or 'the first record'} and {f.until[:10] or 'now'}: the window "
+                     "is empty, the data is not")
+        if dated:
+            lines.append(f"{outside['count']} cases are outside it, the newest of {dated[-1][:10]}; "
+                         f"`--since {dated[0][:10]} --until {dated[-1][:10]}` shows them: {outside['list']}")
+        if undated:
+            lines.append(f"{undated} cases have no recorded time and are in no window")
+    elif dated:
+        lines.append(f"newest case {dated[-1][:10]}; {outside['count']} cases are outside the window"
+                     + (f": {outside['list']}" if outside["count"] else ""))
+    return info, lines
+
+
 def cmd_stations(s: Session) -> int:
     base = query.Filter(since=_time(s.args.since), until=_time(s.args.until, end=True))
-    controller_read = any(x["name"] == "controller" and x["status"] in ("ok", "partial") for x in s.data.sources)
-    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), controller_read)
+    was_read = {x["name"] for x in s.data.sources if x["status"] in ("ok", "partial")}
+    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), "controller" in was_read,
+                            "findings" in was_read)
+    window, said = _window(s, base) if base.since or base.until else ({}, [])
+    apart = _apart(s, base)
     if s.args.as_json:
-        _dump({**s.envelope(), "stations": rows})
+        _dump({**s.envelope(), "stations": rows, "possible_duplicates": apart, **({"window": window} if window else {})})
         return 0
-    out = s.header()
-    if s.empty:
-        _print(out)
+    out = s.header() + said
+    if s.empty or window.get("empty"):
+        _print(out + _apart_line(apart))
         return 0
     for row in rows:
         rate = row["sent_back_rate"]
@@ -218,7 +280,7 @@ def cmd_stations(s: Session) -> int:
         out += [f"    {name} {value['count']}: {value['list']}" for name, value in opened if value["count"]]
     if any(row["not_recorded"] for row in rows):
         out.append("- means that no source that was read records it; it is not a zero")
-    _print(out)
+    _print(out + _apart_line(apart))
     return 0
 
 
@@ -236,6 +298,10 @@ def cmd_patterns(s: Session) -> int:
     refusals_read = any(x["name"] == "controller" and "refusals" in x["read"] for x in s.data.sources)
     result["never_fired"] = metrics.never_fired(events, result["window"]["since"], result["window"]["until"],
                                                 refusals_read)
+    current = query.Filter(since=result["window"]["since"], until=result["window"]["until"], pattern_cases=True)
+    window, said = _window(s, current)
+    result["window"] = window
+    result["possible_duplicates"] = _apart(s, current)
     if args.mark_seen:
         names = {x["id"] for x in result["patterns"]} | (seen or set())
         seen_file.write_text(json.dumps(sorted(names)), encoding="utf-8")
@@ -246,9 +312,14 @@ def cmd_patterns(s: Session) -> int:
     if s.empty:
         _print(out)
         return 0
-    window = result["window"]
     out.append(f"window {window['since'][:10]} to {window['until'][:10]}; a pattern is at least "
                f"{result['threshold']} distinct PRs or features")
+    out += said + _apart_line(result["possible_duplicates"])
+    if window["empty"]:
+        if result["without_time"]["count"]:
+            out.append(f"the cases without a time: {result['without_time']['list']}")
+        _print(out)
+        return 0
     out.append(f"patterns: {len(result['patterns'])}")
     for p in result["patterns"]:
         share = p["share"]
@@ -297,12 +368,17 @@ def cmd_list(s: Session) -> int:
     found = query.cases(s.data.events, f)
     limit = s.args.limit if s.args.limit is not None else (0 if s.args.as_json else _TEXT_CASES)
     shown = found[:limit] if limit > 0 else found
+    # `--outside` is itself the way to see what a window leaves out
+    window, said = _window(s, f) if (f.since or f.until) and not f.outside else ({}, [])
+    apart = None if f.duplicates else _apart(s, f)
     if s.args.as_json:
         records = [{"case": c[0], "events": [_record(e) for e in c[1]]} if f.distinct else _record(c) for c in shown]
-        _dump({**s.envelope(), "total": len(found), "cases": records})
+        _dump({**s.envelope(), "total": len(found), "cases": records,
+               **({"possible_duplicates": apart} if apart else {}), **({"window": window} if window else {})})
         return 0
-    out = s.header()
-    out.append(f"{len(found)} cases")
+    out = s.header() + said + (_apart_line(apart) if apart else [])
+    if not window.get("empty"):
+        out.append(f"{len(found)} cases")
     for case in shown:
         if f.distinct:
             out.append(f"{case[0]} ({len(case[1])} events)")
@@ -345,6 +421,8 @@ def cmd_show(s: Session) -> int:
     out = s.header()
     out += [f"{name}: {', '.join(value) if name == 'files' else value}" for name, value in _record(event).items()
             if value not in ("", None, [])]
+    if event.duplicate_of:
+        out.append("possible duplicate: counted apart, in no total")
     if event.kind == "finding":
         out.append(f"blame placed by: {_BLAME.get(event.attribution, event.attribution)}")
     out.append("links:")
@@ -361,15 +439,27 @@ def cmd_trace(s: Session) -> int:
     since, until = _time(s.args.since), _time(s.args.until, end=True)
 
     def inside(i: str) -> bool:
-        return query.matches(graph.events[i], query.Filter(since=since, until=until))
+        return query.in_window(graph.events[i], query.Filter(since=since, until=until))
+
+    def left_out(ids: list[str]) -> tuple[dict, list[str]]:
+        """What the window hides of this trail: (the JSON block, the lines that say it)."""
+        if not (since or until):
+            return {}, []
+        hidden = sum(not inside(i) for i in ids)
+        newest = max((graph.events[i].at for i in ids), default="")
+        said = (f"{hidden} events of this trail are outside the window, the newest of the trail is of "
+                f"{newest[:10] or 'no recorded time'}; without --since and --until all are shown")
+        return {"since": since, "until": until, "newest": newest, "outside_events": hidden}, [said] if hidden else []
 
     def cut(rows: list) -> tuple[list, int]:
         return (rows[:limit], len(rows) - limit) if limit > 0 and len(rows) > limit else (rows, 0)
 
     found = graph.find(anchor)
     if found:
-        back = [r for r in graph.came_from(found) if inside(r[2])]
-        forward = [r for r in graph.after(found) if inside(r[2])]
+        back, forward = graph.came_from(found), graph.after(found)
+        window, said = left_out([r[2] for r in [*back, *forward]])
+        back = [r for r in back if inside(r[2])]
+        forward = [r for r in forward if inside(r[2])]
         (back, cut_back), (forward, cut_forward) = cut(back), cut(forward)
 
         def nodes(rows: list) -> list[dict]:
@@ -377,9 +467,10 @@ def cmd_trace(s: Session) -> int:
 
         if s.args.as_json:
             _dump({**s.envelope(), "found": True, "anchor": {"kind": "event", "value": found}, "event": _record(graph.events[found]),
-                   "came_from": nodes(back), "after": nodes(forward), "cut": cut_back + cut_forward})
+                   "came_from": nodes(back), "after": nodes(forward), "cut": cut_back + cut_forward,
+                   **({"window": window} if window else {})})
             return 0
-        out = [*s.header(), _line(graph.events[found])]
+        out = [*s.header(), *said, _line(graph.events[found])]
         for title, rows, more in (("came from", back, cut_back), ("happened after", forward, cut_forward)):
             out.append(f"{title}:")
             out += [f"{'  ' * d}{kind}: {_line(graph.events[i])}" for d, kind, i in rows] or ["  nothing recorded"]
@@ -389,16 +480,18 @@ def cmd_trace(s: Session) -> int:
         return 0
 
     kind, ids = graph.scope(anchor)
-    ids = [i for i in ids if inside(i)]
     if not ids:
         return _unknown(s, anchor)
+    window, said = left_out(ids)
+    ids = [i for i in ids if inside(i)]
     rows, more = cut(graph.tree(ids))
     if s.args.as_json:
-        _dump({**s.envelope(), "found": True, "anchor": {"kind": kind, "value": anchor}, "cut": more, "nodes": [
+        _dump({**s.envelope(), "found": True, "anchor": {"kind": kind, "value": anchor}, "cut": more,
+               **({"window": window} if window else {}), "nodes": [
             {"depth": d, "event": _record(graph.events[i]),
              "links": [{"type": x.type, "id": x.dst} for x in graph.out.get(i, [])]} for d, i in rows]})
         return 0
-    out = [*s.header(), f"trail of {kind} {anchor}: {len(ids)} events"]
+    out = [*s.header(), *said, f"trail of {kind} {anchor}: {len(ids)} events"]
     for depth, i in rows:
         out.append("  " * (depth + 1) + _line(graph.events[i]))
         out += [f"{'  ' * (depth + 3)}{x.type} {x.dst}" for x in graph.out.get(i, [])
@@ -422,9 +515,12 @@ def cmd_export(s: Session) -> int:
     f = _filter(args).but(distinct="")
     found = query.cases(s.data.events, f)
     form = args.format or ("json" if args.as_json else "csv")
+    window, said = _window(s, f) if (f.since or f.until) and not f.outside else ({}, [])
+    apart = None if f.duplicates else _apart(s, f)
     if form == "json":
         chosen = {e.id for e in found}
-        text = json.dumps({**s.envelope(), "events": [_record(e) for e in found], "links": [
+        text = json.dumps({**s.envelope(), **({"possible_duplicates": apart} if apart else {}),
+                           **({"window": window} if window else {}), "events": [_record(e) for e in found], "links": [
             dataclasses.asdict(x) for x in s.data.links if x.src in chosen and x.dst in chosen]}, indent=2) + "\n"
     else:
         buffer = io.StringIO()
@@ -443,6 +539,8 @@ def cmd_export(s: Session) -> int:
         sys.stdout.write(text)
     if s.empty:
         print("no data yet", file=sys.stderr)
+    for line in said + (_apart_line(apart) if apart else []):  # beside the data, not in it
+        print(line, file=sys.stderr)
     return 0
 
 
