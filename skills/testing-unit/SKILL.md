@@ -10,7 +10,7 @@ version: 1.0.0
 Pure/domain/helper changes and every milestone.
 
 ## Repository tooling and fixtures
-Use the existing pytest suite in this Python repository; consuming repositories retain their declared runner. Run uv run pytest tests/v2 -q.
+Use the repository's existing suite and its declared runner; take the command from its manifest (`gates:` in `.apipe/pipeline.yaml`) or its own project files.
 
 ## Assertion strength and negative paths
 Assert exact values and exception/refusal behavior. Test boundaries and malformed inputs; mutation must change an asserted outcome.

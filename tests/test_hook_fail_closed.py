@@ -15,11 +15,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from posix_shell import SH
 
 from agentic_pipeline import guard_hook, install_claude
 
 ROOT = Path(__file__).resolve().parents[1]
-SH = shutil.which("sh")
 UV = shutil.which("uv")
 pytestmark = pytest.mark.skipif(SH is None, reason="needs POSIX sh")
 
@@ -44,7 +44,7 @@ def fake_uv(tmp_path: Path, body: str) -> str:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv = bin_dir / "uv"
-    uv.write_text(f"#!{SH}\n{body}\n")
+    uv.write_text(f"#!/bin/sh\n{body}\n")
     uv.chmod(uv.stat().st_mode | stat.S_IXUSR)
     return str(bin_dir)
 
@@ -97,9 +97,9 @@ def test_installed_hook_runs_the_venv_interpreter_not_uv(tmp_path):
     marker = tmp_path / "ran"
     py = home / ".venv" / "bin" / "python"
     py.parent.mkdir(parents=True)
-    py.write_text(f"#!{SH}\ncat >/dev/null\necho \"$@\" > {marker}\nexit 0\n")
+    py.write_text(f"#!/bin/sh\ncat >/dev/null\necho \"$@\" > '{marker.as_posix()}'\nexit 0\n")
     py.chmod(py.stat().st_mode | stat.S_IXUSR)
-    path = fake_uv(tmp_path, f"touch {tmp_path / 'uv-ran'}; exit 1")
+    path = fake_uv(tmp_path, f"touch '{(tmp_path / 'uv-ran').as_posix()}'; exit 1")
     result = run_installed(path, payload("ls"), tmp_path, APIPE_HOME=str(home))
     assert result.returncode == 0, result.stderr
     assert marker.read_text().strip() == "-P -m agentic_pipeline.guard_hook"
@@ -110,7 +110,7 @@ def test_installed_hook_maps_a_crashing_venv_python_to_a_block(tmp_path):
     home = fake_home(tmp_path)
     py = home / ".venv" / "bin" / "python"
     py.parent.mkdir(parents=True)
-    py.write_text(f"#!{SH}\nexit 1\n")
+    py.write_text("#!/bin/sh\nexit 1\n")
     py.chmod(py.stat().st_mode | stat.S_IXUSR)
     result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, APIPE_HOME=str(home))
     assert result.returncode == 2
@@ -122,7 +122,7 @@ def test_any_status_other_than_0_or_2_blocks(tmp_path, status):
     home = fake_home(tmp_path)
     py = home / ".venv" / "bin" / "python"
     py.parent.mkdir(parents=True)
-    py.write_text(f"#!{SH}\nexit {status}\n")
+    py.write_text(f"#!/bin/sh\nexit {status}\n")
     py.chmod(py.stat().st_mode | stat.S_IXUSR)
     result = run_sh(repo_command(), os.environ["PATH"], APIPE_HOME=str(home))
     assert result.returncode == 2

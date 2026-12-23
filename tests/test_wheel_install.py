@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from posix_shell import SH
 
 REPO = Path(__file__).resolve().parents[1]
 TIMEOUT = 900
@@ -92,6 +93,23 @@ def test_install_claude_design_dry_run(wheel_env):
     assert r.returncode == 0, r.stderr
 
 
+def test_wheel_carries_every_first_party_skill(wheel_env):
+    from agentic_pipeline.install_claude import FIRST_PARTY_SKILLS
+
+    with zipfile.ZipFile(wheel_env["wheel"]) as z:
+        names = set(z.namelist())
+    for skill in FIRST_PARTY_SKILLS:
+        assert f"agentic_pipeline/assets/.claude/skills/{skill}/SKILL.md" in names, skill
+
+
+def test_installed_wheel_reads_every_skill_it_installs(wheel_env):
+    w = wheel_env
+    r = _run([w["py"], "-c", "from agentic_pipeline import install_claude as i; "
+              "f = i.skill_files(); assert len({p.split('/')[2] for p in f}) == "
+              "len(i.FIRST_PARTY_SKILLS), f"], cwd=w["work"], env=w["env"])
+    assert r.returncode == 0, r.stderr
+
+
 def _hook(w, command):
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                "tool_input": {"command": command}, "cwd": str(w["work"])}
@@ -125,7 +143,8 @@ def test_wheel_lists_the_design_assets_asvs_and_contract_table(wheel_env):
     assert not any("__pycache__" in n for n in names if n.startswith(pre))
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the hook command runs under POSIX sh")
+@pytest.mark.skipif(SH is None,
+                    reason="the hook command runs under POSIX sh (Git Bash on Windows)")
 def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env):
     w = wheel_env
     scratch = w["base"] / "scratch"
@@ -138,12 +157,13 @@ def test_release_install_writes_a_hook_that_guards_and_doctor_is_clean(wheel_env
     command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     guard = w["bindir"] / f"apipe-guard{w['exe']}"
     assert guard.is_file()
+    assert (scratch / ".claude" / "skills" / "testing-unit" / "SKILL.md").is_file()
     assert guard.as_posix() in command and "APIPE_HOME" not in command
 
     def hook(cmd):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                    "tool_input": {"command": cmd}, "cwd": str(scratch)}
-        return _run(["sh", "-c", command], cwd=scratch, env=w["env"], stdin=json.dumps(payload))
+        return _run([SH, "-c", command], cwd=scratch, env=w["env"], stdin=json.dumps(payload))
 
     assert hook("git push origin main").returncode == 2
     ok = hook("ls")

@@ -57,14 +57,14 @@ record_run_trace_note record_spec_verification record_targeted_verification
 record_telemetry recover_interrupted_worker register_owned_resource reject_test_correction
 release_stranded_worker_holds request_final_qa
 request_milestone_verification request_test_correction resolve_failure_decision
-resolve_milestone_routing run_independent_milestone_verification schedule_next_milestone
+resolve_milestone_routing resolve_unmerged run_independent_milestone_verification schedule_next_milestone
 set_feature_dependencies spawn_supervised_process submit_release supervised_process_exit_status
 update_feature_card
 verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "f27e79517691a7b838464c4392f7e3347b8c9f0ee8331f7241b188cca773cf3f"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 41  # +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
+BEGIN_IMMEDIATE_COUNT = 42  # +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -216,7 +216,7 @@ def test_ci_mixin_holds_the_ci_methods():
 RELEASE_MIXIN_METHODS = """
 _require_outbox_supervision request_final_qa record_review_verdict record_repair
 record_targeted_verification evaluate_release _evaluate_release submit_release
-verify_landing enqueue_outbox reconcile_outbox handle_native_compatibility_request
+verify_landing resolve_unmerged enqueue_outbox reconcile_outbox handle_native_compatibility_request
 """.split()
 
 

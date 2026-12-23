@@ -40,6 +40,7 @@ SITES = {
     ("mergeauth.py", "_gh_api_pages"): {"_run_gh"},
     ("mergeauth.py", "_no_classic_rules"): {"_run_gh"},
     ("mergeauth.py", "merge_sha_after_rebase"): {"_run_gh"},
+    ("mergeauth.py", "unmerged_reads"): {"_run_gh"},
     ("mergedecide.py", "_check_pr_body"): {"gh_run.run"},
     ("mergedecide.py", "merge_exec"): {"gh_run.run"},
     ("mergerepo.py", "_gh"): {"gh_run.run"},
@@ -504,7 +505,7 @@ def test_a_merge_that_times_out_is_read_again_and_reported_unknown_not_repeated(
     out = mergedecide.merge_exec("o/r", 7, confirm=True, sleep=lambda _: None)
     assert out["ok"] is False and out["result_unknown"] is True
     assert "unknown" in out["refused"] and "gh timed out after 4 s" in out["refused"]
-    assert "did not merge" in out["refused"] and "no operation" in out["refused"]
+    assert "did not merge" in out["refused"] and "resolve-unmerged" in out["refused"]
     assert _merges(fake_gh) == 1
     assert any(call[:2] == ["pr", "view"] for call in fake_gh.calls())
     assert_all_gone(fake_gh)
