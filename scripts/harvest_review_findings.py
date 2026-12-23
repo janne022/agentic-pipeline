@@ -5,8 +5,9 @@ Online:  python scripts/harvest_review_findings.py [--repo OWNER/NAME]
 Offline: python scripts/harvest_review_findings.py --offline comments.jsonl
 Check:   python scripts/harvest_review_findings.py --missing-since YYYY-MM-DD
          (lists verdict comments without a findings block, exit 1 if any)
-Rows of pull requests outside --min-pr..--max-pr are kept as they are; the default
-starts after the frozen, labelled range.
+Rows of pull requests outside --min-pr..--max-pr are kept as they are. Where --out
+has a labels.jsonl, the default starts at PR 269, raw.jsonl keeps the labelled
+findings and every other finding goes to later.jsonl.
 The offline fixture is JSON lines with id, html_url, issue_url, created_at, body
 (the shape `gh api repos/OWNER/NAME/issues/comments` returns).
 """
@@ -38,9 +39,9 @@ def _day(value: str) -> str:
     return datetime.date.fromisoformat(value).isoformat()
 
 
-def _merge(path: Path, rows: list[dict], pr_of, lo: int, hi: int) -> list[dict]:
-    """The new rows plus the file's rows of pull requests outside the harvested range, by PR."""
-    kept = [r for r in rf.read_jsonl(path) if not lo <= pr_of(r) <= hi]
+def _merge(paths: list[Path], rows: list[dict], pr_of, lo: int, hi: int) -> list[dict]:
+    """The new rows plus the files' rows of pull requests outside the harvested range, by PR."""
+    kept = [r for path in paths for r in rf.read_jsonl(path) if not lo <= pr_of(r) <= hi]
     return sorted(kept + rows, key=pr_of)
 
 
@@ -49,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default="janne022/agentic-pipeline")  # g0:allow:secrets #265 repo slug, not a credential
     ap.add_argument("--offline", type=Path, help="JSONL of comments instead of calling gh")
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "review-findings")  # g0:allow:secrets #265 repo path, not a credential
-    ap.add_argument("--min-pr", type=int, default=269)
+    ap.add_argument("--min-pr", type=int, help="default: 269 beside a labels.jsonl, else 120")
     ap.add_argument("--max-pr", type=int, default=10**9)
     ap.add_argument("--missing-since", type=_day, help="only check for verdict comments without a findings block")
     args = ap.parse_args(argv)
@@ -60,13 +61,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{m['findings_block']}: {m['created_at'][:10]} {m['url']}")
         print(f"verdict comments without a findings block since {args.missing_since}: {len(missing)}")
         return 1 if missing else 0
+    labelled = {x["id"] for x in rf.read_jsonl(args.out / "labels.jsonl")}
+    if args.min_pr is None:
+        args.min_pr = 269 if labelled else 120
     recovered = frozenset((r["pr"], r["head"][:12]) for r in rf.read_jsonl(args.out / "recovered.jsonl"))
     verdicts, findings, followups, unparsed = rf.harvest(comments, args.min_pr, args.max_pr, recovered)
-    for name, rows, pr_of in (("verdicts", verdicts, lambda r: r["pr"]), ("raw", findings, lambda r: r["pr"]),
-                              ("followups", followups, lambda r: r["pr"]),
-                              ("unparsed", unparsed, lambda r: int(r["verdict"].split(".")[0]))):
-        path = args.out / f"{name}.jsonl"
-        rf.write_jsonl(path, _merge(path, rows, pr_of, args.min_pr, args.max_pr))
+    def merged(names: tuple[str, ...], rows: list[dict], pr_of=lambda r: r["pr"]) -> list[dict]:
+        return _merge([args.out / f"{n}.jsonl" for n in names], rows, pr_of, args.min_pr, args.max_pr)
+
+    every = merged(("raw", "later"), findings)
+    rf.write_jsonl(args.out / "raw.jsonl", [f for f in every if not labelled or f["id"] in labelled])
+    rf.write_jsonl(args.out / "later.jsonl", [f for f in every if labelled and f["id"] not in labelled])
+    rf.write_jsonl(args.out / "verdicts.jsonl", merged(("verdicts",), verdicts))
+    rf.write_jsonl(args.out / "followups.jsonl", merged(("followups",), followups))
+    rf.write_jsonl(args.out / "unparsed.jsonl",
+                   merged(("unparsed",), unparsed, lambda r: int(r["verdict"].split(".")[0])))
     print(f"verdicts={len(verdicts)} findings={len(findings)} followup_comments={len(followups)} "
           f"unparsed={len(unparsed)}")
     blocks = [v["findings_block"] for v in verdicts]

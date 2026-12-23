@@ -8,10 +8,10 @@ covers:
   - scripts/harvest_review_findings.py
   - scripts/import_recovered_findings.py
 file_hashes:
-  - d52581f01509 scripts/harvest_review_findings.py
+  - 2131770aadaa scripts/harvest_review_findings.py
   - a43eb340588a scripts/import_recovered_findings.py
-  - 040389327ea1 src/agentic_pipeline/review_findings.py
-fingerprint: sha256:12ead3fdb6656e72bed2c98834f3363d7d48c30672e53d81f6720e12dca844f6
+  - 308b62a7965e src/agentic_pipeline/review_findings.py
+fingerprint: sha256:cb1da5b3a8656648e6f3ed9f774d3656c138e31dca91896a91861ad9f1062d49
 ---
 
 # Review findings: schema, harvest and first pattern report
@@ -36,7 +36,8 @@ confirmed defects.
 | File | Content | Produced by |
 |---|---|---|
 | `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `ordinal`, `round`, `head` (first 12 hex chars), `verdict`, `url`, `created_at`, `n_findings`, `findings_block` | harvest |
-| `data/review-findings/raw.jsonl` | one line per finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text` (capped at 480 chars; the comment `url` has the full text), `refs` (file:line), `url` | harvest |
+| `data/review-findings/raw.jsonl` | one line per labelled finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text` (capped at 480 chars; the comment `url` has the full text), `refs` (file:line), `url` | harvest |
+| `data/review-findings/later.jsonl` | the same shape, for harvested findings without a line in `labels.jsonl` (PRs after #268 and 7 late ones on #266 and #267); one with a `structured` block carries its own label | harvest |
 | `data/review-findings/followups.jsonl` | issue comments "Follow-ups from the qa-judge review of #N", with their items (cross-check) | harvest |
 | `data/review-findings/unparsed.jsonl` | verdicts the parser could not read a blocking finding from | harvest |
 | `data/review-findings/manual.jsonl` | findings that are not in a verdict comment (CI-caught breakages on main) | hand-written |
@@ -182,10 +183,10 @@ apipe findings report [--json] [--data data/review-findings]
 
 The harvest calls `gh api --paginate repos/<repo>/issues/comments` (it never
 writes to GitHub), keeps comments on PRs `--min-pr` to `--max-pr` (default 269
-and later) with a `VERDICT:` line or a qa-judge verdict heading, and rewrites
+and later beside a `labels.jsonl`, else 120) with a `VERDICT:` line or a qa-judge verdict heading, and rewrites
 the harvest files deterministically (ordered by PR, then comment time). Rows of
 PRs outside the range are kept as they are, so the labelled range does not
-change. The parser tolerates the
+change; unlabelled findings go to `later.jsonl`. The parser tolerates the
 formats seen so far (`## qa-judge (Sonnet), round N (<sha>): VERDICT`,
 `## Independent review, round N: VERDICT at <sha>`, `**[blocking] ...**`,
 `Blocking: none.` plus inline `Follow-ups: a; b`, single-line verdicts). A

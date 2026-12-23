@@ -111,6 +111,7 @@ def test_harvest_keeps_rows_outside_the_range_and_is_repeatable(tmp_path: Path) 
     old = {"id": "130.1", "pr": 130, "text": "kept"}
     rf.write_jsonl(tmp_path / "verdicts.jsonl", [old])
     rf.write_jsonl(tmp_path / "raw.jsonl", [dict(old, id="130.1.1")])
+    rf.write_jsonl(tmp_path / "labels.jsonl", [{"id": "130.1.1"}])
     rf.write_jsonl(tmp_path / "recovered.jsonl", [{"id": f"400.s{H1[:12]}.1", "pr": 400, "head": H1}])
     src = tmp_path / "c.jsonl"
     rf.write_jsonl(src, [
@@ -121,7 +122,8 @@ def test_harvest_keeps_rows_outside_the_range_and_is_repeatable(tmp_path: Path) 
     first = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     assert mod.main(["--offline", str(src), "--out", str(tmp_path)]) == 0
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == first
-    assert [f["id"] for f in rf.read_jsonl(tmp_path / "raw.jsonl")] == ["130.1.1", "300.1.1"]
+    assert [f["id"] for f in rf.read_jsonl(tmp_path / "raw.jsonl")] == ["130.1.1"]
+    assert [f["id"] for f in rf.read_jsonl(tmp_path / "later.jsonl")] == ["300.1.1"]
     verdicts = rf.read_jsonl(tmp_path / "verdicts.jsonl")
     assert [(v["id"], v.get("findings_block")) for v in verdicts] == [
         ("130.1", None), ("300.1", "missing"), ("400.1", "recovered")]
@@ -147,7 +149,7 @@ def test_missing_block_check(tmp_path: Path, capsys: pytest.CaptureFixture) -> N
 
 
 def test_committed_dataset_is_valid_unique_and_has_no_private_text() -> None:
-    findings = [f for n in ("raw", "manual", "recovered") for f in rf.read_jsonl(DATA / f"{n}.jsonl")]
+    findings = [f for n in ("raw", "manual", "later", "recovered") for f in rf.read_jsonl(DATA / f"{n}.jsonl")]
     ids = [f["id"] for f in findings]
     assert len(ids) == len(set(ids))
     verdict_ids = [v["id"] for v in rf.read_jsonl(DATA / "verdicts.jsonl")]

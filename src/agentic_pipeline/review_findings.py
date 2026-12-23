@@ -815,7 +815,7 @@ def report_from_controller(db: Path, as_json: bool) -> int:
 
 def report_main(data_dir: Path, as_json: bool) -> int:
     verdicts = read_jsonl(data_dir / "verdicts.jsonl")
-    findings = [f for name in ("raw", "manual", "recovered") for f in read_jsonl(data_dir / f"{name}.jsonl")]
+    findings = [f for name in ("raw", "manual", "later", "recovered") for f in read_jsonl(data_dir / f"{name}.jsonl")]
     labels = read_jsonl(data_dir / "labels.jsonl")
     have = {x["id"] for x in labels}
     labels += [finding_label(dict(f["structured"], id=f["id"])) for f in findings
