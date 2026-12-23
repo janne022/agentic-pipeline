@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agentic_pipeline import _controller_dispatch
 from agentic_pipeline.belt import Belt
 from agentic_pipeline.local_board import STALL_AFTER_SECONDS, widget_payload
 from test_belt_real_e2e import _rig as _single_rig
@@ -60,6 +61,8 @@ def test_defects_then_only_empty_schedules_is_stalled_at_the_review(tmp_path, mo
         self.ctl.schedule_next_milestone(FID, expected_revision=f["revision"], idempotency_key=f"old-{f['revision']}")
 
     monkeypatch.setattr(Belt, "_repair", schedule_only)
+    # the controller before #763 accepted these requests; databases still hold them
+    monkeypatch.setattr(_controller_dispatch, "_refuse_unanswered_defects", lambda *a: None)
     _, ctrl, run = _single_rig(tmp_path)
     run.qa.review = lambda *a, **kw: {"verdict": "DEFECTS_FOUND", "reviewer": "qa-judge",
                                       "defects": ["the failure path is not tested"], "review_content": "no"}

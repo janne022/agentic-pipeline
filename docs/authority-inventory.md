@@ -12,10 +12,10 @@ covers:
 file_hashes:
   - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
   - d6e83f4fc22c src/agentic_pipeline/_controller_features.py
-  - e523ea291777 src/agentic_pipeline/_controller_release.py
-  - f91c1b8a8721 src/agentic_pipeline/approval_signature.py
+  - 9a92dd3cda32 src/agentic_pipeline/_controller_release.py
+  - b424c586de14 src/agentic_pipeline/approval_signature.py
   - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:19d4521bf90d1b4efc877b669f26408044b9ab8a4af400e65bbc87b1a4a586c4
+fingerprint: sha256:6326361b0c3eac03eba57f87c55e4889a2d110818aaf7d46dabec9e1f3b6a490
 ---
 
 # Authority inventory: where a name string grants authority (#279)
@@ -107,9 +107,11 @@ is unknown, decided or stale. All three `--print-payload` commands write the exa
 - The private key must live where the agent cannot read it (the owner's machine or a hardware key). If
   the agent can read the key file, the signature proves nothing.
 - The payload carries no nonce or timestamp (the controller must rebuild it from its own state).
-  Replaying a signature repeats the same statement about the same hashes. The `review_verdict` payload does
-  not name the contract, so a signed approval of a head can be submitted again after a contract change on
-  the same head (#811).
+  Replaying a signature repeats the same statement about the same hashes, so the controller refuses the second
+  use: a further signed review of a head that already has a verdict of the feature is refused
+  (`review_head_already_reviewed`, #763), also when the head moved back to it; only a new commit gets another
+  review. The `review_verdict` payload does not name the contract, so a signature that was never recorded, or one
+  replayed into a new controller database for the same feature id, is still accepted under a later contract (#811).
 - Revocation (`ssh-keygen -r`) and key expiry are not wired; remove the line from `allowed_signers`.
 - `allowed_signers` itself is protected from the candidate worktree, but the owner must review any PR that
   changes it on the base branch.

@@ -22,6 +22,7 @@ import warnings
 from ._controller_approvals import require_signed_verdict, signature_binding
 from .acceptance_executor import verify_artifacts
 from .mergeauth import NotUnmerged, SourceError, unmerged_reads
+from .mergeprovenance import _APPROVALS, _VERDICTS
 from .testing_contracts import SHA
 from ._controller_base import (
     CI_STATES,
@@ -56,6 +57,58 @@ def _release_enabled(root: Path) -> bool:
                               str(exc),
                               category="ACCEPTANCE_GAP", retryable=False,
                               required_action="fix .apipe/pipeline.yaml; release stays off until it validates") from exc
+
+
+#: #763: the further substantive reviews one contract of a feature can get because a new head replaced an approval.
+MAX_REVIEWS_AFTER_APPROVAL = 2
+
+
+def _require_replaced_approval(conn: sqlite3.Connection, feature: sqlite3.Row) -> None:
+    """Refuse a further substantive review unless the journal shows that a new head replaced an approval (#763).
+
+    The latest verdict must be an approval (an inconclusive review is not a verdict) of another head under the
+    current contract, the feature not landed, and the bound not reached. Nothing here comes from the caller."""
+    marks = ",".join("?" * len(_VERDICTS))
+    verdicts = conn.execute(
+        f"SELECT event_type, source_head_sha, contract_hash FROM journal_events WHERE feature_id = ? "
+        f"AND event_type IN ({marks}) ORDER BY seq", (feature["feature_id"], *_VERDICTS)).fetchall()
+    last = verdicts[-1] if verdicts else None
+    reviews = sum(1 for v in verdicts if v["contract_hash"] == feature["contract_sha256"]
+                  and v["event_type"] in ("REVIEW_APPROVED", "SUBSTANTIVE_DEFECT_RECORDED"))  # g0:allow:secrets public event enum, not a credential
+    if last is None or last["event_type"] not in _APPROVALS:
+        why = "the latest review verdict is not an approval"
+    elif last["contract_hash"] != feature["contract_sha256"]:
+        why = "the approval was recorded under another contract"
+    elif last["source_head_sha"] == feature["head_sha"]:
+        why = "this head already has its approval"
+    elif feature["landing_verified"]:
+        why = "the feature has landed"
+    elif reviews > MAX_REVIEWS_AFTER_APPROVAL:
+        why = f"the {MAX_REVIEWS_AFTER_APPROVAL} further reviews after a replaced approval are used"
+    else:
+        return
+    raise ControllerError(
+        "qa_budget_exhausted", "$.substantive_qa_reviews",
+        f"at most 1 substantive review before repair, or a new head after an approval; {why}",
+        feature["substantive_qa_reviews"], category="ACCEPTANCE_GAP", retryable=False,
+        required_action="no command raises this bound: have the current head reviewed and merge the pull request "
+                        "by hand, outside the controller receipt, or start a new feature for further work")
+
+
+def _require_unreviewed_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> None:
+    """In signed mode, refuse a further review of a head that already has a verdict of this feature (#763).
+
+    The signed payload has no nonce and does not name the contract, so a stored signature for the head would verify
+    again when the head moves back to it. Neither the contract nor the verdict of the journaled entry matters."""
+    marks = ",".join("?" * len(_VERDICTS))
+    if conn.execute(f"SELECT 1 FROM journal_events WHERE feature_id = ? AND source_head_sha = ? "
+                    f"AND event_type IN ({marks}) LIMIT 1", (feature_id, head_sha, *_VERDICTS)).fetchone() is None:
+        return
+    raise ControllerError(
+        "review_head_already_reviewed", "$.head_sha", "a head without a verdict of this feature", head_sha,
+        category="SECURITY_INCIDENT", retryable=False,
+        required_action="a signed verdict is accepted once per head: push a new commit, run invalidate-mutation, "
+                        "verify every milestone and CI on it, then sign and record its review")
 
 
 def _independent_review_on_head(conn: sqlite3.Connection, feature_id: str, head_sha: str) -> bool:
@@ -394,7 +447,12 @@ class _ReleaseMixin:
     ) -> dict[str, Any]:
         """Record a review claim after QA admission; reviewer identity is not authenticated unless
         ``approvals.require_signature`` lists ``review_verdict``, then ``signature`` must be an SSH signature
-        by an allowed signer named ``reviewer`` over this head, verdict and findings (#279)."""
+        by an allowed signer named ``reviewer`` over this head, verdict and findings (#279).
+
+        A feature gets one such review, and up to ``MAX_REVIEWS_AFTER_APPROVAL`` more when a new head replaced
+        an approval (#763, ``_require_replaced_approval``). In signed mode a further review is also refused for a
+        head that already has a verdict (``review_head_already_reviewed``)."""
+        from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
         valid_verdicts = {"APPROVED", "DEFECTS_FOUND", "INCONCLUSIVE", "REJECTED_VISUAL", "REJECTED_A11Y"}
         if verdict not in valid_verdicts:
             raise ControllerError("invalid_verdict", "$.verdict", f"one of {valid_verdicts}", verdict)
@@ -477,20 +535,20 @@ class _ReleaseMixin:
                 if f_row["ci_state"] != "SUCCESS":
                     raise ControllerError("review_ci_not_ready", "$.ci_state", "SUCCESS", f_row["ci_state"],
                                           category="ACCEPTANCE_GAP", retryable=True)
-                # Check substantive QA budget: max 1 comprehensive review before repair
-                if f_row["substantive_qa_reviews"] >= 1:
-                    raise ControllerError(
-                        "qa_budget_exhausted",
-                        "$.substantive_qa_reviews",
-                        "at most 1 substantive review before repair",
-                        f_row["substantive_qa_reviews"],
-                        category="ACCEPTANCE_GAP",
-                        retryable=False,
-                    )
+                # Substantive QA budget: one comprehensive review before repair; more only after a new head (#763)
+                again = f_row["substantive_qa_reviews"] >= 1
+                if again:
+                    _require_replaced_approval(conn, f_row)
+                    if signed is not None:
+                        _require_unreviewed_head(conn, feature_id, head_sha)
 
                 if f_row["feature_state"] != "QA_READY" or f_row["qa_state"] != "ELIGIBLE":
                     raise ControllerError("review_not_eligible", "$.qa_state", "eligible final QA", f_row["qa_state"],
                                           category="ACCEPTANCE_GAP", retryable=False)
+                if again and not _hub._milestone_evidence_current(conn, f_row, head_sha):
+                    raise ControllerError("review_evidence_not_current", "$.milestones",
+                                          "verified evidence of every milestone on the new head", None,
+                                          category="ACCEPTANCE_GAP", retryable=True)
 
                 sub_debit = 0
                 repair_debit = 0

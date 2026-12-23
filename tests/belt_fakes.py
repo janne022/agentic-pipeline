@@ -191,6 +191,7 @@ class FakeController:
         self._require_revision(expected_revision)
         if self.feature["feature_state"] not in ("READY", "ACTIVE", "QA_DEFECTS"):
             self._refuse("illegal_feature_transition")
+        self._refuse_unanswered_defects()
         nxt = next((m["id"] for m in self.feature["milestones"]
                     if m["state"] in ("QUEUED", "CHECKPOINTED", "FAILED_RETRYABLE")), None)
         if nxt is not None:
@@ -211,6 +212,13 @@ class FakeController:
                "rationale": kw.get("rationale")}
         return self._commit("resolve_milestone_routing", "ROUTING_RESOLVED", kw.get("idempotency_key"), res,
                             milestone_id, bump=False)
+
+    def _refuse_unanswered_defects(self) -> None:
+        """#763: ordinary work is refused while ``record_repair`` still has to answer recorded defects."""
+        if (self.feature["feature_state"] == "QA_DEFECTS" and self.feature["qa_state"] == "DEFECTS_FOUND"
+                and not any(e["event_type"] == "REPAIR_RECORDED" for e in self.journal)
+                and any(e["event_type"] == EV_DEFECT and e["details"]["defects"] for e in self.journal)):
+            self._refuse("repair_lease_required")
 
     def _require_ci_fix_eligible(self) -> None:
         f = self.feature
@@ -239,6 +247,8 @@ class FakeController:
                 self._refuse("illegal_milestone_transition")
         elif not repair and self.feature["feature_state"] not in ("READY", "ACTIVE", "QA_DEFECTS"):
             self._refuse("illegal_feature_transition")
+        elif not repair and self.feature["feature_state"] == "QA_DEFECTS":
+            self._refuse_unanswered_defects()
         elif repair:
             if self.feature["feature_state"] != "QA_DEFECTS":
                 self._refuse("illegal_feature_transition")
