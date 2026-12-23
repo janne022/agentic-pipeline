@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 _SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 _TOOL = _SCRIPTS / "doc-stale.py"
 _REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -191,16 +193,16 @@ class TestStampLeavesTheTemplateAlone:
         assert p.returncode == 0, p.stdout
         assert "STALE" not in p.stdout
 
-    def test_a_fresh_copy_of_the_template_is_not_broken(self, tmp_path):
+    def test_an_unedited_copy_of_the_template_fails_and_is_not_stamped(self, tmp_path):
+        """Only the template's own path makes a template: a copy is a doc with no code."""
         _template_tree(tmp_path)
         copy = tmp_path / "docs" / "my-feature.md"
         shutil.copy(tmp_path / "docs" / "_template.md", copy)
         p = _run(["docs/my-feature.md", "--stamp"], tmp_path)
-        assert p.returncode == 0, p.stdout
+        assert p.returncode == 1, p.stdout
         assert copy.read_bytes() == (tmp_path / "docs" / "_template.md").read_bytes()
         p = _run(["docs/my-feature.md"], tmp_path)
-        assert p.returncode == 0, p.stdout
-        assert "BROKEN" not in p.stdout
+        assert p.returncode == 1 and "BROKEN" in p.stdout, p.stdout
 
 
 def test_a_crlf_checkout_is_not_stale(tmp_path):
@@ -227,6 +229,30 @@ def test_decisions_dir_elsewhere_is_not_exempt(tmp_path):
         assert ds.check_doc(d, str(tmp_path))["state"] == "NOFILES"
 
 
+@pytest.mark.parametrize("rel", [
+    "releases/v1.0.0.md", "pipeline-v2/p3-testing.md", "pipeline-v2/progress.md",
+    "pipeline-v2/program.md", "pipeline-v2/decisions.md", "pipeline-v2/execution-briefs.md",
+    "pipeline-v2/inventory.md", "pipeline-v2/testing-extension.md", "pipeline-v2/rfc.md"])
+def test_record_of_the_past_is_exempt_only_without_covers(tmp_path, rel):
+    d = tmp_path / "docs" / rel
+    d.parent.mkdir(parents=True)
+    d.write_text("# Record\n")
+    assert ds.check_doc(d, str(tmp_path))["state"] == "exempt"
+    assert ds.check_doc(d, str(tmp_path / "docs"))["state"] == "exempt"
+    d.write_text(DOC)  # declares covers: src/demo.py, which does not exist
+    assert ds.check_doc(d, str(tmp_path))["state"] == "BROKEN"
+
+
+@pytest.mark.parametrize("rel", [
+    "release.md", "releases.md", "pipeline-v2/rfc-notes.md", "pipeline-v2/operator-runbook.md", "program.md",
+    "progress.md", "guide/releases/x.md", "other/pipeline-v2/progress.md"])
+def test_documents_that_look_like_records_are_not_exempt(tmp_path, rel):
+    d = tmp_path / "docs" / rel
+    d.parent.mkdir(parents=True)
+    d.write_text("# Not a record\n")
+    assert ds.check_doc(d, str(tmp_path))["state"] == "NOFILES"
+
+
 def test_cli_drift_fails_and_restamp_passes(tmp_path):
     d = _write(tmp_path)
     assert _run(["docs", "--stamp"], tmp_path).returncode == 0
@@ -236,3 +262,122 @@ def test_cli_drift_fails_and_restamp_passes(tmp_path):
     assert drifted.returncode == 1 and "STALE" in drifted.stdout
     assert _run([str(d.relative_to(tmp_path)), "--stamp"], tmp_path).returncode == 0
     assert _run(["docs"], tmp_path).returncode == 0
+
+
+def test_failure_names_doc_changed_file_and_stamp_command(tmp_path):
+    _write(tmp_path)
+    (tmp_path / "src" / "same.py").write_text("S = 1\n")
+    d = tmp_path / "docs" / "demo.md"
+    d.write_text(DOC.replace("  - src/demo.py\n", "  - src/demo.py\n  - src/same.py\n"))
+    assert _run(["docs", "--stamp"], tmp_path).returncode == 0
+    (tmp_path / "src" / "demo.py").write_text("VALUE = 2\n")
+    p = _run(["docs"], tmp_path)
+    assert p.returncode == 1
+    assert "docs/demo.md" in p.stdout
+    assert "changed: src/demo.py" in p.stdout
+    assert "src/same.py" not in p.stdout
+    assert "correct the text first, then stamp: " in p.stdout
+    assert "uv run python scripts/doc-stale.py --stamp docs/demo.md" in p.stdout
+
+
+@pytest.mark.parametrize("state, step", [
+    ("UNPINNED", "next: read it against the code; correct the text first, then stamp: "),
+    ("BROKEN", "next: point `covers:` at the files the text describes now; "
+               "correct the text first, then stamp: "),
+    ("NOFILES", "next: add `covers:` naming the files the text describes; "
+                "correct the text first, then stamp: "),
+])
+def test_every_failing_state_prints_a_next_step(tmp_path, state, step):
+    d = _write(tmp_path)
+    if state == "BROKEN":
+        (tmp_path / "src" / "demo.py").unlink()
+    elif state == "NOFILES":
+        d.write_text("# Demo\n")
+    p = _run(["docs"], tmp_path)
+    assert p.returncode == 1 and p.stdout.startswith(state), p.stdout
+    assert step + "uv run python scripts/doc-stale.py --stamp docs/demo.md" in p.stdout
+
+
+def test_ok_doc_prints_no_next_step(tmp_path):
+    _write(tmp_path)
+    assert _run(["docs", "--stamp"], tmp_path).returncode == 0
+    p = _run(["docs"], tmp_path)
+    assert p.returncode == 0 and "next:" not in p.stdout, p.stdout
+
+
+def test_stale_stamp_without_file_hashes_still_names_the_covers(tmp_path):
+    d = _write(tmp_path)
+    old = ds.fingerprint(["src/demo.py"], str(tmp_path))
+    d.write_text(DOC.replace("  - src/demo.py\n", f"  - src/demo.py\nfingerprint: {old}\n"))
+    (tmp_path / "src" / "demo.py").write_text("VALUE = 2\n")
+    r = ds.check_doc(d, str(tmp_path))
+    assert r["state"] == "STALE"
+    assert r["changed"] == ["src/demo.py"]
+
+
+def test_same_result_for_crlf_and_lf(tmp_path):
+    results = []
+    for i, eol in enumerate((b"\n", b"\r\n")):
+        root = tmp_path / str(i)
+        d = _write(root)
+        (root / "src" / "demo.py").write_bytes(b"VALUE = 1" + eol)
+        d.write_bytes(DOC.encode().replace(b"\n", eol))
+        value, err = ds.stamp(d, str(root))
+        assert err is None
+        raw = d.read_bytes()
+        # stamping keeps the document's own line endings
+        assert raw.count(b"\r\n") == (raw.count(b"\n") if eol == b"\r\n" else 0)
+        results.append((value, ds.check_doc(d, str(root))["state"],
+                        raw.replace(b"\r\n", b"\n")))
+    assert results[0] == results[1]
+
+
+def test_restamp_replaces_the_file_hashes(tmp_path):
+    d = _write(tmp_path)
+    ds.stamp(d, str(tmp_path))
+    (tmp_path / "src" / "demo.py").write_text("VALUE = 2\n")
+    ds.stamp(d, str(tmp_path))
+    fm, body = ds.split_frontmatter(d.read_text())
+    assert len(fm["file_hashes"]) == 1
+    assert "What it does." in body
+    assert ds.check_doc(d, str(tmp_path))["state"] == "ok"
+
+
+def test_a_path_that_does_not_exist_fails_the_gate(tmp_path):
+    p = _run(["no-such-dir"], tmp_path)
+    assert p.returncode != 0
+
+
+def test_a_placeholder_in_covers_does_not_make_a_document_a_template(tmp_path):
+    d = _write(tmp_path)
+    d.write_text(DOC.replace("  - src/demo.py\n", "  - src/demo.py\n  - <path/to/module.py>\n"))
+    assert ds.check_doc(d, str(tmp_path))["state"] == "BROKEN"
+    assert _run(["docs"], tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("args", [["docs"], ["docs", "--stamp"]])
+def test_a_directory_without_documents_fails(tmp_path, args):
+    (tmp_path / "docs" / "sub").mkdir(parents=True)
+    (tmp_path / "docs" / "sub" / "notes.txt").write_text("x")
+    p = _run(args, tmp_path)
+    assert p.returncode != 0
+    assert "no .md file" in p.stderr
+
+
+def test_stamp_over_a_tree_skips_exempt_records(tmp_path):
+    _write(tmp_path)
+    record = tmp_path / "docs" / "releases" / "v1.md"
+    record.parent.mkdir()
+    record.write_text("# v1\n")
+    p = _run(["docs", "--stamp"], tmp_path)
+    assert p.returncode == 0, p.stdout
+    assert "SKIPPED docs" in p.stdout and "record of the past" in p.stdout
+    assert record.read_text() == "# v1\n"
+
+
+def test_stamp_refuses_a_missing_covered_file(tmp_path):
+    d = _write(tmp_path)
+    (tmp_path / "src" / "demo.py").unlink()
+    p = _run(["docs", "--stamp"], tmp_path)
+    assert p.returncode == 1 and "src/demo.py" in p.stdout, p.stdout
+    assert d.read_text() == DOC

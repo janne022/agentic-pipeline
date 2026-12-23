@@ -1,3 +1,15 @@
+---
+doc_id: board
+kind: feature
+title: "Local board"
+status: current
+covers:
+  - src/agentic_pipeline/local_board.py
+file_hashes:
+  - b40e3e8e6866 src/agentic_pipeline/local_board.py
+fingerprint: sha256:6926f21f878f6f63e4a99cfcf87f9437ded254c69dbf136dc6d9a50f5dde7bd0
+---
+
 # Local board
 
 The board is an experimental local web UI over a controller database
@@ -119,9 +131,10 @@ A human cannot approve, merge, release or cancel from the board. There is no
 such endpoint (unknown actions return 404) and no such button; tests assert
 both. These stay with the trusted roles in the controller.
 
-The browser tests (`node --test tests/local_board.browser.test.cjs`, manual,
-not in CI) do not yet exercise these buttons; the Python tests in
-`tests/test_local_board.py` cover each action.
+The browser tests (`node --test tests/local_board.browser.test.cjs`, run in
+CI by the `e2e` gate) click each of the three buttons and check that the
+journal records `human-board`; the Python tests in `tests/test_local_board.py`
+cover each action.
 
 ## Stop and restart
 
