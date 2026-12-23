@@ -10,7 +10,7 @@ version: 1.0.0
 Feature acceptance and every approved behavioral requirement.
 
 ## Repository tooling and fixtures
-Use pnpm acceptance with the frozen selection; actual Cucumber JSON is normalized by acceptance_reports, never synthesized from pytest.
+Use the repository's declared acceptance command with the frozen selection; actual Cucumber JSON is normalized by acceptance_reports, never synthesized from pytest or another unit runner.
 
 ## Assertion strength and negative paths
 Outcome steps require runtime assertions; run behavior-removal and authorization negative controls. Compare selected IDs against mandatory IDs, not just runner exit.
