@@ -42,6 +42,10 @@ gate), so it is not produced by `apipe ci-template`.
 - The `unit` check run on that commit concluded `success`.
 - The wheel installs into a fresh venv, `apipe --help` runs and
   `import agentic_pipeline` works.
+- The installed guard (`python -m agentic_pipeline.guard_hook` and
+  `apipe-guard`) refuses a push to `main` and allows `ls`, with no checkout.
+- `scripts/smoke_gate_wheel.sh` passes on the wheel (the gate entry used by a
+  pinned `gate_source`).
 
 Any failure stops the release before anything is published.
 

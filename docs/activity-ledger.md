@@ -28,7 +28,8 @@ A hook payload is reduced to one JSON line in `.apipe/runs/<session_id>.jsonl`:
 `ts`, `event`, `actor`, `agent_id`, `tool`, `path` (only for Write, Edit,
 MultiEdit, NotebookEdit), and for Agent/Task calls `spawn` (the
 `subagent_type`, or `general-purpose`) and `model`. `actor` is the
-`agent_type` when `agent_id` is set, else `main`.
+`agent_type` when the payload has one (also a main session started as an agent,
+for example `planner`), else `subagent` when `agent_id` is set, else `main`.
 
 Never recorded: command text, prompts, file contents, tool output. The
 directory carries its own `.gitignore` (`*`).
