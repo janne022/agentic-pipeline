@@ -11,7 +11,8 @@ What counts as a rule (the coverage rule, also stated in the document):
   whether it is in a list item or in a paragraph.
 
 Headings and code fences are skipped. A unit is covered when a quote of the table,
-or of the "Not rules" table, sits inside it (white space normalised).
+of the "Not a rule" table or of the "Guidance" table sits inside it (white space
+normalised). A paragraph sentence without a marker is not seen.
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ QUOTE_SEP = "<br>"
 # Imperative markers: a sentence holding one is a rule unit.
 MARKER_RE = re.compile(
     r"\b(never|must|do not|don't|may not|cannot|not allowed|needs?|run|use|write|edit|read|"
-    r"keep|base|open|stop|no|neither|only|follows|stays?|before|states|not optional)\b"
+    r"keep|base|open|stop|no|neither|only|follows|stays?|before|states|not optional|"
+    r"always|should|ensure|avoid|prefer)\b"
     r"|is not finished|is blocked|blocks\b",
     re.IGNORECASE,
 )
@@ -172,11 +174,30 @@ def check_exclusions(rows: list[list[str]], rules_text: str) -> list[str]:
     return problems
 
 
+def check_guidance(rows: list[list[str]], rules_text: str) -> list[str]:
+    """Guidance has a reason, and its list item or sentence says that it is guidance."""
+    flat = norm(rules_text)
+    units = rule_units(rules_text)
+    problems = []
+    for n, row in enumerate(rows, 1):
+        if len(row) != 2 or not norm(row[1]):
+            problems.append(f"guidance {n}: needs a text and a reason")
+            continue
+        for q in quotes_of(row[0]):
+            if flat.count(q) != 1:
+                problems.append(f"guidance {n}: quote found {flat.count(q)} times, want 1: {q[:50]!r}")
+            elif not any(q in u and "guidance" in u.lower() for u in units):
+                problems.append(f"guidance {n}: the rules file does not say it is guidance: {q[:50]!r}")
+    return problems
+
+
 def check_all(doc: str, rules_text: str, known: Known) -> list[str]:
     rows = parse_table(doc, "Rule")
     exclusions = parse_table(doc, "Not a rule")
-    problems = check_table(rows, rules_text, known) + check_exclusions(exclusions, rules_text)
-    quotes = [q for r in rows + exclusions if r for q in quotes_of(r[0])]
+    guidance = parse_table(doc, "Guidance")
+    problems = (check_table(rows, rules_text, known) + check_exclusions(exclusions, rules_text)
+                + check_guidance(guidance, rules_text))
+    quotes = [q for r in rows + exclusions + guidance if r for q in quotes_of(r[0])]
     problems += [f"no row for: {u[:90]!r}" for u in uncovered(rule_units(rules_text), quotes)]
     return problems
 
@@ -197,14 +218,15 @@ def known(tmp_path):
     return Known(tmp_path, frozenset({"secrets"}), frozenset({"unit"}), frozenset({"G-A"}))
 
 
-def doc_of(rows: list[list[str]], exclusions: list[list[str]] = ()) -> str:
+def doc_of(rows: list[list[str]], exclusions: list[list[str]] = (), guidance: list[list[str]] = ()) -> str:
     def table(head, body):
         out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
         return out + ["| " + " | ".join(r) + " |" for r in body]
 
     return "\n".join(
         table(["Rule", "Enforcers", "Covers", "Evidence"], rows) + [""]
-        + table(["Not a rule", "Reason"], exclusions)
+        + table(["Not a rule", "Reason"], exclusions) + [""]
+        + table(["Guidance", "Why no rule"], guidance)
     )
 
 
@@ -264,6 +286,30 @@ def test_exclusion_with_reason_covers_a_unit(known):
     exclusions = [["You must not do the new thing.", "a statement of fact"]]
     assert check_all(doc_of(FULL, exclusions), rules, known) == []
     assert check_all(doc_of(FULL, [["You must not do the new thing.", ""]]), rules, known)
+
+
+@pytest.mark.parametrize("word", ["always", "should", "ensure", "avoid", "prefer"])
+def test_each_marker_word_makes_an_unlisted_sentence_fail(known, word):
+    sentence = f"Agents {word.title() if word == 'always' else word} sign the commits."
+    problems = check_all(doc_of(FULL), RULES + f"\n{sentence}\n", known)
+    assert any("sign the commits" in p for p in problems), problems
+
+
+def test_guidance_covers_a_unit_only_when_the_rules_file_says_so(known):
+    entry = [["sign the commits", "no enforcer"]]
+    said = RULES + "\nGuidance, not a rule: you should sign the commits.\n"
+    assert check_all(doc_of(FULL, guidance=entry), said, known) == []
+    unsaid = RULES + "\nYou should sign the commits.\n"
+    assert any("does not say" in p for p in check_all(doc_of(FULL, guidance=entry), unsaid, known))
+
+
+@pytest.mark.parametrize("entry,problem", [
+    (["sign the commits", ""], "reason"),
+    (["sign the tags", "no enforcer"], "found 0 times"),
+])
+def test_guidance_entry_needs_a_reason_and_a_quote_of_the_rules(known, entry, problem):
+    rules = RULES + "\nGuidance, not a rule: you should sign the commits.\n"
+    assert any(problem in p for p in check_all(doc_of(FULL, guidance=[entry]), rules, known))
 
 
 def test_empty_enforcer_fails(known):
