@@ -72,8 +72,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   Otherwise it prints the lease and the reason (worker still running, earlier
   `apipe run` still running, a verify command an earlier run left running,
   incomplete record), starts no second worker and does
-  not go on. You do not clear a hold by hand. The full rule is in "Releasing a
-  stranded hold" in `docs/portable-lifecycle-contract.md`.
+  not go on. You do not clear a hold by hand. A run that was stopped between a
+  finished CI fix worker and its hand-over goes on too, and the lease it takes
+  over leaves no hold (#824). A hold whose record cannot show what was started
+  (from before that rule, or a run that ended between taking a lease and recording
+  its worker) stays: after checking that no worker runs on the worktree, continue
+  in a new worktree outside it, on a new branch, as a new feature. The full rule is
+  in "Releasing a stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
   least one hour). Set the worker wait for the longest milestone you expect. Both

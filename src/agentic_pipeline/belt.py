@@ -1624,14 +1624,14 @@ class Belt:
 
     def _resume_ci_fix(self, f: dict, rep: dict, m: dict) -> RunResult | None:
         if m["state"] not in _WORKING_STATES:
-            # The lease ran out before the hand-over. An ordinary lease takes the run over: the same run id, so the
-            # worker port reports the recorded run and starts no second one.
+            # The lease ran out before the hand-over. A take-over lease takes the run over: the same run id, so the
+            # worker port reports the recorded run and starts no second one. It holds nothing once it ends (#824).
             try:
                 run_id = f"{rep['run_id']}-recover-r{f['revision']}"
                 lease = self.ctl.acquire_lease(
                     self.fid, m["id"], worker_id=f"belt-{self.harness}", run_id=run_id,
                     ttl_seconds=self.lease_ttl_seconds, expected_revision=f["revision"],
-                    idempotency_key=self._key("lease", run_id))
+                    idempotency_key=self._key("lease", run_id), takeover=True)
             except ControllerError as exc:
                 if exc.code != "stale_dependency_worktree" or not rep.get("new_head"):
                     return self._refused("the lease to take over the CI fix", m["id"], exc)
@@ -1935,8 +1935,9 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
             check_claude()  # #781: likewise
         for rel in controller.release_stranded_worker_holds(args.feature, actor="belt"):  # #735: only on proof
             ended = ", ".join("pid %s (%s)" % (w["pid"], w["how"]) for w in rel["workers"])
-            print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: recorded worker {ended} ended",
-                  file=sys.stderr)
+            why = (f"recorded worker {ended} ended" if ended else
+                   "it was taken over without a worker and the run that held it ended")
+            print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: {why}", file=sys.stderr)
         for note in getattr(controller, "stranded_hold_notes", []):
             print(f"apipe run: {note}", file=sys.stderr)
         report = agent_render.validate(args.harness, project)

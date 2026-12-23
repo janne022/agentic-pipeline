@@ -85,9 +85,23 @@ class _VerificationMixin:
             if lease["status"] == "ACTIVE" and owner is not None and lease["feature_id"] == owner:
                 continue
             if (lease["lease_id"] != excluding_lease and _worktree_paths_overlap(lease["canonical_worktree"], worktree)
-                    and not self._writers_terminated(lease) and not self._stranded_hold_released(conn, lease)):
+                    and not self._writers_terminated(lease) and not self._stranded_hold_released(conn, lease)
+                    and not self._ended_without_a_start(conn, lease)):
                 return lease
         return None
+
+    def _nothing_started(self, conn: sqlite3.Connection, lease_id: str) -> bool:
+        """#824: the lease was taken without a worker and neither a process start nor any resource is recorded."""
+        return conn.execute(
+            "SELECT 1 FROM takeover_leases t WHERE t.lease_id = ? "
+            "AND NOT EXISTS (SELECT 1 FROM spawn_intents s WHERE s.lease_id = t.lease_id) "
+            "AND NOT EXISTS (SELECT 1 FROM owned_resources o WHERE o.lease_id = t.lease_id)",
+            (lease_id,)).fetchone() is not None
+
+    def _ended_without_a_start(self, conn: sqlite3.Connection, lease: dict[str, Any] | sqlite3.Row) -> bool:
+        """#824: True for an ended taken-over lease under which nothing was started. It needs no proof that a run
+        ended: a start needs an ACTIVE lease, so nothing can be started under it any more."""
+        return lease["status"] in ("EXPIRED", "FENCED", "RELEASED") and self._nothing_started(conn, lease["lease_id"])
 
     def _stranded_hold_released(self, conn: sqlite3.Connection, lease: dict[str, Any] | sqlite3.Row) -> bool:
         """True when ``release_stranded_worker_holds`` recorded proof (#735) for every supervised root of this ended lease."""

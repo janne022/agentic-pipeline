@@ -577,6 +577,21 @@ CREATE TABLE IF NOT EXISTS verification_runs (
     metadata_json TEXT NOT NULL
 );
 
+-- #824: a lease taken without starting a worker (a take-over of a finished one). holder_json identifies the
+-- controller process that took it. A lease without a row here, as every lease from before, is never read as
+-- one under which nothing was started.
+CREATE TABLE IF NOT EXISTS takeover_leases (
+    lease_id TEXT PRIMARY KEY,
+    holder_json TEXT NOT NULL
+);
+
+-- #824: a process start that was announced and whose process is not recorded. Committed before the process
+-- exists; removed in the transaction that records it, or when no start was attempted.
+CREATE TABLE IF NOT EXISTS spawn_intents (
+    intent_id TEXT PRIMARY KEY,
+    lease_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS owned_resources (
     resource_key TEXT PRIMARY KEY,
     lease_id TEXT NOT NULL,

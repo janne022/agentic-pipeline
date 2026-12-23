@@ -165,6 +165,19 @@ def _unproven_reason(meta: dict[str, Any], *, root_proven: bool) -> str:
             f"worker cannot be established")
 
 
+def _process_identity() -> dict[str, Any]:
+    """This process as ``prove_belt_ended`` reads it; empty where it cannot be established, which proves nothing."""
+    from .process_supervisor import read_boot_id, read_proc
+    me = read_proc(os.getpid()) if sys.platform.startswith("linux") else None
+    return {} if me is None else {"belt_pid": os.getpid(), "belt_start_time": me.start_time,
+                                  "belt_boot_id": read_boot_id()}
+
+
+# #824: what is left to the owner of a hold that no record can end.
+_NO_RELEASE = ("no command releases it; after checking that no worker runs on this worktree, continue in a new "
+               "worktree outside it, on a new branch, as a new feature")
+
+
 class _DispatchMixin:
     """Scheduling, lease, session-package, checkpoint, supervised-resource, recovery, routing, telemetry and escalation methods."""
 
@@ -350,6 +363,7 @@ class _DispatchMixin:
         idempotency_key: str,
         repair: bool = False,
         ci_fix: bool = False,
+        takeover: bool = False,
     ) -> dict[str, Any]:
         """Lease a milestone to one worker.
 
@@ -361,6 +375,10 @@ class _DispatchMixin:
         ``ci_fix=True`` (#756) leases a VERIFIED milestone after failed CI on the current head, before any review.
         The result goes through ``request_milestone_verification`` like any worker's: a new head invalidates the old
         head's evidence, so every milestone is verified again and CI is observed again.
+
+        ``takeover=True`` (#824) is for a lease that takes over a finished worker's run and starts none itself. The
+        caller starts processes for it through ``spawn_supervised_process`` only, which records each start before
+        the process exists. While none is recorded the lease holds the worktree only as long as it is ACTIVE.
         """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ControllerError("invalid_worker_id", "$.worker_id", "nonempty string", worker_id)
@@ -374,6 +392,7 @@ class _DispatchMixin:
             "run_id": run_id.strip(),
             **({"repair": True} if repair else {}),
             **({"ci_fix": True} if ci_fix else {}),
+            **({"takeover": True} if takeover else {}),
         }
         self.expire_leases()
         with self._connect() as conn:
@@ -464,6 +483,9 @@ class _DispatchMixin:
                         ),
                     )
                     lease_clock.record(conn, lease_id, boot, lifetime)
+                    if takeover:
+                        conn.execute("INSERT INTO takeover_leases VALUES (?, ?)",
+                                     (lease_id, json.dumps(_process_identity(), sort_keys=True)))
                 except sqlite3.IntegrityError as exc:
                     raise ControllerError(
                         "worktree_lease_busy",
@@ -501,6 +523,7 @@ class _DispatchMixin:
                     "expires_at": now + lifetime,
                     **({"repair": True} if repair else {}),
                     **({"ci_fix": True} if ci_fix else {}),
+                    **({"takeover": True} if takeover else {}),
                 }
                 res = {"lease": lease_obj, "state": state}
                 self._append_journal(
@@ -841,12 +864,25 @@ class _DispatchMixin:
             Path(stdout_path).parent.mkdir(parents=True, exist_ok=True)
             out_fd = os.open(str(stdout_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             streams = {"stdin": subprocess.DEVNULL, "stdout": out_fd, "stderr": subprocess.DEVNULL}
+        intent_id = "spawn-" + str(uuid.uuid4())
+        attempted = False
         try:
+            # #824: committed on its own, before the process exists: a caller that dies from here on leaves it.
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._require_active_lease(conn, feature_id, milestone_id, lease_id)
+                    conn.execute("INSERT INTO spawn_intents VALUES (?, ?)", (intent_id, lease_id))
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     self._require_active_lease(conn, feature_id, milestone_id, lease_id)
                     f_row = self._require_feature_row(conn, feature_id)
+                    attempted = True
                     proc = sup.spawn(lease_id, list(argv), cwd=str(cwd or f_row["canonical_worktree"]), env=env,
                                      **streams)
                     metadata = proc.metadata()
@@ -862,6 +898,7 @@ class _DispatchMixin:
                             (r_key, lease_id, feature_id, milestone_id, proc.handle_id,
                              json.dumps(metadata, sort_keys=True), time.time()),
                         )
+                        conn.execute("DELETE FROM spawn_intents WHERE intent_id = ?", (intent_id,))
                         conn.execute("COMMIT")
                     except BaseException:
                         # Never leave an unrecorded supervised writer running.
@@ -874,6 +911,9 @@ class _DispatchMixin:
         finally:
             if out_fd is not None:
                 os.close(out_fd)
+            if not attempted:  # no start was tried; once one was, only the record of its process removes the intent
+                with self._connect() as conn:
+                    conn.execute("DELETE FROM spawn_intents WHERE intent_id = ?", (intent_id,))
         return {"resource_key": r_key, "lease_id": lease_id, "resource_type": "process",
                 "resource_id": proc.handle_id, "status": "ACTIVE", "metadata": metadata}
 
@@ -1217,6 +1257,10 @@ class _DispatchMixin:
         milestone returns to CHECKPOINTED, as at expiry), the feature revision advances and a
         ``RUN_EXITED_WITHOUT_TERMINAL`` event records actor, pid, start time and how the end was proven.
         Returns one entry per released lease.
+
+        #824: an ACTIVE lease that was taken over without a worker, with no process start recorded for it, is
+        released on the proof that the run holding it ended; its entry has no workers. Once such a lease has ended
+        it holds nothing and is not looked at here.
         """
         from .process_supervisor import prove_belt_ended, prove_root_ended
         self.stranded_hold_notes: list[str] = []  # #817: each hold that is kept, and why
@@ -1243,7 +1287,8 @@ class _DispatchMixin:
     def _release_stranded_lease(self, conn: sqlite3.Connection, feature_id: str, lease_id: str, actor: str,
                                 own: str | None, prove: Any, prove_belt: Any) -> dict[str, Any] | None:
         lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
-        if lease is None or own is None or self._writers_terminated(lease) or self._stranded_hold_released(conn, lease):
+        if (lease is None or own is None or self._writers_terminated(lease) or self._stranded_hold_released(conn, lease)
+                or self._ended_without_a_start(conn, lease)):
             return None  # nothing is held, or no supervisor to tell its own roots apart
 
         def keep(why: str) -> None:
@@ -1262,11 +1307,22 @@ class _DispatchMixin:
         supervised = [meta for _, meta in rows if meta.get("supervised") is True]
         if any(meta.get("supervisor_instance") == own for meta in supervised):
             return None  # this instance's own root: its ordinary release applies
-        if not supervised:
+        started = conn.execute("SELECT 1 FROM spawn_intents WHERE lease_id = ?", (lease_id,)).fetchone() is not None
+        if started:
+            return keep("a worker start is recorded for it without the worker (a run may have ended between starting "
+                        f"the worker and recording it); {_NO_RELEASE}")
+        holder_proof = None
+        if lease["status"] == "ACTIVE" and self._nothing_started(conn, lease_id):  # #824: proofs stays empty
+            holder = conn.execute("SELECT holder_json FROM takeover_leases WHERE lease_id = ?", (lease_id,)).fetchone()
+            holder_proof = prove_belt(json.loads(holder["holder_json"]))
+            if holder_proof is None:
+                return keep("it was taken over without a worker and is still active, and the run that holds it is "
+                            "not proven to have ended")
+        elif not supervised:
             if lease["status"] == "ACTIVE" and lease["feature_id"] == feature_id:
                 return keep("it is still active and no supervised worker is recorded for it (a run may have ended "
-                            "between taking the lease and recording its worker)")
-            return keep("incomplete record: no supervised worker process is recorded for it")
+                            f"between taking the lease and recording its worker); {_NO_RELEASE}")
+            return keep(f"incomplete record: no supervised worker process is recorded for it; {_NO_RELEASE}")
         if len(supervised) != len(rows):
             return keep("incomplete record: a process recorded for it is not a supervised worker")
         if lease["status"] == "ACTIVE":
@@ -1325,7 +1381,8 @@ class _DispatchMixin:
             idempotency_key="stranded-hold-release-" + str(uuid.uuid4()),
             payload_for_idempotency={"op": "release_stranded_worker_hold", "lease_id": lease_id},
             details={"outcome": "stranded_hold_released", "actor": actor, "workers": workers,
-                     "lease_status_before": lease["status"]},
+                     "lease_status_before": lease["status"],
+                     **({"holder": holder_proof} if holder_proof else {})},
             result_snapshot=state)
         return {"lease_id": lease_id, "feature_id": lease["feature_id"], "workers": workers}
 
