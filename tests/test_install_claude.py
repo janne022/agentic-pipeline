@@ -9,11 +9,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from posix_shell import SH
 
 from agentic_pipeline import guard_hook, install_claude
 from agentic_pipeline.cli import main
 
 SRC = Path(__file__).resolve().parents[1] / "src"
+needs_sh = pytest.mark.skipif(
+    SH is None, reason="the hook command runs under POSIX sh (Git Bash on Windows)")
 
 
 @pytest.fixture
@@ -741,19 +744,21 @@ def test_hook_command_release_mode_is_an_absolute_path_with_a_fail_closed_tail(r
     assert "APIPE_HOME" not in cmd and "uv " not in cmd and "$PATH" not in cmd
 
 
+@needs_sh
 def test_release_hook_blocks_when_the_executable_is_missing(release):
     release.unlink()
-    r = subprocess.run(["sh", "-c", install_claude.hook_command()], input="{}", text=True,
+    r = subprocess.run([str(SH), "-c", install_claude.hook_command()], input="{}", text=True,
                        capture_output=True, timeout=60)
     assert r.returncode == 2 and "pipeline-guard" in r.stderr
 
 
+@needs_sh
 def test_release_hook_runs_the_executable_and_maps_odd_exits_to_block(release):
-    r = subprocess.run(["sh", "-c", install_claude.hook_command()], input="{}", text=True,
+    r = subprocess.run([str(SH), "-c", install_claude.hook_command()], input="{}", text=True,
                        capture_output=True, timeout=60)
     assert r.returncode == 0
     release.write_text("#!/bin/sh\nexit 7\n")
-    r = subprocess.run(["sh", "-c", install_claude.hook_command()], input="{}", text=True,
+    r = subprocess.run([str(SH), "-c", install_claude.hook_command()], input="{}", text=True,
                        capture_output=True, timeout=60)
     assert r.returncode == 2
 

@@ -10,19 +10,19 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from posix_shell import SH
 
 from agentic_pipeline import guard_hook
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 
-@pytest.mark.skipif(shutil.which("sh") is None,
+@pytest.mark.skipif(SH is None,
                     reason="the installed hook command runs under POSIX sh (Git Bash on Windows)")
 def test_init_commit_install_doctor_on_a_new_repository(tmp_path):
     home = tmp_path / "home"
@@ -65,7 +65,7 @@ def test_init_commit_install_doctor_on_a_new_repository(tmp_path):
     def hook(shell_command: str) -> subprocess.CompletedProcess[str]:
         payload = {"tool_name": "Bash", "tool_input": {"command": shell_command},
                    "cwd": str(repo)}
-        return run(str(shutil.which("sh")), "-c", command, stdin=json.dumps(payload))
+        return run(str(SH), "-c", command, stdin=json.dumps(payload))
 
     blocked = hook("git push origin main")
     assert blocked.returncode == 2, blocked.stderr

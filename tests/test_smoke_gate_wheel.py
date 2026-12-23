@@ -7,12 +7,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from posix_shell import BASH
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "smoke_gate_wheel.sh"
-# The full path: a bare "bash" on Windows starts System32's WSL launcher, whatever
-# PATH says. Arguments go as posix paths, which bash's `dirname` understands.
-BASH = shutil.which("bash")
+# Arguments go as posix paths, which the script's `dirname` understands.
 
 
 def test_release_workflow_runs_the_smoke_script_before_publishing():
