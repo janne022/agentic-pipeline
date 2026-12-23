@@ -9,9 +9,9 @@ covers:
   - docs/_template.md
 file_hashes:
   - 29481a7bf71f docs/_template.md
-  - 408429417a20 scripts/doc-stale.py
-  - d5468672d2ce tests/test_doc_stale.py
-fingerprint: sha256:54323d88e4c53a18683d02f7561e757ffa22191e0f4bdc3bb5c864d29d9b4265
+  - 4684ba75cfa1 scripts/doc-stale.py
+  - fe59e847b53b tests/test_doc_stale.py
+fingerprint: sha256:e00d8cc4e9d7dc78bac96ea368370313fbf6cacf0054d08d6babe86b6846a802
 ---
 
 # Feature documentation standard
@@ -79,8 +79,8 @@ scripts/doc-stale.py docs --json          # for tooling
 ```
 
 Exit code is 1 if anything is not `ok`, `template` or `exempt`, so it runs as a gate.
-A failure names the document, the changed files and the command that stamps it after
-review. A path that is neither a directory nor a `.md` file is an error, and so is a
+A failure names the document, the changed or missing files and a `next:` step: what to
+fix, then "correct the text first, then stamp" with the command. A path that is neither a directory nor a `.md` file is an error, and so is a
 directory with no `.md` file under it. `--stamp` skips the template and the exempt
 records, and refuses a doc with no `covers:` or with a covered file that does not exist.
 

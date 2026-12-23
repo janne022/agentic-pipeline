@@ -7,9 +7,9 @@ covers:
   - src/agentic_pipeline/archgate.py
   - src/agentic_pipeline/archexport.py
 file_hashes:
-  - accaeea852aa src/agentic_pipeline/archexport.py
+  - 2182ec02aa83 src/agentic_pipeline/archexport.py
   - 503c94745549 src/agentic_pipeline/archgate.py
-fingerprint: sha256:dfb0d4270658c2547680cb8f1e184cfae3622a462281002846d287f54002012e
+fingerprint: sha256:4719d98def1d1c54a1e909e2366fd4ac6c421772821807a7e7003c304a4ecd17
 ---
 
 # Architecture contracts

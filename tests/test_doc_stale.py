@@ -276,7 +276,33 @@ def test_failure_names_doc_changed_file_and_stamp_command(tmp_path):
     assert "docs/demo.md" in p.stdout
     assert "changed: src/demo.py" in p.stdout
     assert "src/same.py" not in p.stdout
+    assert "correct the text first, then stamp: " in p.stdout
     assert "uv run python scripts/doc-stale.py --stamp docs/demo.md" in p.stdout
+
+
+@pytest.mark.parametrize("state, step", [
+    ("UNPINNED", "next: read it against the code; correct the text first, then stamp: "),
+    ("BROKEN", "next: point `covers:` at the files the text describes now; "
+               "correct the text first, then stamp: "),
+    ("NOFILES", "next: add `covers:` naming the files the text describes; "
+                "correct the text first, then stamp: "),
+])
+def test_every_failing_state_prints_a_next_step(tmp_path, state, step):
+    d = _write(tmp_path)
+    if state == "BROKEN":
+        (tmp_path / "src" / "demo.py").unlink()
+    elif state == "NOFILES":
+        d.write_text("# Demo\n")
+    p = _run(["docs"], tmp_path)
+    assert p.returncode == 1 and p.stdout.startswith(state), p.stdout
+    assert step + "uv run python scripts/doc-stale.py --stamp docs/demo.md" in p.stdout
+
+
+def test_ok_doc_prints_no_next_step(tmp_path):
+    _write(tmp_path)
+    assert _run(["docs", "--stamp"], tmp_path).returncode == 0
+    p = _run(["docs"], tmp_path)
+    assert p.returncode == 0 and "next:" not in p.stdout, p.stdout
 
 
 def test_stale_stamp_without_file_hashes_still_names_the_covers(tmp_path):

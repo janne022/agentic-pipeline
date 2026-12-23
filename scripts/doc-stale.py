@@ -236,6 +236,15 @@ def stamp(path, root="."):
     return value, None
 
 
+#: What to do about each failing state before stamping.
+_NEXT_STEP = {
+    "STALE": "read it against the code",
+    "UNPINNED": "read it against the code",
+    "BROKEN": "point `covers:` at the files the text describes now",
+    "NOFILES": "add `covers:` naming the files the text describes",
+}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("paths", nargs="*", default=["docs"])
@@ -300,9 +309,10 @@ def main():
                     print(f"            changed: {changed}")
                 for missing in r.get("missing", []):
                     print(f"            missing: {missing}")
-                if r["state"] in ("STALE", "UNPINNED"):
+                if r["state"] in _NEXT_STEP:
                     root = "" if a.root == "." else f" --root {a.root}"
-                    print("            after reading it against the code: "
+                    print(f"            next: {_NEXT_STEP[r['state']]}; "
+                          "correct the text first, then stamp: "
                           f"uv run python scripts/doc-stale.py{root} --stamp {r['doc']}")
         if not a.stamp:
             print(f"\n{len(results)} doc(s), {bad} not ok.")

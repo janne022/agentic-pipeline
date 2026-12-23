@@ -478,7 +478,9 @@ run. No automatic reset of review history or inferred successful cleanup.
   who performed review; pre-existing success records are not independently
   revalidated on database open. `submit_release` never invokes its caller-supplied
   provider callback. Without `release: {enabled: true}` in `.apipe/pipeline.yaml`
-  (off by default) it refuses with `release_disabled`. With it, it requires release
+  (off by default) it merges nothing: an ineligible feature is refused with
+  `release_not_eligible` before `release_disabled` is checked, and an eligible one
+  is refused with `release_disabled`. With it, it requires release
   eligibility, a bound PR, the reviewed head, CI `SUCCESS`, traceability, an approval
   on that head by a reviewer name that never held a worker lease, and no open failure
   decision; it journals `RELEASE_MERGE_REQUESTED` (feature state `MERGING`) before

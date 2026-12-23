@@ -1,3 +1,5 @@
+> Historical record of the Pipeline 2.0 program: it is not updated and may not match the current code.
+
 # Bounded worker execution briefs
 
 ## Shared binding contract — every phase
