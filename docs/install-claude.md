@@ -512,10 +512,10 @@ install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
 
 The install also stops with exit 2 before its first write, also with `--force`,
-when a directory it needs is not one, cannot be read or is a link that leads
-nowhere (dangling, a loop, or one Windows cannot follow): `.claude`, its
-`agents` folder, `.apipe`, `.apipe/pipeline` (vendored gates only), `.github`,
-and `.github/workflows` (with a manifest only). The message names the path.
+when a directory it needs is not one or is a link that leads nowhere (dangling,
+a loop, or one Windows cannot follow): `.claude`, its `agents` folder, `.apipe`,
+`.apipe/pipeline` (vendored gates only), `.github`, and `.github/workflows`
+(with a manifest only). The message names the path.
 
 `.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
 again": an edited one is kept and named, `--force` replaces it.
