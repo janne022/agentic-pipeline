@@ -4,16 +4,14 @@ kind: reference
 title: agentic-pipeline system requirements specification
 status: current
 covers:
-  - src/agentic_pipeline/cli.py
   - src/agentic_pipeline/testing_contracts.py
   - src/agentic_pipeline/portable_ci.py
   - src/agentic_pipeline/landing.py
 file_hashes:
-  - 111a888212b9 src/agentic_pipeline/cli.py
   - 52cdc28eabae src/agentic_pipeline/landing.py
   - e6212c4dc7c8 src/agentic_pipeline/portable_ci.py
   - 858871306bd0 src/agentic_pipeline/testing_contracts.py
-fingerprint: sha256:e299a45ad7cb6ff23bf09eb1500499689055b25bdd98a63301e3bf1acde59c7c
+fingerprint: sha256:5e93ea6e536d7e52809e80e05fab85a8b9e5fc493b55476db8ebc2a25fc01907
 ---
 
 # agentic-pipeline system requirements specification
@@ -118,7 +116,7 @@ A requirement whose evidence cannot be read is a hold, never a pass.
 | Native Hermes adapter | `native_adapter.py` | Disposable native board lifecycle, shadow comparison, rollback, privacy and fault matrix. |
 | Portable CI | `portable_ci.py` | Stable read-only CI observation for an expected PR snapshot. |
 | CI/merge evidence | `ci_verdict.py`, `ci_wait.py`, `mergeauth.py`, `mergedecide.py`, `mergereview.py`, `mergeprovenance.py`, `mergerepo.py`, `landing.py` | Required-check, review, merge-decision, provenance and landing evidence. |
-| Local board | `local_board.py`, `local_board.html` | Loopback card creation and metadata editing. |
+| Local board | `local_board.py`, `local_board.html` | Loopback card creation, metadata and dependency editing, and three transition requests. |
 | Pipeline guard | `plugins/pipeline-guard/__init__.py` | Pure-local Hermes tool-call enforcement with fail-closed rules. |
 | Agent skills | `skills/`, `.apipe/skills-to-profiles.tsv`, `scripts/sync-skills.sh` | Process and testing contracts, profile installation and drift detection. |
 | Program governance | `docs/pipeline-v2/completion-ledger.json`, `contracts/`, `scripts/verify-p*.py` | Program obligations, milestone contracts and reproduced evidence. |
@@ -150,13 +148,13 @@ Every user-visible capability in this repository is listed here so that no featu
 | Scope-aware rename | `apipe refactor rename` | Implemented | FR-INT-002 |
 | Read-only MCP tools | `apipe-mcp` | Implemented | FR-INT-003 |
 | Durable feature/milestone controller | `apipe controller` | Partial: several authority and revision guarantees remain open | FR-CTL-001 to FR-CTL-020 |
-| QA, CI, release and landing governance | `apipe controller` | Partial: admission, review identity and landing target lack independent authority | FR-CTL-010 to FR-CTL-016 |
+| QA, CI, release and landing governance | `apipe controller` | Partial: review identity and landing target lack independent authority | FR-CTL-010 to FR-CTL-016 |
 | Risk routing, quotas and telemetry | `apipe controller` | Partial: routing authorization depends on the caller | FR-CTL-017 to FR-CTL-019 |
 | Acceptance contracts and executor | `apipe controller verify-milestone` | Implemented | FR-ACC-001 to FR-ACC-010 |
 | Cucumber/Playwright/PostgreSQL acceptance suite | `pnpm acceptance` | Implemented | FR-ACC-011, FR-ACC-012 |
 | Harness version inventory | `apipe harnesses` | Implemented | FR-HAR-001 |
 | OpenCode role-scoped adapter | `apipe opencode` | Implemented for `1.18.10` | FR-HAR-002 to FR-HAR-014 |
-| Codex and Claude probes | scripts | Partial: version/probe only | FR-HAR-013 |
+| Codex and Claude adapters and probes | `codex_adapter.py`, `claude_adapter.py`, scripts | Partial: see `apipe capabilities` | FR-HAR-013 |
 | Native Hermes adapter, shadow and rollback | `native_adapter.py`, verify scripts | Implemented pilot; no production activation | FR-NAT-001 to FR-NAT-005 |
 | Program completion ledger and contracts | `docs/pipeline-v2/`, `contracts/`, verify scripts | Implemented | FR-NAT-006, FR-NAT-007 |
 | Chaos, flake, escaped-defect and routing audits | `native_adapter.py`, P6 tests | Implemented | FR-NAT-008 |
@@ -223,7 +221,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | FR-CTL-012 | Review recording MUST reject self-review and worker review and MUST enforce a bounded substantive review budget. | Partial: name comparisons and budget accounting exist, but reviewer and author identities are caller-supplied. |
 | FR-CTL-013 | Repair and targeted verification MUST preserve the original reviewer and cited defects. | Partial: targeted verification compares two caller-supplied reviewer names rather than authenticating the recorded reviewer. |
 | FR-CTL-014 | Release evaluation MUST require matching contract version, head, CI, QA approval and PR snapshot. | Implemented |
-| FR-CTL-015 | Release submission MUST re-evaluate eligibility inside the transaction and MUST remain shadow/disabled by default. | Partial: eligibility is re-evaluated, but the Python API invokes a caller-supplied provider without an enforced shadow or cutover control. The CLI supplies a simulated acknowledgement. |
+| FR-CTL-015 | Release submission MUST re-evaluate eligibility inside the transaction and MUST remain shadow/disabled by default. | Implemented (#277): refused with `release_disabled` unless `release.enabled` is true, then merged through `merge-exec`; a caller-supplied provider is never called. |
 | FR-CTL-016 | Landing MUST be verified against the intended target tree; a provider merge acknowledgement alone MUST NOT mark landing verified. | Partial: readback checks the caller-selected branch, which is not bound to an independently configured target. |
 | FR-CTL-017 | Routing MUST apply the risk rubric, a locally authorized provider allowlist, quota ceilings and substantive-failure escalation. | Partial: the routing API accepts its allowlist from the caller, so it does not independently authorize provider or model choices. |
 | FR-CTL-018 | Status MUST report state, contract, milestones, CI, QA, counters, lease, missing requirements, next safe action and cost. | Implemented |
@@ -261,7 +259,7 @@ Every user-visible capability in this repository is listed here so that no featu
 | FR-HAR-010 | Self-review and reuse of the implementer session MUST be rejected. | Implemented |
 | FR-HAR-011 | Event normalization MUST fail closed on malformed lines or foreign session identity. | Implemented |
 | FR-HAR-012 | Capabilities MUST separate implemented, actually verified and unsupported operations. | Implemented |
-| FR-HAR-013 | Codex and Claude status MUST be reported as partial or unverified until a real disposable lifecycle passes. | Implemented reporting; delegation remains unverified. |
+| FR-HAR-013 | Codex and Claude status MUST be reported as partial or unverified until a real disposable lifecycle passes. | Implemented reporting: `apipe capabilities` reads the table in `portable-lifecycle-contract.md`. |
 | FR-HAR-014 | Role-scoped sessions MUST remain claims for controller validation, not authenticated completion. | Implemented |
 
 ### 5.6 Planning and specification
@@ -279,7 +277,7 @@ Tracked by issues #145 through #152, all closed. A closed issue does not make a 
 | FR-PLAN-007 | Security requirements MUST map to a pinned OWASP ASVS 5.0 catalog without implying certification. | Implemented (#148). |
 | FR-PLAN-008 | Implementation MUST be blocked until human product/visual approval and specification verification are recorded. | Implemented: dispatch needs an ACCEPTED spec verdict for schema version 2 contracts (#148), and product-direction approval for flagged UI work (#152). |
 | FR-PLAN-009 | An implementer MUST NOT modify protected tests, invariants or security thresholds; it MAY file a correction request. | Partial: protected set and correction requests (#149); equivalent-but-weaker assertions are not detected. |
-| FR-PLAN-010 | Contract changes MUST require independent approval, evidence invalidation and re-verification. | Partial: rebaseline invalidates evidence; approval is authenticated only with `approvals.require_signature`. |
+| FR-PLAN-010 | Contract changes MUST require independent approval, evidence invalidation and re-verification. | Partial: rebaseline invalidates evidence; the rebaseline approver is a caller-supplied string (`approvals.require_signature` covers only test corrections and review verdicts). |
 | FR-PLAN-011 | The system MUST expose a requirement-to-invariant-to-test-to-evidence ledger and report orphans and stale links. | Implemented (#150): `apipe trace`. |
 | FR-PLAN-012 | Failures MUST produce a bounded handoff with the failed invariant/case, output, files and prior attempts. | Implemented (#151). |
 | FR-PLAN-013 | Failure classification MUST distinguish product, oracle, infrastructure, flake and specification ambiguity. | Implemented (#151). |
@@ -292,7 +290,7 @@ Tracked by issues #145 through #152, all closed. A closed issue does not make a 
 | FR-BRD-001 | The board MUST bind to loopback only and MUST create a new database atomically, never overwrite one. | Implemented |
 | FR-BRD-002 | Requests MUST present the expected Host header; write requests MUST also present the same-origin header, a per-run token and JSON content. | Implemented |
 | FR-BRD-003 | Request bodies MUST be bounded and MUST contain exactly the allowed fields. | Implemented |
-| FR-BRD-004 | The board MUST only create draft features and edit card title or description; lifecycle transitions remain controller-owned. | Implemented |
+| FR-BRD-004 | The board MUST only create draft features and edit card title or description; lifecycle transitions remain controller-owned. | Partial: the board also edits dependencies and requests checkpoint, block and verification; the controller decides (`board.md`). |
 | FR-BRD-005 | The board projection MUST exclude lease identifiers and other state not needed for display. | Implemented |
 | FR-BRD-006 | Displayed CI and review values MUST be labelled recorded state, not verified evidence. | Implemented |
 
@@ -308,7 +306,7 @@ Tracked by issues #145 through #152, all closed. A closed issue does not make a 
 | FR-CI-006 | Merge evidence reads MUST be live and MUST name blocked outcomes instead of guessing. | Implemented |
 | FR-CI-007 | A merge decision MUST require exact-head required checks, a non-author review naming the head, a clean PR snapshot, a green ladder and the required PR body sections. | Implemented |
 | FR-CI-008 | Landing verification MUST confirm expected content and deletions on the intended target branch. | Partial: readback checks the requested branch, but the controller has no independently configured target. |
-| FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Partial: controller `submit_release` can invoke a caller-supplied provider without a cutover control. |
+| FR-CI-009 | Release and merge submission MUST remain shadow/disabled until an explicit owner-authorized cutover. | Implemented (#277): `release.enabled` in the manifest is the cutover switch; `merge-exec` needs `--confirm`. |
 | FR-CI-010 | No worker or board value may authorize review, merge or release. | Partial: controller review and CI inputs are caller-supplied and do not establish independent authority. |
 | FR-CI-011 | Merge execution MUST be idempotent, record provenance, and refuse a verdict whose reviewed head moved. | Implemented |
 | FR-CI-012 | Merge freshness and repair rules MUST refuse a stale or unrepaired candidate. | Implemented |
@@ -318,7 +316,7 @@ Tracked by issues #145 through #152, all closed. A closed issue does not make a 
 | ID | Requirement | Status |
 | --- | --- | --- |
 | FR-GOV-001 | Architecture and policy decisions MUST be recorded as decision records with key, status, scope and evidence. | Implemented |
-| FR-GOV-002 | Reference, feature and decision documents MUST declare covered files and a content fingerprint. | Implemented |
+| FR-GOV-002 | Reference, feature and decision documents MUST declare covered files and a content fingerprint. | Implemented; records (decisions, release notes, phase test and progress records) are exempt when they declare no `covers:`. |
 | FR-GOV-003 | Documentation checks MUST flag stale, broken, unpinned and template docs. | Implemented |
 | FR-GOV-004 | Markdown citations and table structure MUST be checked where the manifest enables the claims gate. | Implemented |
 | FR-GOV-005 | Writes to installed profile skills or plugins MUST be refused in favour of the manifest and sync mechanism. | Implemented |
@@ -407,22 +405,22 @@ Tracked by issues #145 through #152, all closed. A closed issue does not make a 
 
 ### 6.1 Command line
 
-The primary interface is `apipe` with `check`, `init`, `ci-template`, `board`, `harnesses`, `graph` (`build`, `query`, `view`), `decisions` (`list`, `get`, `set`, `index`, `check`), `deps scan`, `conventions`, `ux-report`, `impact`, `advise`, `probe facts`, `ci-verdict`, `ci-wait`, `merge-decision`, `merge-exec`, `controller`, `trace`, `run`, `architecture`, `opencode`, and `refactor rename` subcommands. Machine-readable commands SHOULD emit JSON.
+The primary interface is `apipe` with `check`, `init`, `ci-template`, `board`, `harnesses`, `graph` (`build`, `query`, `view`), `decisions` (`list`, `get`, `set`, `index`, `check`), `deps scan`, `conventions`, `ux-report`, `impact`, `advise`, `probe facts`, `ci-verdict`, `ci-wait`, `merge-decision`, `merge-exec`, `controller`, `trace`, `run`, `run-trace`, `architecture`, `opencode`, and `refactor rename` subcommands. Machine-readable commands SHOULD emit JSON.
 
-`refactor`, `opencode`, `agent`, `ext`, `flow`, `install` and `update` are dispatched before the top-level parser and therefore do not appear in `apipe --help`; their own help is authoritative. This is a presentation gap, not a capability gap.
+`refactor`, `opencode`, `run-trace`, `agent`, `ext`, `flow`, `install` and `update` are dispatched before the top-level parser and therefore do not appear in `apipe --help`; their own help is authoritative. This is a presentation gap, not a capability gap.
 
 ### 6.2 Local HTTP board
 
 - Bind address: `127.0.0.1`.
-- Read endpoints: `/`, `/api/cards`, `/api/cards/<feature>`.
-- Write endpoints: `POST /api/cards`, `POST /api/cards/<feature>`.
+- Read endpoints: `/`, `/widget`, `/api/widget`, `/api/cards`, `/api/cards/<feature>`, `/api/cards/<feature>/history`.
+- Write endpoints: `POST /api/cards`, `POST /api/cards/<feature>`, `POST /api/cards/<feature>/dependencies`, `POST /api/cards/<feature>/actions/checkpoint|block|request-verification`.
 - Required write headers: matching `Host`, matching `Origin`, `X-Board-Token`.
 - Errors are JSON with a stable code and recovery text.
 
 ### 6.3 Harness interfaces
 
 - OpenCode: `opencode serve` HTTP endpoints for session creation, prompting, status, messages and abort; `opencode run --format json` for event probes.
-- Codex: `codex_adapter.py`; no live delegation has been verified end to end.
+- Codex: `codex_adapter.py`; verified capabilities are listed in `portable-lifecycle-contract.md`.
 - Claude Code: `claude_adapter.py` drives headless `claude -p` (`portable-lifecycle-contract.md`).
 - Adapter receipts are claims and MUST be validated by the controller.
 
@@ -542,7 +540,7 @@ Identifiers MUST be stable and MUST NOT be reused after a rename. Evidence MUST 
 ## 10. Out of scope
 
 - Content or architecture of applications built with the pipeline, including .NET, PostgreSQL, Testcontainers or Playwright choices. The pipeline may verify those applications, but this SRS does not specify them.
-- Production dispatch, unattended merge authority or cutover without explicit owner approval. This is a policy boundary, not an enforced restriction on the controller's Python provider callback.
+- Production dispatch, unattended merge authority or cutover without explicit owner approval. The controller merges only when `release.enabled` is true.
 - Authenticated reviewer or specification-verifier provenance where the harness cannot provide it.
 - Authenticated CI when the adapter has no read-only provider credential.
 - Automatic migration of Hermes boards or historical records.

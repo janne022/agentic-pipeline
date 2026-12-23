@@ -80,7 +80,7 @@ The default ladder in this repository declares `lint` (the `doc-stale.py` check)
 ```bash
 uv sync
 uv run pytest -q                                   # default deterministic suite
-PYTHONPATH=src uv run pytest -q                    # the manifest's unit gate form
+PYTHONPATH=src uv run python tools/affected_tests.py run -- uv run pytest -q   # the unit gates run through this selector
 pnpm acceptance                                    # Cucumber BDD acceptance suite
 node --test tests/local_board.browser.test.cjs     # board browser test
 uv run python scripts/probe_opencode_integration.py --live --scratch <dir>
@@ -130,14 +130,14 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CTL-03 | Milestone DAG rejects cycles, unknown dependencies and uncovered requirements | `tests/v2/test_controller.py::test_milestone_dag_rejects_cycles_and_unknown_dependencies` | Contract approval fails. |
 | TC-CTL-04 | Lease is exclusive, path-alias aware and contended across processes | `tests/v2/test_controller.py::test_exclusive_canonical_worktree_leases_path_aliases_and_multiprocess_contention` | Second writer refused; only one canonical lease. |
 | TC-CTL-05 | Worker completion requests verification and rejects forged evidence | `tests/v2/test_controller.py::test_worker_completion_requests_independent_verification_and_rejects_forged_evidence` | Milestone not marked verified by the worker. |
-| TC-CTL-06 | Interruption preserves dirty work and cleans only owned resources | `tests/v2/test_controller.py::test_worker_interruption_recovery_preserves_dirty_work_and_cleans_only_owned_resources` | Candidate changes and history survive; nothing declared complete. |
+| TC-CTL-06 | Interruption preserves dirty work and reports unresolved resources | `tests/v2/test_controller.py::test_worker_interruption_recovery_preserves_dirty_work_and_reports_unresolved_resources` | Candidate changes and history survive; nothing declared complete. |
 | TC-CTL-07 | Durable outbox reconciles after a crash without duplicate handoff | `tests/v2/test_controller.py::test_durable_outbox_crash_reconciliation_and_native_shadow_bridge` | One reconciliation; no duplicate event. |
 | TC-CTL-08 | Pending exact-head CI is a nonconsuming wait | `tests/v2/test_p3_controller.py::test_ci_notification_is_nonconsuming_and_succeeding_ci_schedules_qa` | No review or repair budget spent while pending. |
 | TC-CTL-09 | A substantive defect gets one bounded repair and targeted approval | `tests/v2/test_p3_controller.py::test_substantive_defect_accounting_bounded_repair_and_targeted_approval` | Original reviewer and cited defects retained. |
 | TC-CTL-10 | Duplicate receipts and matching caller-provided worker/reviewer names are rejected | `tests/v2/test_p3_controller.py::test_duplicate_and_unauthorized_review_receipts_rejected` | Matching names are refused; this does not authenticate the reviewer or session. |
 | TC-CTL-11 | Visual or accessibility refusal blocks merge eligibility | `tests/v2/test_p3_controller.py::test_visual_and_accessibility_rejection_blocks_merge_eligibility` | Behavioral green does not overrule visual refusal. |
 | TC-CTL-12 | A stale reviewed head cannot pass the merge race | `tests/v2/test_p3_controller.py::test_stale_reviewed_head_refuses_merge_race` | Head mismatch blocks. |
-| TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release; this does not enforce a shadow or cutover control on the Python provider callback. |
+| TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release; this does not cover the `release.enabled` merge path. |
 | TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing requires readback; this does not establish an independently configured target branch. |
 | TC-CTL-15 | Risk routing, supplied provider allowlist, quota and escalation follow the rubric | `tests/v2/test_p4_controller.py` (all cases) | High risk overrides tier; quota yields checkpoint; timing does not escalate. The caller-supplied allowlist does not establish independent authorization. |
 | TC-CTL-16 | Status reports contract, milestones, CI, QA, counters, lease, gaps and next action | `tests/v2/test_p4_controller.py::test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_reqs_next_safe_action_cost` | All named fields present and truthful. |
@@ -333,12 +333,12 @@ The features landed with issues #145 through #152. The test files that cover the
 | --- | --- | --- |
 | FR-CLI-001 to FR-CLI-012 | TC-CLI-01 to TC-CLI-09 | Implemented and deterministic |
 | FR-EVD-001 to FR-EVD-006 | TC-EVD-01 to TC-EVD-05, TC-GOV-01 to TC-GOV-02 | Implemented and deterministic |
-| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, CI admission, review identity, targeted reviewer, release cutover, landing target and routing authorization remain partial. |
+| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, review identity, targeted reviewer, landing target and routing authorization remain partial. |
 | FR-ACC-001 to FR-ACC-012 | TC-ACC-01 to TC-ACC-10 | Implemented; FR-ACC-006 partial approval identity; suite is opt-in |
 | FR-HAR-001 to FR-HAR-014 | TC-HAR-01 to TC-HAR-12 | Implemented for OpenCode `1.18.10`; live lifecycle probe evidence retained outside the repository |
 | FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 | See section 5.8 and the SRS status of each requirement |
-| FR-BRD-001 to FR-BRD-006 | TC-BRD-01 to TC-BRD-06 | Implemented; browser case opt-in |
-| FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Readback and decision coverage exists; intended landing target and controller authorization remain partial. The controller's Python provider callback has no enforced cutover control. |
+| FR-BRD-001 to FR-BRD-006 | TC-BRD-01 to TC-BRD-06 | Implemented; the browser case runs in the `e2e` gate |
+| FR-CI-001 to FR-CI-012 | TC-CI-01 to TC-CI-10 | Readback and decision coverage exists; intended landing target and controller authorization remain partial. |
 | FR-GOV-001 to FR-GOV-006 | TC-GOV-01 to TC-GOV-05 | Implemented and deterministic |
 | FR-GEN-001 to FR-GEN-006 | TC-GEN-01 to TC-GEN-06 | Implemented and deterministic |
 | FR-ADV-001 to FR-ADV-005 | TC-ADV-01 to TC-ADV-06 | Implemented; FR-ADV-001 Partial on Windows path normalisation |
@@ -347,9 +347,9 @@ The features landed with issues #145 through #152. The test files that cover the
 | FR-NAT-001 to FR-NAT-009 | TC-NAT-01 to TC-NAT-10 | Implemented pilot; production activation disabled |
 | FR-GRD-001 to FR-GRD-004 | TC-GRD-01 to TC-GRD-06 | Implemented; FR-GRD-002 Partial on Windows drive-letter paths |
 | FR-MNT-001 to FR-MNT-003 | TC-MNT-01 to TC-MNT-03 | Implemented except FR-MNT-001 Partial |
-| NFR-SEC-001 to NFR-SEC-008 | NC-02 to NC-15, NC-22, TC-BRD-02, TC-CI-02, TC-GRD-06 | NFR-SEC-001 and NFR-SEC-002 are partial; NFR-SEC-006 is proposed. |
+| NFR-SEC-001 to NFR-SEC-008 | NC-02 to NC-15, NC-22, TC-BRD-02, TC-CI-02, TC-GRD-06 | NFR-SEC-001 and NFR-SEC-002 are partial |
 | NFR-REL-001 to NFR-REL-005 | NC-09, NC-10, NC-24, TC-CTL-06, TC-CTL-07, TC-NAT-04 | Implemented for controller; harness recovery partial |
-| NFR-AUD-001 to NFR-AUD-004 | TC-CTL-01, TC-CTL-16, TC-CI-09, TC-NAT-09 | Implemented except NFR-AUD-003 proposed |
+| NFR-AUD-001 to NFR-AUD-004 | TC-CTL-01, TC-CTL-16, TC-CI-09, TC-NAT-09 | Implemented |
 | NFR-PORT-001 to NFR-PORT-002 | CI full suite on Linux; targeted Windows suites; TC-ADV-04 | Partial: Linux authoritative; see host-sensitive gaps below |
 | NFR-COMP-001 to NFR-COMP-003 | TC-HAR-01, TC-HAR-12, TC-GEN-03 | Implemented |
 | NFR-PERF-001 | TC-CLI-04 timeouts | Implemented; no numeric SLA |
@@ -373,9 +373,9 @@ The features landed with issues #145 through #152. The test files that cover the
 | INV-009 | Adapter receipts untrusted; provenance refused | NC-14, NC-15 |
 | INV-010 | Evidence must be measured | NC-03, NC-05 |
 | INV-011 | No auto-migration or live-board mutation | TC-BRD-05; SRS FR-CTL-020 |
-| INV-012 | Human product checkpoint | TC-PLAN-12 (proposed) |
-| INV-013 | Requirement-to-evidence ledger | TC-PLAN-10 (proposed) |
-| INV-014 | Independent spec verification | TC-PLAN-06 (proposed) |
+| INV-012 | Human product checkpoint | TC-PLAN-12 |
+| INV-013 | Requirement-to-evidence ledger | TC-PLAN-10 |
+| INV-014 | Independent spec verification | TC-PLAN-06 |
 | INV-015 | Read-only surfaces cannot write | TC-ADV-01 to TC-ADV-06, TC-INT-05, TC-MNT-02 |
 | INV-016 | Advisory output cannot change gates or exit codes | TC-ADV-01, TC-ADV-02, NC-21 |
 | INV-017 | Rename is dry-run, unambiguous and self-verifying | TC-INT-02 to TC-INT-04, NC-18, NC-28 |
@@ -424,7 +424,7 @@ The features landed with issues #145 through #152. The test files that cover the
 | --- | --- | --- | --- | --- |
 | OpenCode | Only `1.18.10` accepted; others refused before session | `tests/test_opencode_adapter.py`, `tests/test_opencode_integration_probe.py` | Disposable probe passed twice on 2026-11-04; evidence retained outside the repository | Implementer/reviewer role config, native session mapping, untrusted receipts; reviewer provenance refused |
 | Native Hermes | Public runtime API and isolated interpreter | `tests/v2/test_p5_native_adapter.py`, `test_p6_program_audit.py` | Disposable board, shadow, rollback and fault matrix verified in candidate | Pilot/shadow only; no production activation |
-| Codex | `codex_adapter.py`; version reported | `tests/test_codex_delegation_probe.py`, `tests/test_codex_app_server_probe.py` | Delegation remains unverified | Version and probe behaviour only |
+| Codex | `codex_adapter.py`; version reported | `tests/test_codex_adapter.py`, `tests/test_codex_delegation_probe.py`, `tests/test_codex_app_server_probe.py` | See `portable-lifecycle-contract.md` | What that contract records |
 | Claude Code | `claude_adapter.py`; version checked | `tests/test_claude_adapter.py`, `tests/test_claude_delegation_probe.py` | One live probe, `portable-lifecycle-contract.md` | What that contract records |
 | Local board | Not a harness | `tests/test_local_board.py`, `local_board.browser.test.cjs` | Local only | Card creation/editing, not lifecycle authority |
 
@@ -434,7 +434,6 @@ The features landed with issues #145 through #152. The test files that cover the
 | --- | --- | --- |
 | Authenticated reviewer/spec-verifier provenance | OpenCode reviewer receipts are refused, but controller review entry points accept caller-supplied names; independent review cannot be machine-proven | Keep the adapter refusal and do not treat controller names as authenticated review. Tracked by #148 and related work. |
 | Model routing authorization | The routing API accepts the effective allowlist from its caller, which can expand the permitted provider and model set | Marked Partial in the SRS (FR-CTL-017); independent policy authority is tracked by #145. |
-| Controller release cutover | `submit_release` invokes a caller-supplied Python provider callback without an enforced shadow mode or owner-authorized cutover; | Marked Partial in the SRS (FR-CTL-015, FR-CI-009). Do not treat the CLI simulation or transaction test as proof that Python callbacks cannot cause real side effects. |
 | Landing target authority | Readback verifies the caller-selected branch against the merged PR, but the controller does not bind it to an independently configured intended target | Marked Partial in the SRS (FR-CTL-016, FR-CI-008, INV-005); do not treat it as release authority. |
 | Revision and targeted reviewer enforcement | Some transitions accept no expected revision; targeted verification compares caller-supplied reviewer names | Marked Partial in the SRS (FR-CTL-002, FR-CTL-013); do not infer concurrency or reviewer identity guarantees from the narrower tests. |
 | Rebaseline approval identity | Approval is a caller-supplied string | Marked Partial (FR-ACC-006); independent approval is proposed. |
@@ -445,14 +444,13 @@ The features landed with issues #145 through #152. The test files that cover the
 | `conventions` on Windows paths | Nested service detection returned `web\\api` instead of `web` in local tests | FR-ADV-001 is Partial; POSIX behaviour is the verified path. |
 | P5/P6 teardown on Windows | SQLite files remain locked when the temp directory is removed | The lifecycle assertions run; only cleanup errors. Linux CI is authoritative. |
 | Program freeze hash on a CRLF checkout | `delivery.feature` hashes differently from the frozen LF digest | Freeze/contract checks must run on the authoritative checkout; do not restamp to silence it. |
-| Acceptance/browser suites | Opt-in, not part of the default ladder | Report them as separate evidence; do not imply the default `unit` gate ran them. |
+| Acceptance suite | Opt-in, not part of the default ladder; the browser tests run in the `e2e` gate | Report acceptance as separate evidence; do not imply the `unit` gate ran it. |
 | Live probe side effects | Normal OpenCode sessions remain in the invoking account | Scratch directories are outside repositories; probe does not mutate the board or repo. |
 | No numeric performance SLA | Timeouts exist; throughput/latency are not specified | Do not claim performance compliance. |
-| No security certification | ASVS mapping is proposed, not certification | No certification or penetration-test claim. |
+| No security certification | The ASVS mapping is not certification | No certification or penetration-test claim. |
 | Comment budget is not in the ladder | The script and tests exist, but `.apipe/pipeline.yaml` and the generated workflow do not run it | Marked Partial (FR-MNT-001); do not cite it as a CI gate. |
-| `refactor` and `opencode` are not in `apipe --help` | Both are special-cased before the parser | Use their own help; this is a presentation gap, not a missing capability. |
+| Some commands are not in `apipe --help` | `refactor`, `opencode`, `run-trace`, `agent`, `ext`, `flow`, `install` and `update` are dispatched before the parser | Use their own help; this is a presentation gap, not a missing capability. |
 | Native adapter is not production-activated | Only disposable/shadow/pilot evidence exists | Marked pilot only (FR-NAT-005); cutover requires owner authorization. |
-| Codex and Claude delegation are unverified | Only version and probe behaviour are tested | No portable adapter or authenticated delegation claim. |
 | Skill sync needs a profile root | One sync case may skip when no profile tree is installed | Record the skip; do not report it as a pass on drift. |
 | Operator scripts are outside `apipe` | `comment-budget.py`, `stuck-card-monitor.py`, `ci-wait-tick.py` are invoked directly | Name the script and its exit code when reporting evidence. |
 

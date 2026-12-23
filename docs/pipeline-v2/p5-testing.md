@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-p5-testing
-kind: reference
-title: "P5 candidate testing contract and reproduction — native lifecycle, adversarial pilots and rehearsed rollback"
-status: current
-covers:
-  - tests/v2/test_p5_native_adapter.py
-file_hashes:
-  - 3a8a834312a8 tests/v2/test_p5_native_adapter.py
-fingerprint: sha256:89b31d9f457984ccc84c4b90017bb52f3a0ad9cd29677653ce17c56a948f41c0
----
-
 # P5 candidate testing contract and reproduction — native lifecycle, adversarial pilots and rehearsed rollback
 
 Status: P5 bootstrap milestone gate satisfied at candidate level; NOT whole-program delivery, PR publication, CI or independent QA. No live runtime or cross-profile installation was performed.

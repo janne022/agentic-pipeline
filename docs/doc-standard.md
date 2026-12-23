@@ -9,9 +9,9 @@ covers:
   - docs/_template.md
 file_hashes:
   - 29481a7bf71f docs/_template.md
-  - 33346d3e0026 scripts/doc-stale.py
-  - cd440ed7148b tests/test_doc_stale.py
-fingerprint: sha256:dece785a3d73fccb132d0927bc01011a76be95aa28d45352fd1b62da62b652c5
+  - b107d013b9b2 scripts/doc-stale.py
+  - 139b7f94eaaa tests/test_doc_stale.py
+fingerprint: sha256:fa632a2d61c357f37544a1b26fb81f9135f88e359bcabdda049812b38a8f75a4
 ---
 
 # Feature documentation standard
@@ -90,7 +90,7 @@ review. A path that is neither a directory nor a `.md` file is an error.
 | `UNPINNED` | no fingerprint yet — run `--stamp` |
 | `BROKEN` | a covered file does not exist (renamed or deleted) |
 | `NOFILES` | declares no `covers:` — a doc that cannot be checked |
-| `exempt` | a decision record under `docs/decisions/`; not checked |
+| `exempt` | a record of the past with no `covers:`: `docs/decisions/`, `docs/releases/`, and the `docs/pipeline-v2/` phase test (`p<n>-testing.md`) and progress records; not checked |
 | `template` | not a doc: `docs/_template.md`, or a doc whose `covers:` are still placeholders. Never checked, never stamped |
 
 Four properties, each covered by a test in `tests/test_doc_stale.py`:

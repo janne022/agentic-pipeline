@@ -132,8 +132,9 @@ such endpoint (unknown actions return 404) and no such button; tests assert
 both. These stay with the trusted roles in the controller.
 
 The browser tests (`node --test tests/local_board.browser.test.cjs`, run in
-CI by the `e2e` gate) do not yet exercise these buttons; the Python tests in
-`tests/test_local_board.py` cover each action.
+CI by the `e2e` gate) click each of the three buttons and check that the
+journal records `human-board`; the Python tests in `tests/test_local_board.py`
+cover each action.
 
 ## Stop and restart
 

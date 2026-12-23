@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-p3-testing
-kind: reference
-title: "P3 candidate testing contract and reproduction — substantive QA accounting and exact-head release governor"
-status: current
-covers:
-  - tests/v2/test_p3_controller.py
-file_hashes:
-  - 6fbef4994421 tests/v2/test_p3_controller.py
-fingerprint: sha256:05322b42c7e0ce41fb1f3e02e3f841cb623aeb28e2c49c236cdd84d3f44d63d7
----
-
 # P3 candidate testing contract and reproduction — substantive QA accounting and exact-head release governor
 
 Status: P3 bootstrap milestone gate satisfied at candidate level; NOT whole-program delivery, PR publication, CI or independent QA. No live runtime or cross-profile installation was performed.

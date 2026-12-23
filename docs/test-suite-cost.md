@@ -5,15 +5,9 @@ title: Test-suite cost measurements and the focused local test command
 status: current
 covers:
   - tests/conftest.py
-  - tests/graph_fixture/test_graph_reference_scan_cost.py
-  - tests/test_e2e_cleanup_paths.py
-  - tests/test_merge_freshness.py
 file_hashes:
   - 3dbb52d05464 tests/conftest.py
-  - 4570ece747bc tests/graph_fixture/test_graph_reference_scan_cost.py
-  - 642a2866d293 tests/test_e2e_cleanup_paths.py
-  - 3b2ba35fc630 tests/test_merge_freshness.py
-fingerprint: sha256:9e1281c26bc43c8509b3bfd6bc3cb6e972a634326f1d5bc4730e6a198a0ca67d
+fingerprint: sha256:a4e7bc76b2c444b9fa4e8468f1c9596cbd39e258e3c78a6474512c1bd52e36d7
 ---
 
 A consolidated record of the test-suite timing measurements taken for issue #128

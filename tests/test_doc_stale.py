@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 _SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 _TOOL = _SCRIPTS / "doc-stale.py"
 _REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -225,6 +227,28 @@ def test_decisions_dir_elsewhere_is_not_exempt(tmp_path):
         d.parent.mkdir(parents=True)
         d.write_text("---\ndoc_id: x\n---\n\n# X\n")
         assert ds.check_doc(d, str(tmp_path))["state"] == "NOFILES"
+
+
+@pytest.mark.parametrize("rel", [
+    "releases/v1.0.0.md", "pipeline-v2/p3-testing.md", "pipeline-v2/progress.md"])
+def test_record_of_the_past_is_exempt_only_without_covers(tmp_path, rel):
+    d = tmp_path / "docs" / rel
+    d.parent.mkdir(parents=True)
+    d.write_text("# Record\n")
+    assert ds.check_doc(d, str(tmp_path))["state"] == "exempt"
+    assert ds.check_doc(d, str(tmp_path / "docs"))["state"] == "exempt"
+    d.write_text(DOC)  # declares covers: src/demo.py, which does not exist
+    assert ds.check_doc(d, str(tmp_path))["state"] == "BROKEN"
+
+
+@pytest.mark.parametrize("rel", [
+    "release.md", "releases.md", "pipeline-v2/program.md", "pipeline-v2/operator-runbook.md",
+    "progress.md", "guide/releases/x.md", "other/pipeline-v2/progress.md"])
+def test_documents_that_look_like_records_are_not_exempt(tmp_path, rel):
+    d = tmp_path / "docs" / rel
+    d.parent.mkdir(parents=True)
+    d.write_text("# Not a record\n")
+    assert ds.check_doc(d, str(tmp_path))["state"] == "NOFILES"
 
 
 def test_cli_drift_fails_and_restamp_passes(tmp_path):

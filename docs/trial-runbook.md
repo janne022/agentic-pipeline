@@ -46,7 +46,7 @@ to `apipe run` (#275, #666), described after the table.
 | Merge | `merge-decision` and `merge-exec --confirm`, run by hand |
 | `verify-milestone` | on Linux the CLI wires in the `ProcessSupervisor` and runs the command in its own session and process group with a scrubbed environment (no `APIPE_LEASE*`, `APIPE_WORKER*`, token, secret, credential, password or API-key variables); the journal records pgid, sid and env names. On Windows and macOS it is still refused with `verification_supervision_unsupported`: do not work around it, take milestone evidence from the target's CI (#276). |
 | `submit-release` | refused with `release_disabled` unless `release.enabled: true` (#277); then it merges through `merge-exec`. |
-| Approver and verifier names | plain strings, not authenticated (#279). The controller catches self-approval by name, not a caller who lies. |
+| Approver and verifier names | plain strings (#279); only `approvals.require_signature` authenticates them, for test corrections and review verdicts. The controller catches self-approval by name, not a caller who lies. |
 
 Say plainly in every trace note when you did something by hand that a station
 should have done; that is the point of the trial.

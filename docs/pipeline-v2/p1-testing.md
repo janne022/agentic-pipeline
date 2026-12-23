@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-p1-testing
-kind: reference
-title: "P1 candidate testing contract and reproduction"
-status: current
-covers:
-  - tests/v2/test_acceptance_executor.py
-file_hashes:
-  - 28f35b6c755e tests/v2/test_acceptance_executor.py
-fingerprint: sha256:e49c4bcbfadf73f74aab591e94063805ff48fd4a4c7fee9386d6924fd778c2fb
----
-
 # P1 candidate testing contract and reproduction
 
 Status: P1 bootstrap milestone gate satisfied at candidate level; NOT whole-program delivery, PR publication, CI or independent QA. No live runtime or cross-profile installation was performed.

@@ -30,8 +30,9 @@ Statuses:
     UNPINNED no fingerprint yet -- run --stamp
     BROKEN   a covered file does not exist (renamed or deleted)
     NOFILES  declares no `covers:` -- nothing to check, which is a doc bug
-    exempt   a decision record (docs/decisions/*.md): it records a choice, not code, so
-             it has no `covers:` and nothing to go stale.
+    exempt   a record of the past (docs/decisions/*.md, docs/releases/*.md and the
+             docs/pipeline-v2 phase test and progress records) with no `covers:`: it
+             says what was chosen or measured then, so no later change makes it stale.
     template not a doc: the template itself, or a doc whose `covers:` are still
              placeholders. Never checked, never stamped -- see _is_template.
 
@@ -162,12 +163,14 @@ def _is_template(path, fm):
     return any("<" in c for c in _covers(fm))
 
 
-def _is_decision_record(path, root="."):
-    """Is this file directly under <root>/docs/decisions/ (or <root>/decisions/
-    when root is the docs directory itself)?"""
-    rel = os.path.relpath(path, root)
-    parts = os.path.normpath(rel).replace("\\", "/").split("/")
-    return parts[:-1] in (["docs", "decisions"], ["decisions"])
+# Below docs/. By path, not by a front-matter key: a document cannot exempt itself.
+_RECORD = re.compile(r"(decisions|releases)/[^/]+|pipeline-v2/(p\d+-testing|progress)\.md")
+
+
+def _is_record(path, root="."):
+    """Is this a record of the past? <root> may be the repository or docs/ itself."""
+    rel = os.path.normpath(os.path.relpath(path, root)).replace("\\", "/")
+    return bool(_RECORD.fullmatch(rel.removeprefix("docs/")))
 
 
 def _read(path):
@@ -183,8 +186,8 @@ def check_doc(path, root="."):
     if _is_template(path, fm):
         return {"doc": rel, "state": "template", "why": "template, not a doc"}
 
-    if _is_decision_record(path, root) and not _covers(fm):
-        return {"doc": rel, "state": "exempt", "why": "decision record, no `covers:`"}
+    if _is_record(path, root) and not _covers(fm):
+        return {"doc": rel, "state": "exempt", "why": "record of the past, no `covers:`"}
 
     covers = _covers(fm)
     if not covers:

@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-p2-testing
-kind: reference
-title: "P2 candidate testing contract and reproduction — durable controller, leases, and milestone recovery"
-status: current
-covers:
-  - tests/v2/test_controller.py
-file_hashes:
-  - 47cb80e77f0a tests/v2/test_controller.py
-fingerprint: sha256:73186393cefd22a180624caaf3004b44ee847c9649bd41c5e774c4d0782a2488
----
-
 # P2 candidate testing contract and reproduction — durable controller, leases, and milestone recovery
 
 Status: P2 bootstrap milestone gate satisfied at candidate level; NOT whole-program delivery, PR publication, CI or independent QA. No live runtime or cross-profile installation was performed.

@@ -1,15 +1,3 @@
----
-doc_id: pipeline-v2-p4-testing
-kind: reference
-title: "P4 candidate testing contract and reproduction — risk-aware Codex routing and verified-outcome telemetry"
-status: current
-covers:
-  - tests/v2/test_p4_controller.py
-file_hashes:
-  - 9ded8e3c5adf tests/v2/test_p4_controller.py
-fingerprint: sha256:294c1408920ca36d09ec60295efe3a272e3da241e390bd73371b477b1d65d245
----
-
 # P4 candidate testing contract and reproduction — risk-aware Codex routing and verified-outcome telemetry
 
 Status: P4 bootstrap milestone gate satisfied at candidate level; NOT whole-program delivery, PR publication, CI or independent QA. No live runtime or cross-profile installation was performed.

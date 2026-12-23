@@ -67,7 +67,7 @@ Defaults N=2 (`HandoffConfig.max_source_repair_attempts`, D5) and E=1
 - `budget_exhausted` and `decision_required` set the milestone to
   `BLOCKED_EXTERNAL` and refuse leases (`failure_decision_open`). Only
   `resolve_failure_decision` (decider must not be a worker or the recorder; the
-  name is not authenticated, as with test corrections) requeues it and restarts
+  name is not authenticated) requeues it and restarts
   the product budget. Earlier attempts stay in the ledger.
 - `test_correction_required` refuses `acquire_lease` for the milestone, so an
   implementer cannot retry by rewriting the test. The oracle is cleared only
