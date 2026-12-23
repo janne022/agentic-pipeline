@@ -187,6 +187,24 @@ def test_a_write_that_fails_halfway_names_the_path_and_what_was_written(
     assert not (target / not_done).exists()
 
 
+def test_the_failure_message_does_not_name_a_file_that_was_kept(target, capsys, monkeypatch):
+    proposal = target / ".apipe" / "pipeline.yaml.proposed"
+    proposal.parent.mkdir()
+    proposal.write_bytes(b"mine\n")
+    real = Path.write_text
+
+    def write_text(self, *args, **kwargs):
+        if self.name == "station.json":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    assert install(target) == 2
+    written = capsys.readouterr().err.split("already written: ", 1)[1]
+    assert "AGENTS.md" in written and "pipeline.yaml.proposed" not in written
+    assert proposal.read_bytes() == b"mine\n"
+
+
 # --- requirement 3: line endings --------------------------------------------------------
 
 OLD_BLOCK = f"{BEGIN}\nold rules\n{END}\n"

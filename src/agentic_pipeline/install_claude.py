@@ -1331,8 +1331,11 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
                     workflow_path.parent.mkdir(parents=True, exist_ok=True)
                     workflow_path.write_text(workflow, encoding="utf-8")
     else:
-        with writes(".apipe/pipeline.yaml.proposed"):
-            proposed, written = write_manifest_proposal(target, force=force, dry_run=dry_run)
+        if not dry_run and proposal_would_write(target, force=force):
+            with writes(".apipe/pipeline.yaml.proposed"):
+                proposed, written = write_manifest_proposal(target, force=force)
+        else:  # nothing to write: only say whether the file was kept
+            proposed, written = write_manifest_proposal(target, force=force, dry_run=True)
         if not written:
             print(kept_note(target, proposed, "apipe install claude"))
         else:
