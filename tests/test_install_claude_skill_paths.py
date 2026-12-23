@@ -448,13 +448,16 @@ def test_a_directory_the_install_does_not_need_does_not_stop_it(target, capsys):
     assert install(target) == 0, capsys.readouterr().err
 
 
-# Design files: the same check as the skills, at the file and at its parents.
+# Design files: a link that works is followed; what cannot be used is kept and named.
 DESIGN_POINTS = {
     "agent": f"{AGENTS}/designer.md",
     "vendored": VENDORED_MD,
     "parent": f"{SKILLS}/impeccable",
     "skill-md": f"{SKILLS}/impeccable/SKILL.md",
 }
+SCRIPT = f"{SKILLS}/impeccable/scripts/impeccable"
+INCOMPLETE = "design workflow incomplete"
+WSL_LINK = "a link that leads nowhere"
 
 
 def accept_the_manifest(target: Path) -> None:
@@ -477,13 +480,16 @@ def assert_kept_and_clean(target: Path, capsys, named: str, what: str, tag: int)
         assert os.lstat(target / named).st_reparse_tag == tag
     code = doctor(target)
     out = capsys.readouterr().out
-    assert code == 0, out
     assert f"note: kept {named}, which is {what}; design files" in out
+    if SCRIPT.startswith(named + "/"):  # the hooks have nothing to run
+        assert code == 1 and INCOMPLETE in out, out
+    else:
+        assert code == 0, out
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows reparse points")
 @pytest.mark.parametrize("point_at", DESIGN_POINTS)
-@pytest.mark.parametrize("point, what", [(LX_SYMLINK, "a link"), (APP_EXEC_LINK, "not readable")],
+@pytest.mark.parametrize("point, what", [(LX_SYMLINK, WSL_LINK), (APP_EXEC_LINK, "not readable")],
                          ids=["wsl-symlink", "unreadable"])
 def test_a_reparse_point_at_a_design_path_is_kept(target, capsys, point, what, point_at):
     """Before the first design install of a target."""
@@ -505,7 +511,7 @@ def test_a_wsl_symlink_over_an_installed_design_file_is_kept(target, capsys, poi
     assert install(target, "--design") == 0
     remove(target / rel)
     reparse_point(target / rel, *LX_SYMLINK)
-    assert_kept_and_clean(target, capsys, rel, "a link", LX_SYMLINK[0])
+    assert_kept_and_clean(target, capsys, rel, WSL_LINK, LX_SYMLINK[0])
 
 
 @pytest.mark.parametrize("make, rel, what", [
@@ -539,3 +545,119 @@ def test_an_unreadable_design_file_is_kept(target, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert code == 0, out
     assert f"note: kept {VENDORED_MD}, which is not readable; design" in out
+
+
+# Design files behind a link that works: written, compared and checked through it, as before.
+LINKED = {
+    "claude": ".claude",
+    "skills": SKILLS,
+    "one-skill": f"{SKILLS}/impeccable",
+}
+STALE = f"{SKILLS}/impeccable/SKILL.md"
+
+
+def has_impeccable_hooks(target: Path) -> bool:
+    text = (target / ".claude" / "settings.json").read_text(encoding="utf-8")
+    return install_claude.IMPECCABLE_MARK in text
+
+
+@pytest.mark.parametrize("linker", [link, junction], ids=["symlink", "junction"])
+@pytest.mark.parametrize("linked", LINKED)
+def test_the_design_workflow_is_installed_and_updated_through_a_working_link(
+        target, outside, capsys, linked, linker):
+    at = target / LINKED[linked]
+    if linker is link:
+        link(at, outside, folder=True)
+    else:
+        junction(at, outside)
+    files = install_claude.design_files()
+
+    assert install(target, "--design") == 0
+    out = capsys.readouterr().out
+    assert [r for r in files if not (target / r).is_file()] == []
+    assert has_impeccable_hooks(target)
+    assert "design files there" not in out and INCOMPLETE not in out
+
+    accept_the_manifest(target)
+    assert install(target, "--design") == 0
+    capsys.readouterr()
+    assert install(target, "--design") == 0
+    assert "unchanged design workflow files" in capsys.readouterr().out
+    assert doctor(target) == 0, capsys.readouterr().out
+
+    shipped = (target / STALE).read_bytes()
+    (target / STALE).write_bytes(b"stale\n")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert f"finding: design file differs: {STALE}" in capsys.readouterr().out
+    assert install(target, "--design") == 1
+    assert f"conflict: {STALE} differs" in capsys.readouterr().err
+    assert install(target, "--design", "--force") == 0
+    assert (target / STALE).read_bytes() == shipped
+    assert doctor(target) == 0, capsys.readouterr().out
+
+
+UNUSABLE = {
+    "dangling-skill": (lambda t, o: link(t / SKILLS / "impeccable", o / "gone", folder=True),
+                       f"{SKILLS}/impeccable"),
+    "dangling-junction": (lambda t, o: dangling_junction(t / SKILLS / "impeccable", o / "gone"),
+                          f"{SKILLS}/impeccable"),
+    "dangling-script": (lambda t, o: link(t / SCRIPT, o / "created"), SCRIPT),
+    "folder-as-script": (lambda t, o: (t / SCRIPT).mkdir(parents=True), SCRIPT),
+    "file-as-scripts": (lambda t, o: file_at(t / os.path.dirname(SCRIPT)), os.path.dirname(SCRIPT)),
+}
+
+
+@pytest.mark.parametrize("shape", UNUSABLE)
+def test_no_impeccable_hooks_without_their_script(target, outside, capsys, shape):
+    make, named = UNUSABLE[shape]
+    make(target, outside)
+    before = tree(outside)
+    for extra in ((), ("--force",)):
+        assert install(target, "--design", *extra) == 0
+        out = capsys.readouterr().out
+        assert f"note: kept {named}, which is " in out
+        assert INCOMPLETE in out and "impeccable hooks)" not in out
+        assert not has_impeccable_hooks(target)
+    accept_the_manifest(target)
+    assert install(target, "--design") == 0
+    capsys.readouterr()
+    assert doctor(target) == 1
+    findings = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("finding:")]
+    assert len(findings) == 1 and INCOMPLETE in findings[0], findings
+    assert tree(outside) == before
+
+
+def test_installed_impeccable_hooks_stay_and_the_doctor_reports_a_lost_script(target, capsys):
+    assert install(target, "--design") == 0
+    accept_the_manifest(target)
+    assert install(target, "--design") == 0
+    remove(target / SCRIPT)
+    (target / SCRIPT).mkdir()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert INCOMPLETE in capsys.readouterr().out
+    assert install(target, "--design") == 0
+    assert INCOMPLETE in capsys.readouterr().out
+    assert has_impeccable_hooks(target)
+
+
+def test_the_doctor_names_a_role_file_it_cannot_read(target, monkeypatch, capsys):
+    assert install(target) == 0
+    accept_the_manifest(target)
+    assert install(target) == 0
+    mine = target.resolve() / AGENTS / "mine.md"
+    file_at(mine, b"---\ntools: mcp__gone__tool\n---\n")
+    real = Path.read_bytes
+
+    def read(self: Path) -> bytes:
+        if self == mine:
+            raise PermissionError("locked")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    capsys.readouterr()
+    code = doctor(target)
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert any(ln.startswith("note:") and "mine.md" in ln for ln in out.splitlines()), out
