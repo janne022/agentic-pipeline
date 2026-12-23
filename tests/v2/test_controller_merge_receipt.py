@@ -384,6 +384,7 @@ def _apipe_run(tmp_path, monkeypatch, ctrl, run, capsys):
     monkeypatch.setattr(belt.agent_render, "validate", lambda *_: {"missing": [], "misconfigured": [], "unknown": []})
     monkeypatch.setattr(belt.agent_render, "accept_base_roles", lambda project, report, base: report)
     monkeypatch.setitem(belt.ADAPTERS, "claude", factory)
+    monkeypatch.setattr(belt.ci_events, "start_gh", None)  # no real `gh event listen`
     capsys.readouterr()
     code = cli.main(["run", "--feature", FID, "--harness", "claude", "--db", str(tmp_path / "c.db"), "--json"])
     return code, json.loads(capsys.readouterr().out)

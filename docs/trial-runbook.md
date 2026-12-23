@@ -71,7 +71,30 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   you do not clear it by hand. Stay in the foreground, or under `tmux`/`screen`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
-  least one hour). Set the worker wait for the longest milestone you expect.
+  least one hour). Set the worker wait for the longest milestone you expect. Both
+  limits are elapsed time on a monotonic clock, however long each read takes; a
+  wait can end one read after its limit. On Linux that clock stands still while
+  the machine is suspended. `apipe run` needs Linux, so on a Windows PC it runs
+  under WSL; whether a sleeping Windows PC stops that clock in the same way has
+  not been observed.
+- **How the CI wait works (#795).** The belt starts
+  `gh event listen --follow` for the pull request (check suite completed, PR state
+  changed, head changed) and reads CI once the listener has said it is attached.
+  It then reads again when the listener writes anything, at most once in 10 s,
+  and without an event after 5 minutes. Events only wake the belt: it takes
+  results from the same read as before. Events are not replayed, so after a lost
+  connection or a sleeping PC the 5 minute read catches up. A required commit
+  status that is not a check suite sends no event, so its result can take 5
+  minutes. A read that failed is repeated after 30 s, whether or not an event
+  arrives in that time. Events need `gh` 2.105.0 or later, an account that has
+  them, and a `github.com` repository. If the listener cannot be started, does
+  not attach, ends or writes more than 1 MiB, the belt says so once
+  (`CI events are not used`) and reads every 30 s for the rest of the run; an
+  older `gh` works that way. The listener is ended with the wait, and carries
+  `--timeout` so that it also ends by itself if the belt is killed outright
+  (`SIGKILL`, or a killed process on Windows). Each wait creates or reuses a
+  subscription, which GitHub expires after 24 hours; an account can hold a
+  limited number.
 - **Quota ceilings (#670).** The belt records the usage each worker and reviewer
   reports and checks, before each milestone dispatch, the totals of that milestone
   summed over its retries. Defaults: `APIPE_BELT_MAX_CALLS` 400 (turns),

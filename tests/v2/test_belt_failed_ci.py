@@ -208,7 +208,7 @@ def test_only_the_failed_checks_reach_the_worker(tmp_path):
 def test_ci_for_another_head_is_not_acted_on(tmp_path):
     ctrl, run, _ = _fix_rig(tmp_path)
     run.ci.observe = lambda repo, pr: {"state": "failed", "head": "a" * 40, "required_failures": [UNIT]}
-    run.max_ci_polls, run.sleep = 2, lambda _: None
+    run.ci_wait_seconds, run.sleep = 0, lambda _: None
     result = run.run(FID)
     assert result.outcome == "waiting" and "aaaaaaaaaaaa" in result.waiting_on, result.render()
     assert run.implementer.starts == ["M1", "M2"] and not ctrl.failure_attempts(FID)
@@ -323,7 +323,7 @@ def _verified(tmp_path):
     """A real feature with every milestone VERIFIED and CI still pending."""
     ctrl, run, repo = _fix_rig(tmp_path)
     run.ci.observe = lambda name, pr: {"state": "pending", "head": _head(repo)}
-    run.max_ci_polls = 1
+    run.ci_wait_seconds = 0
     assert run.run(FID).outcome == "waiting"
     return ctrl, repo
 

@@ -15,7 +15,7 @@ import pytest
 from agentic_pipeline import belt
 from belt_fakes import (
     EV_FAILED_ATTEMPT, EV_VERIFY_REQUESTED, HEAD_2, HEAD_3, Crash, FakeCI, FakeController, FakeMerge, FakeQA,
-    FakeVerifier, FakeWorker,
+    FakeTime, FakeVerifier, FakeWorker,
 )
 
 EV_LEASE, EV_ROUTED, EV_VERIFIED = "LEASE_ACQUIRED", "DISPATCH_ROUTED", "MILESTONE_VERIFIED"
@@ -35,7 +35,8 @@ class Rig:
         self.preflight_calls: list[tuple[str, Path]] = []
         self.preflight_result = {"missing": [], "misconfigured": [], "unknown": []}
         self.strategy_calls: list[dict] = []
-        self.sleeps: list[float] = []
+        self.time = FakeTime()
+        self.sleeps = self.time.sleeps
 
     def preflight(self, harness, project):
         self.preflight_calls.append((harness, project))
@@ -47,8 +48,8 @@ class Rig:
 
     def belt(self, **kw) -> "belt.Belt":
         opts = dict(harness="claude", project=self.tmp_path, state_dir=self.tmp_path / "belt-state",
-                    preflight=self.preflight, strategy=self.strategy, sleep=self.sleeps.append,
-                    max_observe_polls=5, max_ci_polls=3, changed_paths=lambda *_: ["src/x.py"],
+                    preflight=self.preflight, strategy=self.strategy, sleep=self.time.sleep,
+                    clock=self.time.clock, worker_wait_seconds=120, ci_wait_seconds=60, changed_paths=lambda *_: ["src/x.py"],
                     descends=lambda *_: True, at_head=lambda *_: True)  # the fake heads are not git commits
         opts.update(kw)
         return belt.Belt(controller=self.ctrl, implementer=self.implementer, verifier=self.verifier, ci=self.ci,
@@ -437,7 +438,7 @@ def test_infrastructure_failure_retries_without_a_stop(tmp_path):
 def test_pending_ci_waits_then_resumes(tmp_path):
     rig = Rig(tmp_path)
     rig.ci.states = ["pending"]
-    res = rig.run(max_ci_polls=2)
+    res = rig.run(ci_wait_seconds=30)
     assert res.outcome == "waiting"
     assert res.exit_code == 3
     assert res.decision is None
@@ -455,11 +456,11 @@ def test_pending_ci_waits_then_resumes(tmp_path):
 def test_worker_still_running_waits_and_resume_does_not_relaunch(tmp_path):
     rig = Rig(tmp_path)
     rig.implementer.polls_until_done = 4
-    res = rig.run(max_observe_polls=2)
+    res = rig.run(worker_wait_seconds=30)
     assert res.outcome == "waiting"
     assert res.exit_code == 3
     assert len(rig.implementer.starts) == 1
-    res2 = rig.run(max_observe_polls=5)
+    res2 = rig.run(worker_wait_seconds=120)
     assert res2.outcome == "merge_decision"
     assert len(rig.implementer.starts) == 2  # M1 observed to completion, then M2: no second M1 launch
     assert len(set(rig.implementer.starts)) == 2

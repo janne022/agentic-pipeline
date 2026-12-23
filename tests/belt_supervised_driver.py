@@ -25,6 +25,7 @@ if cfg.get("supervisor_unavailable"):
 belt.POLL_SECONDS = 0.05
 belt.check_claude = lambda: None  # no real claude; tested in test_belt_claude_version.py
 belt.check_gh = lambda: None  # GitHub is answered here; the check itself is tested in test_belt_gh_check.py
+belt.ci_events.start_gh = None  # no real `gh event listen`; tested in test_belt_ci_events.py
 
 
 def head() -> str:
