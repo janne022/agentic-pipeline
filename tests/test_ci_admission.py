@@ -1,3 +1,6 @@
+import importlib.util
+import time
+
 import pytest
 
 from agentic_pipeline import ci_admission
@@ -92,6 +95,50 @@ def test_expired_credential_is_refused(tmp_path):
     kwargs = auth.simulated_admission(HEAD)
     clock.now += ci_admission.DEFAULT_TTL_SECONDS + 1
     assert code_of(ctrl, **kwargs) == "ci_credential_invalid"
+
+
+class Clocks:
+    """The wall clock and the boot clock of a fake machine; ``admission`` is the module as loaded on it."""
+
+    def __init__(self, monkeypatch, *, boottime=True):
+        self.wall, self.boot = 1_800_000_000.0, 5_000.0
+        monkeypatch.setattr(time, "time", lambda: self.wall)
+        if boottime:
+            monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+            monkeypatch.setattr(time, "clock_gettime", lambda clock: {7: self.boot}[clock], raising=False)
+        else:
+            monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+            monkeypatch.setattr(time, "monotonic", lambda: self.boot)
+        # A copy loaded now, so that a default bound at import is bound to these clocks too.
+        spec = importlib.util.spec_from_file_location("ci_admission_on_fake_clocks", ci_admission.__file__)
+        self.admission = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.admission)
+
+
+@pytest.mark.parametrize("boottime", [True, False], ids=["boottime", "monotonic"])
+@pytest.mark.parametrize("jump", [3600, -3600])
+def test_a_wall_clock_jump_between_issue_and_check_changes_nothing(monkeypatch, jump, boottime):
+    clocks = Clocks(monkeypatch, boottime=boottime)
+    auth = clocks.admission.CIAdmissionAuthority()
+    credential = auth.issue("run", HEAD)
+    clocks.wall += jump
+    assert auth.verify("run", HEAD, credential)
+    clocks.boot += ci_admission.DEFAULT_TTL_SECONDS
+    assert auth.verify("run", HEAD, credential)
+    clocks.boot += 1
+    assert not auth.verify("run", HEAD, credential)
+
+
+def test_an_injected_clock_decides_alone(monkeypatch):
+    clocks = Clocks(monkeypatch)
+    injected = Clock()
+    auth = clocks.admission.CIAdmissionAuthority(clock=injected)
+    credential = auth.issue("run", HEAD)
+    clocks.wall += 3600
+    clocks.boot += 3600
+    assert auth.verify("run", HEAD, credential)
+    injected.now += ci_admission.DEFAULT_TTL_SECONDS + 1
+    assert not auth.verify("run", HEAD, credential)
 
 
 @linux_only

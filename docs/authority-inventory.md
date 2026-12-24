@@ -14,8 +14,8 @@ file_hashes:
   - d6cd933f221d src/agentic_pipeline/_controller_features.py
   - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
   - fcd116e58bf9 src/agentic_pipeline/approval_signature.py
-  - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:3a8032e74f28f1cfcd5671ff9407c90ddd5dfa279fb0ed58e8069cf4ce9668e8
+  - 167bcaeb47cb src/agentic_pipeline/ci_admission.py
+fingerprint: sha256:35efc13bac1b1e674a77850891d4f789833d663c70736fa83eed40964d1fe5bf
 ---
 
 # Authority inventory: where a name string grants authority (#279)
