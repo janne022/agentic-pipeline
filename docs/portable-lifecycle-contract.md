@@ -16,10 +16,10 @@ file_hashes:
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 92910b5f23ad src/agentic_pipeline/_controller_dispatch.py
   - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
-  - 8657b57aca5f src/agentic_pipeline/_controller_verification.py
+  - 3184010a664d src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 2dc4b76786b3 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:e63fa857d46df2d1383c33b480426f1c23314d663662d39067c156819c3acd1e
+fingerprint: sha256:0a0968c88a0fec76f0d184778a9d17e4d676ec6bcbeef6b00ade5b7ea90cc9d9
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -179,8 +179,12 @@ not change.
 - The directory is removed after the command, also when it fails or is killed at its
   limit. Links inside it are not followed. If the command replaced the directory,
   nothing is deleted.
+- Read-only directories inside it are made writable first, not on Windows and never
+  through a link. After an error the removal goes on with the rest.
 - The controller waits at most 30 seconds for the removal. A directory it could not
   remove is named in a warning; the result of the verification does not change.
+- The run counts as finished when the command has ended. An interrupt during the
+  removal does not keep the worktree held.
 - If no directory can be made, or it would lie in the work tree, the command runs
   without one and a warning says so.
 - A controller that is itself killed leaves its directory behind.
