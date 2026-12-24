@@ -288,7 +288,7 @@ def _scan_stamped_writes(source: str, label: str) -> tuple[int, list[str]]:
         for block in (getattr(node, name, None) for name in ("body", "orelse", "finalbody")):
             if not isinstance(block, list):
                 continue
-            for before, stmt in zip(block, block[1:]):
+            for before, stmt in zip(block, block[1:], strict=False):
                 if isinstance(stmt, ast.Try) and ast.unparse(before).endswith(".execute('BEGIN IMMEDIATE')"):
                     inside.update(id(n) for part in stmt.body for n in ast.walk(part))
     exempt = {id(n) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and (label, f.name) in _WRITE_HELPERS
