@@ -7,9 +7,9 @@ covers:
   - .apipe/pipeline.yaml
   - tests/conftest.py
 file_hashes:
-  - bb47844f796a .apipe/pipeline.yaml
+  - 735800f017fa .apipe/pipeline.yaml
   - df403b28aa7a tests/conftest.py
-fingerprint: sha256:b3fb09315e06702c6a980d7004b94f7d9a10fdf32e1b0d0212ef67615d8fa6ca
+fingerprint: sha256:34e02476a35424b4f4cbbaeb3a991158f399fbf128767eba8b2ea300c5799abb
 ---
 
 # agentic-pipeline software test description
@@ -139,7 +139,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CTL-12 | A stale reviewed head cannot pass the merge race | `tests/v2/test_p3_controller.py::test_stale_reviewed_head_refuses_merge_race` | Head mismatch blocks. |
 | TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release; this does not cover the `release.enabled` merge path. |
 | TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing requires readback; this does not establish an independently configured target branch. |
-| TC-CTL-17 | `apipe run` merges only when `release.auto_merge` allows it, through `submit_release` and `verify_landing` (#829) | `tests/v2/test_belt_auto_merge.py` (all cases) | One merge command and a verified landing with the setting; no merge command without it or when any check fails. GitHub is a fake. |
+| TC-CTL-19 | `apipe run` merges only when `release.auto_merge` allows it, through `submit_release` and `verify_landing` (#829) | `tests/v2/test_belt_auto_merge.py` (all cases) | One merge command and a verified landing with the setting; no merge command without it or when any check fails. GitHub is a fake. |
 | TC-CTL-15 | Risk routing, supplied provider allowlist, quota and escalation follow the rubric | `tests/v2/test_p4_controller.py` (all cases) | High risk overrides tier; quota yields checkpoint; timing does not escalate. The caller-supplied allowlist does not establish independent authorization. |
 | TC-CTL-16 | Status reports contract, milestones, CI, QA, counters, lease, gaps and next action | `tests/v2/test_p4_controller.py::test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_reqs_next_safe_action_cost` | All named fields present and truthful. |
 | TC-CTL-17 | Native adapter pilot, shadow mode and rehearsed rollback work on a disposable board | `tests/v2/test_p5_native_adapter.py` | Shadow/replay comparison passes; rollback rehearsed. |
@@ -334,7 +334,7 @@ The features landed with issues #145 through #152. The test files that cover the
 | --- | --- | --- |
 | FR-CLI-001 to FR-CLI-012 | TC-CLI-01 to TC-CLI-09 | Implemented and deterministic |
 | FR-EVD-001 to FR-EVD-006 | TC-EVD-01 to TC-EVD-05, TC-GOV-01 to TC-GOV-02 | Implemented and deterministic |
-| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-18 | Deterministic coverage exists; revision enforcement, review identity, targeted reviewer, landing target and routing authorization remain partial. |
+| FR-CTL-001 to FR-CTL-020 | TC-CTL-01 to TC-CTL-19 | Deterministic coverage exists; revision enforcement, review identity, targeted reviewer, landing target and routing authorization remain partial. |
 | FR-ACC-001 to FR-ACC-012 | TC-ACC-01 to TC-ACC-10 | Implemented; FR-ACC-006 partial approval identity; suite is opt-in |
 | FR-HAR-001 to FR-HAR-014 | TC-HAR-01 to TC-HAR-12 | Implemented for OpenCode `1.18.10`; live lifecycle probe evidence retained outside the repository |
 | FR-PLAN-001 to FR-PLAN-014 | TC-PLAN-01 to TC-PLAN-12 | See section 5.8 and the SRS status of each requirement |

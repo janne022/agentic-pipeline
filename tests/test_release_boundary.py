@@ -364,6 +364,12 @@ UNKNOWN_OUTCOMES = {
     "timeout-reads-time-out": (TIMEOUT, [TIMEOUT]),
     "merge-output-undecodable": (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), [OPEN]),
     "merge-raises-oserror": (OSError("boom"), [OPEN]),
+    # #829: the PR reads as not merged, but GitHub did not turn the merge down and may still perform it
+    "exit0-open": (_done(), [OPEN]),
+    "exit0-last-read-open": (_done(), [TIMEOUT, NETWORK, OPEN]),
+    "exit0-closed": (_done(), [CLOSED]),
+    "nonzero-unlisted-open": (_done(1, stderr="head commit does not match"), [OPEN]),
+    "nonzero-unlisted-late-open": (_done(1, stderr="HTTP 502"), [TIMEOUT, OPEN]),
 }
 
 
@@ -386,12 +392,10 @@ def test_a_started_merge_without_a_read_of_the_state_is_unresolved(tmp_path, mon
 
 
 @pytest.mark.parametrize("merge, reads", [
-    (_done(), [OPEN]),
-    (_done(), [TIMEOUT, NETWORK, OPEN]),
-    (_done(), [CLOSED]),
-    (_done(1, stderr="head commit does not match"), [OPEN]),
-    (_done(1, stderr="not mergeable"), [TIMEOUT, OPEN]),
-], ids=["exit0-open", "exit0-last-read-open", "exit0-closed", "nonzero-open", "nonzero-late-open"])
+    (_done(1, stderr="Pull request #40 is not mergeable"), [OPEN]),
+    (_done(1, stderr="Head branch was modified"), [TIMEOUT, OPEN]),
+    (_done(1, stderr="Repository rule violations found"), [CLOSED]),
+], ids=["open", "late-open", "closed"])
 def test_a_merge_is_refused_only_when_a_read_shows_it_did_not_happen(tmp_path, monkeypatch, merge, reads):
     ctrl, head = _eligible(tmp_path)
     merge_exec = _real_merge(monkeypatch, head, merge, reads)

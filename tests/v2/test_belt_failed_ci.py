@@ -292,6 +292,8 @@ def test_an_expired_fix_lease_stops_and_resumes_without_a_second_worker(tmp_path
     _time_passes(monkeypatch, run.lease_ttl_seconds + 60)
     summary = _stopped(run.run(FID), "owner_decision")
     assert "stale_or_fenced_lease" in summary and ("which is saved" in summary) is commit_fix
+    stale = run.run(FID).decision.needed
+    assert "taken over without a worker" in stale and "no command does" in stale
 
     assert ctrl.expire_leases()
     result = run.run(FID)

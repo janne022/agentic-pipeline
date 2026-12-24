@@ -1193,9 +1193,13 @@ merge. A PR that changes what CI runs gets every gate locally
 ([#838](https://github.com/janne022/agentic-pipeline/issues/838)). The merge is journalled as `RELEASE_MERGE_REQUESTED`
 then `RELEASE_MERGED` (or `RELEASE_MERGE_REFUSED`); a call whose outcome is
 unknown stays `release_merge_unresolved` and is never retried under the same
-key; read the PR back and use `verify-landing`. A refusal is recorded only when a
-read of the PR shows it did not merge. If an unresolved merge turns out not to
-have happened, the owner runs:
+key; read the PR back and use `verify-landing`. A refusal of the merge command is
+recorded only when GitHub itself turned it down (`gh pr merge` exits non-zero
+saying so, for example not mergeable or a branch rule) and a read of the PR shows
+it did not merge. Any other ending without a merge is unresolved, because GitHub
+may still perform it: exit 0 with the PR queued or armed for auto-merge, an HTTP
+502, a timeout. If an unresolved merge turns out not to have happened, the owner
+runs:
 
 ```bash
 apipe controller resolve-unmerged --feature F --expected-revision N --approver NAME --idempotency-key K
@@ -1223,15 +1227,27 @@ worktree. An install outside a checkout has no such manifest and never merges. A
 setting switched on, or a default branch changed, while a run works does not count
 for that run.
 
-Nothing is merged when the decision is not `mergeable` or `submit_release`
-refuses. The run then stops with the reason and the next step. These changes are
-always the owner's to merge: anything under `.github/workflows/`, `.apipe/pipeline/`,
+Nothing is merged when the decision is not `mergeable`. The run then ends with
+the decision (exit 0) and a note that nothing was merged, with the unmet
+conditions. It does not wait: run the same command again when CI has finished,
+after removing any other cause. When `submit_release` refuses, the run stops with
+the reason and the next step. These changes are always the owner's to merge: anything under `.github/workflows/`, `.apipe/pipeline/`,
 `.apipe/roles/`, `.apipe/steps/`, `.apipe/extensions/`, `.claude/hooks/` or
 `.claude/agents/`, and `.apipe/pipeline.yaml` (with its `gates:` and `release:`
 blocks), `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`.
 So is a pull request whose files the default branch also changed since the branch
 left it: the rebased files would differ from the reviewed ones and the landing
 could not be verified.
+
+So is a file that a gate command names. Just before the merge the run reads the
+`gates:` commands (`cmd`, `gen_cmd`, `check_cmd`) of `.apipe/pipeline.yaml` on
+the default branch, and takes each word of them as a path from the repository's
+root and from the gate's `workdir`. A change to such a file (or a link in place
+of a folder above it) is the owner's, whatever `owner_paths` says; if the
+manifest cannot be read, nothing is merged. The limit: only words are read. A
+file that such a script imports or calls, or one reached by a pattern, as a
+module (`python -m`), after a `cd` or through a variable is not seen: name it in
+`owner_paths`.
 
 `release.owner_paths` names what else such a run leaves to the owner. Without the
 key it is what later agent sessions load as their instructions:
@@ -1245,7 +1261,9 @@ release:
 
 An entry ending in `/` is a folder from the repository's root (and a file or link
 in its place), an entry without `/` is a file name in any folder, and any other
-entry is one exact path. There are no globs. Case is ignored, and so it is for the
+entry is one exact path. An entry of the last two kinds also covers the files
+under a folder of that path from the root, so a folder written without its
+trailing `/` is still left to the owner. There are no globs. Case is ignored, and so it is for the
 fixed list above: another spelling of one of its paths is left to the owner too. A
 file that is deleted or renamed away counts with its old name. Your own list
 replaces the default; `[]` turns it off, the fixed list stays. Another type, an
@@ -1254,8 +1272,19 @@ entry are config errors.
 
 The list is read from the same manifest as the switch, never from the pull
 request. A run counts the entries it started with and those present just before
-the merge; a list you shorten counts from the next run. A merge by hand
-(`submit-release`, `merge-exec`) does not read it. Not covered by the default:
+the merge; a list you shorten counts from the next run. This repository's own
+list in `.apipe/pipeline.yaml` adds the scripts its gates run, the guard, the
+role sources and the modules that decide a merge.
+
+A merge by hand (`submit-release`, `merge-exec`) reads neither `owner_paths` nor
+the gate commands, but #829 changed two things for it too. The fixed list above
+is longer than before: `.apipe/pipeline/`, `.claude/hooks/`, `.claude/agents/`,
+`.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` are now
+refused without the owner's approval, and the old name of a renamed file counts.
+`merge-exec` takes that approval (`--workflows-change-approved`);
+`controller submit-release` has no way to pass it, so such a change is merged
+with `merge-exec` and then recorded with `verify-landing`. The same paths also
+get no CI evidence: every gate runs locally for them. Not covered by the default:
 skill folders elsewhere than listed, files that `CLAUDE.md` imports or a link
 points to, and other Unicode forms or trailing dots that a file system treats as
 the same name.

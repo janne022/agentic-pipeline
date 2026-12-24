@@ -62,10 +62,15 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   `process_supervision_unavailable` before any worker starts.
 - **Merging (#829).** With `release: {enabled: true, auto_merge: true}` in the
   manifest of the checkout `apipe` runs from, a run merges an approved,
-  `mergeable` pull request and ends with `merged`. A pull request on a path in
-  `release.owner_paths` (default: the agent instructions) is left to the owner.
-  The first line on stderr says whether this run will. `--no-merge` ends one run with the decision. When it
-  merges and when it stops: README, "`apipe run` merging on its own".
+  `mergeable` pull request and ends with `merged`. A pull request on the fixed
+  pipeline paths, on a path in `release.owner_paths` (default: the agent
+  instructions) or on a file a gate command names is left to the owner. The first
+  line on stderr says whether this run will. `--no-merge` ends one run with the
+  decision. A decision that is not `mergeable` (a CI job still running, for
+  example) ends the run with exit 0 and a note that nothing was merged; the run
+  does not wait, so run the same command again. A merge whose outcome is not
+  known is not repeated: check the pull request and follow the stop's command.
+  When it merges and when it stops: README, "`apipe run` merging on its own".
 - **One process from the first worker to the merge decision.** Workers that hold a
   milestone lease are started through `Controller.spawn_supervised_process`, and
   only the process that started them can verify that they ended. Stay in the
@@ -78,8 +83,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   Otherwise it prints the lease and the reason (worker still running, earlier
   `apipe run` still running, a verify command an earlier run left running,
   incomplete record), starts no second worker and does
-  not go on. You do not clear a hold by hand. The full rule is in "Releasing a
-  stranded hold" in `docs/portable-lifecycle-contract.md`.
+  not go on. You do not clear a hold by hand. A run that was stopped between a
+  finished CI fix worker and its hand-over goes on too, and the lease it takes
+  over leaves no hold (#824). A hold whose record cannot show what was started
+  (from before that rule, or a run that ended between taking a lease and recording
+  its worker) stays: after checking that no worker runs on the worktree, continue
+  in a new worktree outside it, on a new branch, as a new feature. The full rule is
+  in "Releasing a stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
   least one hour). Set the worker wait for the longest milestone you expect. Both
@@ -164,9 +174,11 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
   `apipe run` again. It releases the hold once it can prove the repair worker
   ended (#735); the pushed head is kept
-  and no second repair worker starts for it. `apipe controller expire-leases` in
-  its own process cannot prove that, and frees only a lapsed lease with no
-  recorded worker process. On the repaired head only an
+  and no second repair worker starts for it. `apipe controller expire-leases`
+  does not release a hold: it cannot prove that, and it only marks a lapsed lease
+  expired. No command releases a repair lease for which no worker process was
+  recorded; after checking that no worker runs on the worktree, continue in a new
+  worktree outside it, on a new branch, as a new feature. On the repaired head only an
   infrastructure failure (a controller wait included) is verified again by the next
   run, without a worker; the same one twice, or any other failure, stops for good.
 - **Reviewer run that did not complete (#746).** Every completed reviewer run is
@@ -523,7 +535,8 @@ Use `--base origin/master` for andaluz (the default is `origin/main`). A change
 to the pipeline itself (`.github/workflows/**`, `.apipe/pipeline.yaml`, the
 vendored gates, extensions or the guard's configuration) needs
 `--workflows-change-approved`, which records the owner's out-of-band approval;
-do not pass it on your own. Never merge with plain `gh pr merge`.
+do not pass it on your own. `submit-release` cannot pass that approval: use
+`merge-exec` for such a change. Never merge with plain `gh pr merge`.
 
 After the merge, check the deployment on Vercel is healthy and look at the live
 site. Then record the landing, using the merge commit:

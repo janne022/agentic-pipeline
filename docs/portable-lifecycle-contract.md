@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - 152a1f660a14 src/agentic_pipeline/_controller_base.py
+  - 7b186b66e3b7 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 91ab0a8d9760 src/agentic_pipeline/_controller_dispatch.py
+  - 92910b5f23ad src/agentic_pipeline/_controller_dispatch.py
   - ffb5431e0c77 src/agentic_pipeline/_controller_release.py
-  - 2506d073f485 src/agentic_pipeline/_controller_verification.py
+  - 3e1b83c2caaf src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
-  - 6915cab8724e src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:b35a86ee07f0f744696897eefdc3b460088e287ad399e1e579efedd73266ec03
+  - a946597d5fcb src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:81740553b8bb91f77a1689f0551d7637a8208ec315563621fe414ec67a8e479c
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -194,7 +194,9 @@ A controller constructed with a `ProcessSupervisor`
 `spawn_supervised_process`. The controller process becomes a child subreaper
 (`prctl(PR_SET_CHILD_SUBREAPER)`) and starts each worker in a new session. It
 records the worker's pid, process group, session, and kernel start time
-itself; the caller does not supply them. Detached descendants, including
+itself; the caller does not supply them. Before it starts the process, it commits a start
+intent to `spawn_intents`; it is removed only as "Start intents" below states. Detached
+descendants, including
 double-forked or `setsid` daemons, are reparented to the controller. They are
 attributed to a lease through parent links, previously observed members, the
 root's session, or an inherited supervision token. Any reparented process that
@@ -264,7 +266,8 @@ the same controller process that spawned the worker. There is no supported
 release on other platforms, after a controller restart, or by operator override.
 Container isolation is not provided. One exception changes this decision (#735, #817,
 see "Releasing a stranded hold" below): after a restart, the belt may release a hold
-when the recorded worker and the earlier run provably ended.
+when the recorded worker and the earlier run provably ended. A lease that was taken over without
+a worker and started nothing is not a hold once it has ended (#824, below).
 
 `apipe run` (the belt, #666) lives inside that boundary. On Linux it builds one
 `ProcessSupervisor` and gives it to its controller, as `apipe controller` does. A
@@ -323,6 +326,53 @@ beside it as `stranded_release`. So a restart can continue after a worker that w
 still recorded as running and has ended, and after a finished worker, for example with
 a feature left in `QA_DEFECTS` that waits for its repair worker.
 
+A lease taken over without a worker (#824). When a CI fix lease ran out before the worker's
+result was handed over, the belt takes the run over with `acquire_lease(..., takeover=True)` and
+the same run id, so no second worker starts. This is the only place that takes a lease in order to
+start no worker; `apipe controller acquire-lease` and other callers take ordinary leases, whose
+holder may start a process the controller does not see. The take-over lease is granted only when the
+worktree is available, so the earlier worker's lease has already been released on the proof above.
+The controller records two things:
+
+- in `takeover_leases`, that the lease was taken over, and the controller process that took it
+  (pid, start time, boot id);
+- in `spawn_intents`, a start announced by `spawn_supervised_process` ("Start intents" below).
+
+A lease with a row in `takeover_leases`, no start intent and no recorded resource has started
+nothing. Once it has ended (a hand-over to verification, a checkpoint, an expiry, a fence) it holds
+no worktree, and no proof about any run is needed: a start needs an ACTIVE lease. While it is ACTIVE
+it holds, and `apipe run` releases it only when the belt proof above shows that the process that
+took it has ended.
+
+Start intents. An intent is committed before the process exists. It is removed only:
+
+- in the transaction that records the process;
+- when the controller did not call the supervisor at all;
+- when the supervisor's error states that no program of the start can still run
+  (`no_process_remains`): it refused before `Popen` (supervision unavailable, lease id, argv), or
+  `Popen` raised and left no child. `ProcessSupervisor` reads that from the `Popen` object, not from
+  the exception's type: no fork happened, or `exec` failed and CPython waited for the child.
+
+Every other end of a start keeps it: the run ended during the start or before the record; an
+interrupt; a child whose identity could not be observed (it ran, and may have started a process in
+another session); a record that could not be written (`discard` kills the root's group and attests
+nothing); an error without the statement, also from another supervisor implementation; a removal
+that fails. A kept intent holds the worktree for good, on every lease, taken over or not, also when
+a later worker of the same lease is recorded and proven ended, and also against the attestation of
+the run that started them. This is stricter than before: an ordinary lease with such a recorded
+worker was released.
+
+The take-over declaration assumes the holder starts processes for the lease through
+`spawn_supervised_process` only. A controller of a version before this rule writes no intent: if it
+spawned under another controller's take-over lease and was killed before recording the process,
+the lease would read as one that started nothing. Do not downgrade while a run is unfinished.
+
+Leases written before this rule have no row in `takeover_leases`, and nothing else recorded shows
+that no process was started under them, so they stay held. The same is true of an ordinary lease
+whose run ended between taking it and recording its worker. No command releases such a hold. After
+checking that no worker runs on the worktree, the owner continues in a new worktree outside it, on a
+new branch, as a new feature.
+
 A hold is kept in these cases, and `apipe run` names the lease and the reason on stderr:
 
 - the worker, or a process in its session or process group, is still running;
@@ -331,7 +381,10 @@ A hold is kept in these cases, and `apipe run` names the lease and the reason on
   verifier is not proven to have ended (below);
 - an incomplete record: unreadable metadata, a missing or non-integer identity field, a
   CLEANED root with any other or a partial termination record, a process row that is not
-  a supervised worker, no recorded worker at all, or an unknown status;
+  a supervised worker, no recorded worker at all (except a take-over lease with no start intent,
+  above), or an unknown status;
+- a start intent that was not removed ("Start intents", below);
+- a take-over lease that is still ACTIVE and whose run is not proven to have ended;
 - an `ACTIVE` lease with a CLEANED root. With all its roots CLEANED it lapses at its TTL
   and a later run can release it. With one root CLEANED and one ACTIVE it cannot be
   expired (the ACTIVE root is another instance's) and stays held;
@@ -376,7 +429,7 @@ A hold refuses the operation with a `ControllerError`. `to_dict()` returns its
 | Code | Category, retryable | Trigger |
 | --- | --- | --- |
 | `worktree_lease_busy` | `INFRA_WAIT`, yes | An `ACTIVE` lease on an overlapping worktree (same path, parent or child, after `realpath` and `normcase`) belongs to another feature, or the feature already holds one lease and asks for a second. A concurrent insert that loses the unique active-lease index raises the same code. |
-| `worktree_writer_unverified` | `ACCEPTANCE_GAP`, no | An overlapping lease ended (expiry, checkpoint, recovery, verification request or block) and no supervisor attests that its writers terminated. |
+| `worktree_writer_unverified` | `ACCEPTANCE_GAP`, no | An overlapping lease ended (expiry, checkpoint, recovery, verification request or block) and no supervisor attests that its writers terminated, or a start intent of it was not removed (#824). Not a take-over lease that started nothing (#824). |
 | `worktree_history_unknown` | `ACCEPTANCE_GAP`, no | The database was created before the verifier-history marker existed (legacy schema), so earlier verifier writers cannot be ruled out. It holds every worktree in that database. |
 
 How to see a hold:
@@ -395,7 +448,8 @@ Recovery:
    verifies its processes, and is refused while they cannot be verified.
 2. `worktree_writer_unverified`: the hold lifts only when a `TrustedSupervisor`
    returns exactly `True` from `attests_writers_terminated(worktree, lease_id)`
-   for every ended overlapping lease. In production that is a controller built
+   for every ended overlapping lease, and only for a lease with no start intent
+   left ("Start intents" above; no attestation and no proof lifts that one). In production that is a controller built
    with `Controller(db, process_supervisor=ProcessSupervisor(...))`, which wraps
    it in `ProcessSupervisorAttestation`. Workers must be launched with
    `spawn_supervised_process` from that same instance. Recovery with
@@ -606,7 +660,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   `merge-exec` treats a merge command ended by a signal as unknown. It reports a
   refusal after two reads that show the PR unmerged only when `gh` itself exited
   non-zero with a listed message that says nothing was merged; any other ending
-  re-reads in full.
+  re-reads in full and, without a merge to show, is unknown, never a refusal: GitHub
+  may still perform it, queued or with auto-merge armed (#829).
 - `apipe run` and the merge (#829). With `release: {enabled: true, auto_merge:
   true}` in the manifest of the controller's root, after a `mergeable` decision the
   belt calls `submit_release` with the reviewed head and `repo.default_branch`
@@ -620,7 +675,8 @@ run. No automatic reset of review history or inferred successful cleanup.
   comparison it cannot read completely: `verify_landing` would refuse that landing.
   It also leaves to the owner a diff on a path that `release.owner_paths` names
   (README), or on another spelling of the enforcement list; the list is journalled
-  in `RELEASE_MERGE_REQUESTED`.
+  in `RELEASE_MERGE_REQUESTED`. So is a diff on a file that a gate command of the
+  base's manifest names (README states the limit of that rule).
   A run that finds `MERGING` merges nothing: it verifies a landing GitHub shows,
   against the base the request pinned, and otherwise stops with the
   `resolve-unmerged` command. GitHub has no expected-base precondition, so a PR

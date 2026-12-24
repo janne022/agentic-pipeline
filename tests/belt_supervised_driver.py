@@ -7,6 +7,8 @@ the poll interval is shortened. The ``claude`` executable is found on PATH (``te
 """
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -24,6 +26,9 @@ if cfg.get("supervisor_unavailable"):
 
 if cfg.get("stop_at_defects"):  # #817: the first run of live run 4 ended after its review found defects
     belt.Belt._repair = lambda self, f: self._stop("owner_decision", None, "stopped at the defects", "run again")
+
+if cfg.get("kill_before_hand_over"):  # #824: the CI fix worker is done, its result is not handed over
+    belt.Belt._hand_over_ci_fix = lambda self, rep: os.kill(os.getpid(), signal.SIGKILL)
 
 belt.POLL_SECONDS = 0.05
 belt.check_claude = lambda: None  # no real claude; tested in test_belt_claude_version.py
