@@ -11,13 +11,13 @@ covers:
   - src/agentic_pipeline/analytics/query.py
   - src/agentic_pipeline/analytics/readers.py
 file_hashes:
-  - b89b95d1c699 src/agentic_pipeline/analytics/command.py
-  - 08024a482820 src/agentic_pipeline/analytics/events.py
-  - 6e9b2aaeec7b src/agentic_pipeline/analytics/index.py
-  - 8f81f52f3eec src/agentic_pipeline/analytics/metrics.py
+  - 4b2b3cd11383 src/agentic_pipeline/analytics/command.py
+  - 4f357c2a65a6 src/agentic_pipeline/analytics/events.py
+  - 3c8bf75f4710 src/agentic_pipeline/analytics/index.py
+  - 782532127472 src/agentic_pipeline/analytics/metrics.py
   - b64576f796c2 src/agentic_pipeline/analytics/query.py
-  - 760f94c12c95 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:6d3bdf2109c497984097c530bff5fd1725604e84f1c26bdbcf6f6b3cc62e43c7
+  - 21fbedfeff24 src/agentic_pipeline/analytics/readers.py
+fingerprint: sha256:a69ef5915d47093dd8283ac946e7e900046c9461a9d42e45b09da96e9462d6e8
 ---
 
 # apipe analytics
@@ -231,18 +231,22 @@ the line.
 
 ## Worked example
 
-Run on 24 December 2026 on the dataset committed with this command (318 labelled
-findings; the numbers grow with it). What repeated:
+Run on 24 December 2026 on the dataset committed with this command alone, without
+a controller database or a ledger (1128 findings, 318 of them with a line in
+`labels.jsonl`; the numbers grow with it). Lines are shortened with `...`. What
+repeated:
 
 ```
 $ apipe analytics patterns --since 2026-09-01 --until 2026-11-30
 window 2026-09-01 to 2026-11-30; a pattern is at least 3 distinct PRs or features
-newest case 2026-11-16; 0 cases are outside the window
-patterns: 12
-  worker finding logic-bug: 31 units (36%, n=87), 59 events, new (before 0), first seen 2026-11-14, last 2026-11-16
-    blame placed by: reviewer 59
-    units: apipe analytics list --station worker --kind finding --key logic-bug --since ... --distinct unit
-  worker finding missing-negative-test: 30 units (34%, n=87), 36 events, ...
+newest case 2026-12-23; 626 cases are outside the window: apipe analytics list ...
+patterns: 13
+  worker finding other: 33 units (20%, n=164), 40 events, new (before 0), first seen 2026-11-14, last 2026-12-23
+    blame placed by: reviewer 40
+    units: apipe analytics list --station worker --kind finding --key other --since ... --distinct unit
+  worker finding logic-bug: 31 units (19%, n=164), 59 events, ...
+  worker finding missing-negative-test: 31 units (19%, n=164), 37 events, ...
+  worker finding fail-open: 22 units (13%, n=164), 52 events, ...
 ```
 
 `patterns` without options looks at the last 30 days. Where they hold nothing it
@@ -252,7 +256,8 @@ says so rather than "0 patterns":
 $ apipe analytics patterns --until 2026-10-01
 window 2026-09-02 to 2026-10-01; a pattern is at least 3 distinct PRs or features
 no case between 2026-09-02 and 2026-10-01: the window is empty, the data is not
-316 cases are outside it, the newest of 2026-11-16; `--since 2026-10-19 --until 2026-11-16` shows them: apipe analytics list ...
+1123 cases are outside it, the newest of 2026-12-23; `--since 2026-10-19 --until 2026-12-23` shows them: apipe analytics list ...
+5 cases have no recorded time and are in no window
 ```
 
 Open a small group, scope creep:
