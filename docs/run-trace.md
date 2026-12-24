@@ -21,6 +21,9 @@ evidence ledger and is unchanged.) Both read the controller database
 (`--db`, default `.apipe/artifacts/pipeline-v2/controller.db`). Everything works
 when the controller is driven by hand; no provider is needed.
 
+`apipe analytics` puts these records next to the review findings and the activity
+ledger and gives numbers per station across features: [analytics](analytics.md).
+
 ## Stations
 
 A closed vocabulary. `gate` may carry a name as `gate:<name>` (for example
