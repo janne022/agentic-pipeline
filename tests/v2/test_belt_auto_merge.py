@@ -288,6 +288,20 @@ def test_a_run_from_the_start_merges(tmp_path, monkeypatch, capsys):
     assert len(github.merges) == 1 and ctrl.get_feature(FID)["feature_state"] == "LANDED_VERIFIED"
 
 
+def test_a_controller_without_a_root_does_not_merge_under_the_tests(station, monkeypatch):
+    """Its root is this checkout, which has auto merge on; no test reads that setting (tests/conftest.py)."""
+    s = station()
+    s.ctrl = _controller().Controller(s.tmp / "c.db", supervisor=ATTESTING)  # no root given
+    assert s.ctrl.get_feature(FID)["repository"].casefold() == "janne022/agentic-pipeline"
+    submitted = []
+    monkeypatch.setattr(s.ctrl, "submit_release", lambda *a, **k: submitted.append(a))
+    code, out, err = s.run()
+    assert code == 0 and out["outcome"] == "merge_decision", out
+    assert out["merge_verdict"]["decision"] == mergedecide.MERGEABLE
+    assert "does not merge: release.auto_merge is not set" in err, err
+    assert submitted == [] and s.github.merges == []
+
+
 @pytest.mark.parametrize("release", [OFF, "release:\n  enabled: false\n", ""], ids=["enabled", "disabled", "none"])
 def test_setting_off_runs_no_merge_command(station, release):
     s = station(release)

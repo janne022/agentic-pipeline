@@ -1,5 +1,6 @@
 """Shared fixtures for agentic-pipeline tests."""
 import copy
+import dataclasses
 import fnmatch
 import json
 import os
@@ -11,7 +12,9 @@ from pathlib import Path
 import pytest
 
 import listen_guard
+import merge_guard
 import tree_audit
+from agentic_pipeline import _controller_core, _controller_release
 from agentic_pipeline import graph_view as _graph_view
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -146,6 +149,7 @@ def make_git_repo(tmp_path):
 _tree_audit = tree_audit.TreeAudit(Path(__file__).resolve().parents[1])
 _tree_audit.install()
 listen_guard.install()
+merge_guard.install()
 
 
 def _fail_on_tree_writes() -> None:
@@ -169,6 +173,35 @@ def _no_real_listener():
     yield
     if started := listen_guard.drain():
         pytest.fail("started a real gh event listen:\n" + "\n".join(started), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_merge():
+    yield
+    if reached := merge_guard.drain():
+        pytest.fail("reached a real merge:\n" + "\n".join(reached), pytrace=False)
+
+
+# --- No test reads this checkout's release: setting (#829) --------------------
+#
+# A Controller without ``root`` takes the checkout it is imported from, and this repository has release and
+# auto merge on: a test about something else would submit a release. Only the reading of ``release:`` is
+# changed, to "off", and only for that root; gates, skills and the harness pin read the checkout as before,
+# and a root that a test gives itself is read as written. ``load_validate`` still shows the real values.
+
+
+@pytest.fixture(autouse=True)
+def _checkout_release_off(monkeypatch):
+    checkouts = {Path(__file__).resolve().parents[1], Path(_controller_core.__file__).resolve().parents[2]}
+    read = _controller_release._release_manifest
+
+    def release_off_here(root):
+        manifest = read(root)
+        if Path(root).resolve() in checkouts:
+            return dataclasses.replace(manifest, release_enabled=False, release_auto_merge=False)
+        return manifest
+
+    monkeypatch.setattr(_controller_release, "_release_manifest", release_off_here)
 
 
 # --- Shared projection of this repository's own graph ------------------------
