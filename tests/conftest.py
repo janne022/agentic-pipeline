@@ -182,6 +182,43 @@ def _no_real_listener():
         pytest.fail("started a real gh event listen:\n" + "\n".join(started), pytrace=False)
 
 
+# --- Child pytest runs stay out of the shared temp directory (#859) -----------
+#
+# pytest without ``--basetemp`` removes old numbered directories under
+# ``<temp root>/pytest-of-<user>`` when it exits, which can be whole runs of
+# others and can take minutes. A child that inherits this environment takes a
+# root inside this session's own temp directory instead.
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _child_pytest_temp_root(tmp_path_factory):
+    # ``mktemp`` fixes this session's own base directory first, so it does not move.
+    root = tmp_path_factory.mktemp("child-temproot")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PYTEST_DEBUG_TEMPROOT", str(root))
+        yield
+
+
+# --- Guard tests do not read the caller's option variables -------------------
+#
+# The guard reads its ``_OPTION_VARIABLES`` from its own environment, and the
+# fixture above (or the verifier running this suite) sets one of them. A test of
+# the guard that wants one sets it itself. Hook child processes copy this
+# environment, so they get none either.
+
+_GUARD_TESTS = ("test_guard*.py", "test_pipeline_guard.py", "test_hook_fail_closed.py",
+                "test_skill_write_guard.py", "test_command_wrappers.py")
+
+
+@pytest.fixture(autouse=True)
+def _no_option_variables_in_guard_tests(request, monkeypatch):
+    if any(fnmatch.fnmatch(request.path.name, pattern) for pattern in _GUARD_TESTS):
+        from agentic_pipeline.guard_adapter import _OPTION_VARIABLES
+
+        for name in _OPTION_VARIABLES:
+            monkeypatch.delenv(name, raising=False)
+
+
 # --- Shared projection of this repository's own graph ------------------------
 #
 # About 60 tests project this repository's graph, and one projection costs
