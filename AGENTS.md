@@ -1,6 +1,6 @@
 # Working in agentic-pipeline with Claude Code
 
-Claude Code sessions in this repository work under the same pipeline: the
+Claude Code sessions here work under the same pipeline: the
 guard hook, the gates and the role split are enforced or expected, not
 optional.
 
@@ -13,7 +13,7 @@ traceable, move checks to where defects start, remove rules that never fire.
 - **Guard hook** (`PreToolUse` on shell, write and agent-spawn tools,
   `.claude/settings.json`) is the installed guard,
   `python -m agentic_pipeline.guard_hook`, in checkout mode (`APIPE_HOME` is the
-  main checkout): a guard change made in a worktree is enforced only after
+  main checkout): a guard change in a worktree is enforced only after
   merge, pull and `uv sync` there. An unset `APIPE_HOME` blocks every call;
   restart sessions after pulling a settings change. Internals: "The guard" in
   `docs/install-claude.md`. Rules: `plugins/pipeline-guard`, plus the main-thread
@@ -45,7 +45,7 @@ traceable, move checks to where defects start, remove rules that never fire.
   start or crashes blocks (exit 2).
 - **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
   `backend-worker`, `frontend-worker`, `qa-judge` (roles defined in #146).
-- **Skills** (`.claude/skills/`) are generated from `skills/` by
+- **Skills** (`.claude/skills/`) are built from `skills/` by
   `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
 - **MCP**: `apipe` (approved on first use) gives read-only graph and decision
   queries. `apipe-dev` (dev-only) runs routine shell jobs and returns bounded
@@ -64,7 +64,7 @@ vendored; do not edit them.
 
 Core rules are in the "Pipeline rules" block below. Additions:
 
-1. **Labels and tickets.** CI labels a pull request (`docs/labels.md`).
+1. **Labels and tickets.** CI labels PRs (`docs/labels.md`).
    Guidance, not a rule: to hand over to a subagent, write a ticket and run
    `apipe ticket brief` (`docs/tickets.md`).
 2. **PR body.** Gates `pr-checklist`, `decision-citation`; decisions:
@@ -82,7 +82,7 @@ Core rules are in the "Pipeline rules" block below. Additions:
 6. **Scope** (guidance, not a rule). A rewrite of security-sensitive parsing such as the guard states
    its threat model and accepted gaps.
 7. **Shallow stacks** (guidance, not a rule). Independent work must not wait behind an epic-sized base.
-8. **CI** runs on self-hosted WSL runners (`hermes-d-wsl-*`). `unit`,
+8. **CI** uses self-hosted WSL runners (`hermes-d-wsl-*`). `unit`,
    `pr-checklist` and `decision-citation` are required on `main`, and every
    pipeline job must pass. A green run counts only for the head SHA it ran on.
 9. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
@@ -93,8 +93,7 @@ Core rules are in the "Pipeline rules" block below. Additions:
 ## Tests
 
 - Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux; the first
-  graph index build alone takes about 9.
-  Tree writes fail tests.
+  graph index build alone about 9.
 - Linux CI is authoritative. Some tests need bash/WSL and fail on plain
   Windows.
 - Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of
