@@ -103,6 +103,18 @@
  ],
  [
   "index",
+  "sqlite_autoindex_spawn_intents_1",
+  "spawn_intents",
+  null
+ ],
+ [
+  "index",
+  "sqlite_autoindex_takeover_leases_1",
+  "takeover_leases",
+  null
+ ],
+ [
+  "index",
   "sqlite_autoindex_telemetry_events_1",
   "telemetry_events",
   null
@@ -217,6 +229,12 @@
  ],
  [
   "table",
+  "spawn_intents",
+  "spawn_intents",
+  "CREATE TABLE spawn_intents (\n    intent_id TEXT PRIMARY KEY,\n    lease_id TEXT NOT NULL\n)"
+ ],
+ [
+  "table",
   "spec_verifications",
   "spec_verifications",
   "CREATE TABLE spec_verifications (\n    verification_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    feature_id TEXT NOT NULL,\n    contract_hash TEXT NOT NULL,\n    schema_version INTEGER NOT NULL,\n    contract_version INTEGER NOT NULL,\n    verifier TEXT NOT NULL,\n    planner TEXT NOT NULL,\n    verdict TEXT NOT NULL,\n    findings_json TEXT NOT NULL,\n    recorded_at TEXT NOT NULL\n)"
@@ -226,6 +244,12 @@
   "sqlite_sequence",
   "sqlite_sequence",
   "CREATE TABLE sqlite_sequence(name,seq)"
+ ],
+ [
+  "table",
+  "takeover_leases",
+  "takeover_leases",
+  "CREATE TABLE takeover_leases (\n    lease_id TEXT PRIMARY KEY,\n    holder_json TEXT NOT NULL\n)"
  ],
  [
   "table",

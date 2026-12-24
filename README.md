@@ -1188,7 +1188,12 @@ a non-author approval recorded for exactly the requested head
 complete traceability (`release_traceability_incomplete`), no open failure
 decision (`failure_decision_open`), and the PR still on that head
 (`release_head_moved`). merge-exec re-checks its own conditions live
-(`release_merge_refused`). The merge is journalled as `RELEASE_MERGE_REQUESTED`
+(`release_merge_refused`). For the gates that means: the diff gates, and every
+gate without a CI job, run locally against the real diff; a command gate with its
+own job in the generated workflow is taken from that job on the exact head and is
+not run again, so there is no second, independent run of the test suite before a
+merge. A PR that changes what CI runs gets every gate locally
+([#838](https://github.com/janne022/agentic-pipeline/issues/838)). The merge is journalled as `RELEASE_MERGE_REQUESTED`
 then `RELEASE_MERGED` (or `RELEASE_MERGE_REFUSED`); a call whose outcome is
 unknown stays `release_merge_unresolved` and is never retried under the same
 key; read the PR back and use `verify-landing`. A refusal is recorded only when a
