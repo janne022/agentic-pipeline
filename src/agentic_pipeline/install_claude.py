@@ -645,21 +645,21 @@ def _preflight(target: Path, writes: Iterable[str] = ()) -> tuple[str, str] | No
     return next((found for rel in writes if (found := _unwritable_target(target, rel))), None)
 
 
-def _written_in_folders(target: Path, graph: bool) -> list[str]:
+def _written_in_folders(target: Path, graph: bool) -> Iterator[str]:
     """One file per folder an install may write in, for `leading_outside`.
 
     The skill and design files are not listed: below `.claude/skills` their own checks
-    (`_obstacle`, `_design_obstacle`) decide.
+    (`_obstacle`, `_design_obstacle`) decide. Lazy: the manifest is read only after
+    `.apipe` passed.
     """
-    written = [".claude/settings.json", f"{AGENTS_DIR}/_", ".apipe/station.json",
-               ".github/pull_request_template.md"]
-    if _release_gate_source(target)[0] is None:
-        written.append(".apipe/pipeline/_")
-    if os.path.isfile(target / ".apipe" / "pipeline.yaml"):
-        written.append(".github/workflows/pipeline.yml")
+    yield from (".claude/settings.json", f"{AGENTS_DIR}/_", ".apipe/station.json",
+                ".github/pull_request_template.md")
     if graph:
-        written.append(".apipe/graph/_")
-    return written
+        yield ".apipe/graph/_"
+    if _release_gate_source(target)[0] is None:
+        yield ".apipe/pipeline/_"
+    if os.path.isfile(target / ".apipe" / "pipeline.yaml"):
+        yield ".github/workflows/pipeline.yml"
 
 
 def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
