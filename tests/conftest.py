@@ -199,6 +199,26 @@ def _child_pytest_temp_root(tmp_path_factory):
         yield
 
 
+# --- Guard tests do not read the caller's option variables -------------------
+#
+# The guard reads its ``_OPTION_VARIABLES`` from its own environment, and the
+# fixture above (or the verifier running this suite) sets one of them. A test of
+# the guard that wants one sets it itself. Hook child processes copy this
+# environment, so they get none either.
+
+_GUARD_TESTS = ("test_guard*.py", "test_pipeline_guard.py", "test_hook_fail_closed.py",
+                "test_skill_write_guard.py", "test_command_wrappers.py")
+
+
+@pytest.fixture(autouse=True)
+def _no_option_variables_in_guard_tests(request, monkeypatch):
+    if any(fnmatch.fnmatch(request.path.name, pattern) for pattern in _GUARD_TESTS):
+        from agentic_pipeline.guard_adapter import _OPTION_VARIABLES
+
+        for name in _OPTION_VARIABLES:
+            monkeypatch.delenv(name, raising=False)
+
+
 # --- Shared projection of this repository's own graph ------------------------
 #
 # About 60 tests project this repository's graph, and one projection costs

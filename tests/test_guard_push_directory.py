@@ -279,7 +279,12 @@ def test_a_checker_with_an_args_file_or_option_variable_makes_a_later_cd_refused
         guard_adapter.push_directory(shape.format(t=prefix), str(dirs["elsewhere"]))
 
 
-@pytest.mark.parametrize("name", ["PYTEST_ADDOPTS", "RUFF_CACHE_DIR", "MYPY_CACHE_DIR"])
+def test_the_callers_option_variables_do_not_reach_a_guard_test() -> None:
+    """The suite and the verifier set one; conftest.py clears them all before each guard test (#859)."""
+    assert guard_adapter._OPTION_VARIABLES.intersection(os.environ) == set()
+
+
+@pytest.mark.parametrize("name", sorted(guard_adapter._OPTION_VARIABLES))
 def test_an_option_variable_in_the_hooks_own_environment_makes_pytest_may_make(
         name: str, dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(dirs["elsewhere"])

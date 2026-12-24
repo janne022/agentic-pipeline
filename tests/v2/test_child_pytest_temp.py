@@ -160,9 +160,8 @@ def test_the_root_is_removed_and_links_are_not_followed(tmp_path, rig, code):
     assert (tmp_path / "outside" / "keep").read_text() == "keep"
 
 
-@pytest.mark.skipif(not LINUX, reason="process groups are POSIX only")
-def test_the_root_is_removed_when_the_command_is_killed_at_its_limit(tmp_path, rig, monkeypatch):
-    _ctrl_mod, _ctrl, _repo, verify = rig
+def _kill_after_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run out the command's limit as soon as the sleeping script has written its record."""
     real_wait = ProcessSupervisor._wait_exit
 
     def wait_after_record(pid, timeout):
@@ -172,6 +171,12 @@ def test_the_root_is_removed_when_the_command_is_killed_at_its_limit(tmp_path, r
         return real_wait(pid, 0.2)  # the script sleeps: this times out
 
     monkeypatch.setattr(ProcessSupervisor, "_wait_exit", staticmethod(wait_after_record))
+
+
+@pytest.mark.skipif(not LINUX, reason="process groups are POSIX only")
+def test_the_root_is_removed_when_the_command_is_killed_at_its_limit(tmp_path, rig, monkeypatch):
+    _ctrl_mod, _ctrl, _repo, verify = rig
+    _kill_after_record(tmp_path, monkeypatch)
     with pytest.raises(subprocess.TimeoutExpired):
         verify(_record_argv(tmp_path, "sleep"))
     assert not os.path.lexists(_recorded(tmp_path))
@@ -196,6 +201,91 @@ def test_a_root_that_cannot_be_removed_changes_nothing_and_is_named(tmp_path, ri
     root = _recorded(tmp_path)
     assert root.is_dir()
     assert str(root) in caplog.text and "planted" in caplog.text
+
+
+# argv: <record file> <directory the planted link points at>
+LOCKED = """import os, pathlib, sys
+root = pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
+for name in ("readonly", "readonly/inner", "no-search"):
+    (root / name).mkdir()
+    (root / name / "f").write_text("x")
+os.symlink(sys.argv[2], root / "readonly" / "link")
+pathlib.Path(sys.argv[1]).write_text(str(root))
+for name, mode in (("readonly/inner", 0o500), ("readonly", 0o500), ("no-search", 0o600)):
+    os.chmod(root / name, mode)
+"""
+
+# argv: <record file>. "stuck" cannot be opened, so it cannot be made writable either.
+STUCK = """import os, pathlib, sys
+root = pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
+for n in range(20):
+    (root / f"d{n}").mkdir()
+    (root / f"d{n}" / "f").write_text("x")
+    (root / f"f{n}").write_text("x")
+(root / "stuck").mkdir()
+(root / "stuck" / "f").write_text("x")
+pathlib.Path(sys.argv[1]).write_text(str(root))
+os.chmod(root / "stuck", 0)
+"""
+
+
+def _unprivileged() -> None:
+    if sys.platform == "win32" or os.geteuid() == 0:
+        pytest.skip("needs POSIX directory permissions that bind this user")
+
+
+def test_read_only_directories_left_by_the_command_are_removed(tmp_path, rig, caplog):
+    _unprivileged()
+    _ctrl_mod, _ctrl, _repo, verify = rig
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    outside.chmod(0o500)
+    try:
+        with caplog.at_level(logging.WARNING, logger=verification.__name__):
+            verify([sys.executable, "-c", LOCKED, str(tmp_path / "root.txt"), str(outside)])
+        assert not os.path.lexists(_recorded(tmp_path))
+        assert outside.stat().st_mode & 0o777 == 0o500  # the link to it was not followed
+        assert (outside / "keep").read_text() == "keep"
+        assert caplog.text == ""
+    finally:
+        outside.chmod(0o700)
+
+
+def test_what_cannot_be_removed_stays_alone_and_is_named(tmp_path, rig, caplog):
+    _unprivileged()
+    _ctrl_mod, _ctrl, _repo, verify = rig
+    with caplog.at_level(logging.WARNING, logger=verification.__name__):
+        verify([sys.executable, "-c", STUCK, str(tmp_path / "root.txt")])
+    root = _recorded(tmp_path)
+    try:
+        assert os.listdir(root) == ["stuck"]
+        assert str(root) in caplog.text and "PermissionError" in caplog.text and "stuck" in caplog.text
+    finally:
+        (root / "stuck").chmod(0o700)
+
+
+@pytest.mark.skipif(not LINUX, reason="the run row is written on Linux only")
+@pytest.mark.parametrize("end", ["0", "sleep"], ids=["returns", "killed-at-its-limit"])
+def test_an_interrupt_during_the_removal_leaves_no_run_row(tmp_path, rig, monkeypatch, end):
+    _ctrl_mod, ctrl, _repo, verify = rig
+    rows_at_removal = []
+
+    def rows():
+        with ctrl._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM verification_runs").fetchone()[0]
+
+    def interrupted(root, identity):
+        rows_at_removal.append(rows())
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(verification, "_remove_temp_root", interrupted)
+    if end == "sleep":
+        _kill_after_record(tmp_path, monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        verify(_record_argv(tmp_path, end))
+    assert rows_at_removal == [1]  # the row was there while the command's temp root was being removed
+    assert rows() == 0
 
 
 def test_a_removal_that_hangs_does_not_hold_the_verification(tmp_path, rig, monkeypatch, caplog):

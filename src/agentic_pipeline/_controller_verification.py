@@ -81,11 +81,25 @@ _TEMP_ROOT_ENV = "PYTEST_DEBUG_TEMPROOT"
 _TEMP_REMOVAL_TIMEOUT = 30.0
 
 
+def _make_directories_writable(root: str) -> None:
+    """Give the owner rwx on ``root`` and on the directories below it, so ``rmtree`` can empty them.
+
+    Each mode is changed through the descriptor ``fwalk`` opened without following a link, so
+    nothing outside ``root`` is touched. A directory that cannot be opened is left as it is.
+    """
+    if sys.platform != "win32":  # no fwalk there; a read-only directory does not stop a removal
+        with contextlib.suppress(OSError):
+            for _path, _directories, _files, descriptor in os.fwalk(root):
+                with contextlib.suppress(OSError):
+                    os.fchmod(descriptor, stat.S_IMODE(os.fstat(descriptor).st_mode) | stat.S_IRWXU)
+
+
 def _remove_temp_root(root: str, identity: tuple[int, int]) -> None:
     """Remove the directory ``root`` with identity (device, inode), waiting ``_TEMP_REMOVAL_TIMEOUT`` at most.
 
     The command ran as this user and may have replaced it: then nothing is deleted. ``rmtree``
-    removes links inside without following them. Never raises, so a result is never changed.
+    removes links inside without following them. After an error the rest is still removed. Never
+    raises, so a result is never changed.
     """
     problem: list[str] = []
 
@@ -95,7 +109,12 @@ def _remove_temp_root(root: str, identity: tuple[int, int]) -> None:
             if not stat.S_ISDIR(found.st_mode) or (found.st_dev, found.st_ino) != identity:
                 problem.append("it was replaced, so nothing was deleted")
                 return
-            shutil.rmtree(root)
+            _make_directories_writable(root)
+            try:
+                shutil.rmtree(root)
+            except OSError as exc:  # rmtree stops at the first error: name it, then remove the rest
+                problem.append(f"{type(exc).__name__}: {exc}")
+                shutil.rmtree(root, ignore_errors=True)
         except OSError as exc:
             problem.append(f"{type(exc).__name__}: {exc}")
 
@@ -272,7 +291,8 @@ class _VerificationMixin:
         """Run the verify command with a durable record around it (#817). ``run`` is the row's key columns.
 
         The row is written before the process starts and removed only when the run is known to be over: it
-        returned, it timed out (both after its processes were killed) or nothing was started. A killed or
+        returned, it timed out (both after its processes were killed) or nothing was started. The removal of
+        its temp root comes after that and does not decide it. A killed or
         interrupted caller leaves it for ``_unfinished_verification``. Linux only: elsewhere no hold is ever
         released and nothing could prove the row away.
         """
@@ -295,17 +315,19 @@ class _VerificationMixin:
             # Without a process supervisor the command inherits the controller's environment, not ``env``.
             with _child_temp_root(env if self.process_supervisor is not None else dict(os.environ),
                                   worktree) as child_env:
-                if self.process_supervisor is not None:
-                    returncode, _output, isolation = self.process_supervisor.run_isolated(
-                        argv, cwd=worktree, env=child_env, timeout=self._verification_timeout, on_spawn=on_spawn)
-                else:
-                    returncode = _run_group_with_timeout(argv, cwd=worktree, env=child_env,
-                                                         timeout=self._verification_timeout, on_spawn=on_spawn)
-            over = True
+                try:
+                    if self.process_supervisor is not None:
+                        returncode, _output, isolation = self.process_supervisor.run_isolated(
+                            argv, cwd=worktree, env=child_env, timeout=self._verification_timeout,
+                            on_spawn=on_spawn)
+                    else:
+                        returncode = _run_group_with_timeout(argv, cwd=worktree, env=child_env,
+                                                             timeout=self._verification_timeout, on_spawn=on_spawn)
+                except subprocess.TimeoutExpired:
+                    over = True
+                    raise
+                over = True  # before the temp root is removed: an interrupt there leaves no row
             return returncode, isolation
-        except subprocess.TimeoutExpired:
-            over = True
-            raise
         finally:
             if over or not spawned:
                 with self._connect() as conn:
