@@ -39,6 +39,7 @@ from typing import Any, Iterable, Iterator
 from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
 from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block, find_block
 from .agent_render import RenderError, atomic_write
+from .folder_links import is_link, leading_outside
 
 HOOK_MODULE = "agentic_pipeline.guard_hook"
 RELEASE_EXE = "apipe-guard"
@@ -97,8 +98,6 @@ FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init", "abstraction-an
                                    "frontend-ux", "repo-graph", "systems-under-the-hood")))
 #: Hex characters of a skill hash in station.json: short enough for the target's secrets gate.
 SKILL_HASH_CHARS = 16
-#: The bit of a Windows reparse tag saying the entry stands for another name.
-_NAME_SURROGATE = 0x20000000
 
 #: "Rules" holds only what a hook, a gate or CI refuses in an installed target; the rest
 #: is guidance (#475). tests/test_rule_enforcers.py checks this against docs/rule-enforcers.md.
@@ -543,14 +542,6 @@ def _skill_dir(rel: str) -> str:
     return "/".join(rel.split("/")[:3])
 
 
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or a Windows reparse point that stands for another name (a junction, a
-    symlink made by WSL), which `islink` does not report. Other reparse points, such as
-    OneDrive placeholders, are normal files and folders."""
-    tag = getattr(st, "st_reparse_tag", 0)  # Windows only
-    return stat.S_ISLNK(st.st_mode) or bool(tag & _NAME_SURROGATE)
-
-
 def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     """(path, what it is) of the first part of `rel` below `target` that an install must not
     write into or through; None when `rel` is a real file or can become one."""
@@ -563,7 +554,7 @@ def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
             return None
         except OSError:
             return here, "not readable"
-        if _is_link(st):
+        if is_link(st):
             return here, "a link"
         if i < len(parts) and not stat.S_ISDIR(st.st_mode):
             return here, "not a folder"
@@ -588,7 +579,7 @@ def _unusable_dir(path: Path) -> str | None:
     try:
         followed = os.stat(path)
     except OSError:  # dangling, a loop, or a link Windows cannot follow (made by WSL)
-        return "a link that leads nowhere" if _is_link(st) else "not readable"
+        return "a link that leads nowhere" if is_link(st) else "not readable"
     return None if stat.S_ISDIR(followed.st_mode) else "not a folder"
 
 
@@ -654,6 +645,23 @@ def _preflight(target: Path, writes: Iterable[str] = ()) -> tuple[str, str] | No
     return next((found for rel in writes if (found := _unwritable_target(target, rel))), None)
 
 
+def _written_in_folders(target: Path, graph: bool) -> list[str]:
+    """One file per folder an install may write in, for `leading_outside`.
+
+    The skill and design files are not listed: below `.claude/skills` their own checks
+    (`_obstacle`, `_design_obstacle`) decide.
+    """
+    written = [".claude/settings.json", f"{AGENTS_DIR}/_", ".apipe/station.json",
+               ".github/pull_request_template.md"]
+    if _release_gate_source(target)[0] is None:
+        written.append(".apipe/pipeline/_")
+    if os.path.isfile(target / ".apipe" / "pipeline.yaml"):
+        written.append(".github/workflows/pipeline.yml")
+    if graph:
+        written.append(".apipe/graph/_")
+    return written
+
+
 def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     """(path, what it is) of the first part of design file `rel` that cannot be used; None
     when it is a file or can become one. Unlike `_obstacle`, a link that works is followed."""
@@ -671,7 +679,7 @@ def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     try:
         followed = os.stat(target / rel)
     except OSError:
-        return rel, "a link that leads nowhere" if _is_link(st) else "not readable"
+        return rel, "a link that leads nowhere" if is_link(st) else "not readable"
     return None if stat.S_ISREG(followed.st_mode) else (rel, "not a file")
 
 
@@ -1095,7 +1103,8 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
               "usable (or remove or replace it) and run the install again.", file=sys.stderr)
         return 2
 
-    if blocked := _preflight(target):
+    if blocked := (leading_outside(target, _written_in_folders(target, graph))
+                   or _preflight(target)):
         return refuse(blocked)
     settings_path = target / ".claude" / "settings.json"
     mcp_path = target / ".mcp.json"
