@@ -1,6 +1,7 @@
 """The audit that fails a test writing into the real source tree (#680)."""
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import subprocess
@@ -80,14 +81,19 @@ def test_one(late):
 """
 
 
-def _run_late(tmp_path: Path, source: str, extra: list[str]) -> str:
-    """Run ``source`` as a test file under this repository's conftest.py; the run must fail."""
+def _run_late(tmp_path: Path, source: str, extra: list[str], **env: str) -> str:
+    """Run ``source`` as a test file under this repository's conftest.py; the run must fail.
+
+    The child gets its own base temporary directory. Without one, a child with ``-n`` takes
+    the next numbered directory under the user's shared pytest root and, when it exits,
+    deletes the old ones: whole suite runs left by others, which can take minutes.
+    """
     (tmp_path / "test_late.py").write_text(source, encoding="utf-8")
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p", "no:cacheprovider",
-         "-c", "pytest.ini", "--rootdir", ".", "test_late.py", *extra],
-        cwd=tmp_path, env=_child_env(), capture_output=True, text=True, timeout=300,
+         "-c", "pytest.ini", "--rootdir", ".", "--basetemp", "basetemp", "test_late.py", *extra],
+        cwd=tmp_path, env={**_child_env(), **env}, capture_output=True, text=True, timeout=300,
     )
     assert run.returncode == 1, run.stdout + run.stderr
     return run.stdout
@@ -104,6 +110,16 @@ def test_a_write_after_the_last_test_fails_the_run(tmp_path: Path, scope: str, e
     out = _run_late(tmp_path, LATE.format(scope=scope, path=probe, body="pass"), extra)
     assert _reports(out, "open src/never_written.py") == 1, out
     assert "earlier test" in out
+
+
+def test_the_child_run_does_not_clean_up_other_runs(tmp_path: Path) -> None:
+    root = tmp_path / "temproot"
+    old = [root / f"pytest-of-{getpass.getuser()}" / f"pytest-{n}" for n in range(8)]
+    for directory in old:
+        directory.mkdir(parents=True)
+    source = LATE.format(scope="session", path=str(REPO / "src" / "never_written.py"), body="pass")
+    _run_late(tmp_path, source, ["-n", "1"], PYTEST_DEBUG_TEMPROOT=str(root))
+    assert [d for d in old if not d.is_dir()] == []
 
 
 @pytest.mark.parametrize("extra", [[], ["-n", "1"]])
