@@ -35,22 +35,52 @@ def blame(events: list[Event], f: Filter, count: Counter, among: list[Event] | N
     return {w: count(f.but(attribution=w), among) for w in who}
 
 
-def not_recorded(events: list[Event], name: str, controller_read: bool, findings_read: bool) -> list[str]:
-    """The columns of a station whose 0 means that nothing records it, not that it did not happen."""
-    out: list[str] = []
-    if not any(matches(e, Filter(station=name, flow=True)) for e in events):
-        out += ["entered", "passed", "sent_back", "time"]
-    if not (findings_read or controller_read):  # the two sources that hold findings
-        out += ["found_here", "blamed", "escaped"]
-    if not controller_read:
-        out += ["repairs", "interventions"]
-        if not any(matches(e, Filter(station=name, kind="stop,refusal")) for e in events):
-            out.append("stops")
+_FINDING_FILES = ("raw.jsonl", "manual.jsonl", "later.jsonl", "recovered.jsonl")
+# the stations the journal moves items through, and the table that holds the rest of one station's flow
+_JOURNAL_STATIONS = frozenset(run_trace.EVENT_STATIONS.values()) | {run_trace.UNKNOWN_STATION}
+_SIDE_TABLES = {"worker": "failure_attempts", "milestone-verification": "verification_runs",
+                "spec-verification": "spec_verifications"}
+_TIMED = ("planner-contract", "worker", "milestone-verification", "ci", "qa-review", "release")
+
+
+def recorded(name: str, read: set[str]) -> set[str]:
+    """The columns of a station that what was read records; ``read`` holds the tables and files that were.
+
+    A column of a station that is not in this set and counts nothing is unknown, not zero."""
+    journal = "journal_events" in read
+    findings = any(f in read for f in _FINDING_FILES)
+    labels = findings and "labels.jsonl" in read
+    side = _SIDE_TABLES.get(name)
+    flow = journal and name in _JOURNAL_STATIONS and (side is None or side in read)
+    reviews = name == "qa-review" and "verdicts.jsonl" in read
+    out: set[str] = set()
+    if flow or reviews:
+        out |= {"entered", "passed"}
+    if (flow and "refusals" in read) or reviews:
+        out.add("sent_back")
+    if journal and name in _TIMED:
+        out.add("time")
+    if journal:
+        out |= {"found_here", "blamed", "escaped", "repairs", "interventions"}
+    if labels or (findings and name == "qa-review" and "verdicts.jsonl" in read):
+        out.add("found_here")
+    if labels or (findings and name == run_trace.UNKNOWN_STATION):
+        out.add("blamed")
+    if labels:
+        out.add("escaped")
+    if name == "gate":  # guard refusals are in the activity ledger alone
+        if "lines" in read:
+            out.add("stops")
+    elif journal and "refusals" in read and (name != "milestone-verification" or "verification_runs" in read):
+        out.add("stops")
     return out
 
 
-def stations(events: list[Event], base: Filter, count: Counter, controller_read: bool,
-             findings_read: bool) -> list[dict]:
+_COLUMNS = ("entered", "passed", "sent_back", "found_here", "blamed", "escaped", "repairs", "stops",
+            "interventions", "time")
+
+
+def stations(events: list[Event], base: Filter, count: Counter, read: set[str]) -> list[dict]:
     rows = [e for e in events if matches(e, base)]
     present = {run_trace.base_station(e.station) for e in rows}
     present |= {run_trace.base_station(e.found_at) for e in rows if e.found_at and e.found_at != "post-merge"}
@@ -70,7 +100,7 @@ def stations(events: list[Event], base: Filter, count: Counter, controller_read:
         if durations:
             time = {"n": count(timed, rows), "median_s": round(statistics.median(durations), 1),
                     "p90_s": round(durations[max(0, math.ceil(0.9 * len(durations)) - 1)], 1)}
-        out.append({
+        row = {
             "station": name,
             "entered": entered,
             "passed": count(flow.but(outcome="passed"), mine),
@@ -86,8 +116,11 @@ def stations(events: list[Event], base: Filter, count: Counter, controller_read:
             "repairs": count(here.but(kind="repair"), mine),
             "stops": count(here.but(kind="stop,refusal"), mine),
             "time": time,
-            "not_recorded": not_recorded(events, name, controller_read, findings_read),
-        })
+        }
+        known = recorded(name, read)
+        row["not_recorded"] = [c for c in _COLUMNS if c not in known
+                               and not (row[c] if c == "time" else row[c]["count"])]
+        out.append(row)
     return out
 
 

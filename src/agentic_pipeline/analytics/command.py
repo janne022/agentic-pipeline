@@ -245,15 +245,13 @@ def _window(s: Session, f: query.Filter) -> tuple[dict, list[str]]:
 
 def _number(row: dict, name: str) -> str:
     """A column of a station; a 0 that nothing records is "-", which is not a zero."""
-    value = row[name]["count"]
-    return "-" if name in row["not_recorded"] and not value else str(value)
+    return "-" if name in row["not_recorded"] else str(row[name]["count"])
 
 
 def cmd_stations(s: Session) -> int:
     base = query.Filter(since=_time(s.args.since), until=_time(s.args.until, end=True))
-    was_read = {x["name"] for x in s.data.sources if x["status"] in ("ok", "partial")}
-    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), "controller" in was_read,
-                            "findings" in was_read)
+    read = {item for source in s.data.sources for item in source["read"]}  # tables and files, not statuses
+    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), read)
     window, said = _window(s, base) if base.since or base.until else ({}, [])
     apart = _apart(s, base)
     if s.args.as_json:
@@ -267,7 +265,7 @@ def cmd_stations(s: Session) -> int:
         rate = row["sent_back_rate"]
         share = "-" if rate["share"] is None else f"{rate['share']:.0%}"
         line = (f"{row['station']}: entered {_number(row, 'entered')}, passed {_number(row, 'passed')}, sent back "
-                f"{_number(row, 'sent_back')} ({share}, n={rate['n']['count']}), found here {_number(row, 'found_here')}, "
+                f"{_number(row, 'sent_back')} ({share}, n={_number(row, 'entered')}), found here {_number(row, 'found_here')}, "
                 f"blamed {_number(row, 'blamed')}, escaped {_number(row, 'escaped')}, repairs {_number(row, 'repairs')}, "
                 f"stops {_number(row, 'stops')}, interventions {_number(row, 'interventions')}")
         if row["time"]:
@@ -547,6 +545,10 @@ def cmd_export(s: Session) -> int:
         sys.stdout.write(text)
     if s.empty:
         print("no data yet", file=sys.stderr)
+    if form == "csv":  # CSV has no place for the sources: without this a row that was not read is a row of none
+        said += [f"source {x['name']}: {x['status']} [{x['path']}]; what was not read is not in this export: "
+                 + "; ".join(f"{why} ({n})" for why, n in sorted(x["skipped"].items()))
+                 for x in s.data.sources if x["status"] != "ok"]
     for line in said + (_apart_line(apart) if apart else []):  # beside the data, not in it
         print(line, file=sys.stderr)
     return 0

@@ -1,6 +1,7 @@
 """stations, patterns, list, show, trace, export and refresh of `apipe analytics` (#831)."""
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -9,6 +10,8 @@ import shutil
 import sqlite3
 import time
 from pathlib import Path
+
+import pytest
 
 from agentic_pipeline import cli, run_trace
 from agentic_pipeline.analytics.command import analytics_main
@@ -241,7 +244,7 @@ def test_an_unlabelled_finding_is_not_lost_from_stations(tmp_path, capsys):
     unknown = next(s for s in run(capsys, tmp_path, "stations")["stations"] if s["station"] == "unknown")
     assert unknown["blamed"]["count"] == 1 and unknown["escaped"]["count"] == 0
     assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
-    assert "unknown: entered -, passed -, sent back - (-, n=0), found here 0, blamed 1" in capsys.readouterr().out
+    assert "unknown: entered -, passed -, sent back - (-, n=-), found here 0, blamed 1" in capsys.readouterr().out
 
 
 def test_findings_without_a_time_are_in_no_window_and_are_said_so(tmp_path, capsys):
@@ -473,6 +476,93 @@ def test_an_unreadable_source_is_named_and_its_columns_are_not_zero(tmp_path, ca
     assert analytics_main(["stations", "--repo", str(tmp_path)]) == 0
     text = capsys.readouterr().out
     assert "controller: unreadable" in text and "found here -, blamed -, escaped -, repairs -" in text
+
+
+def _default_db(repo: Path) -> Path:
+    db = repo / ".apipe" / "artifacts" / "pipeline-v2" / "controller.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    return db
+
+
+def _three_forms(capsys, repo: Path) -> tuple[dict, str, str]:
+    """(stations of --json by name, the text of stations, what the CSV export says beside the data)."""
+    rows = {s["station"]: s for s in run(capsys, repo, "stations")["stations"]}
+    assert analytics_main(["stations", "--repo", str(repo)]) == 0
+    text = capsys.readouterr().out
+    assert analytics_main(["export", "--repo", str(repo)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("id,at,source,")
+    return rows, text, captured.err
+
+
+def _line_of(text: str, station: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(f"{station}: "))
+
+
+@pytest.mark.parametrize("kind", ["zero bytes", "another program"])
+def test_a_database_without_a_journal_shows_no_zero(tmp_path, capsys, kind):
+    dataset(tmp_path, [1])
+    db = _default_db(tmp_path)
+    if kind == "zero bytes":
+        db.write_bytes(b"")
+    else:
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.execute("CREATE TABLE notes (body TEXT)")
+            conn.commit()
+    rows, text, beside = _three_forms(capsys, tmp_path)
+    assert {"entered", "repairs", "stops", "interventions"} <= set(rows["worker"]["not_recorded"])
+    assert "repairs -, stops -, interventions -" in _line_of(text, "worker")
+    assert "source controller: partial" in beside and "the table journal_events is absent" in beside
+
+
+def test_a_journal_without_the_refusals_table_shows_no_stops_of_zero(tmp_path, capsys):
+    from test_analytics_controller import old_database
+
+    old_database(_default_db(tmp_path), [{"event_type": "FEATURE_CREATED"}])
+    rows, text, beside = _three_forms(capsys, tmp_path)
+    worker = rows["worker"]
+    assert "stops" in worker["not_recorded"] and "repairs" not in worker["not_recorded"]
+    assert "repairs 0, stops -, interventions 0" in _line_of(text, "worker")
+    assert "the table refusals is absent" in beside
+
+
+def test_a_dataset_without_a_readable_line_shows_no_zero(tmp_path, capsys):
+    directory = tmp_path / "data" / "review-findings"
+    directory.mkdir(parents=True)
+    for name in ("verdicts", "raw", "labels"):
+        (directory / f"{name}.jsonl").write_text("{broken\n", encoding="utf-8")
+    (directory / "manual.jsonl").write_text("", encoding="utf-8")
+    _jsonl(tmp_path / ".apipe" / "runs" / "s1.jsonl",
+           [{"ts": "2026-12-01T00:00:00Z", "event": "guard_refusal", "actor": "main", "rule_id": "G-P"}])
+    rows, text, beside = _three_forms(capsys, tmp_path)
+    for station in ("worker", "qa-review"):
+        assert {"entered", "found_here", "blamed", "escaped"} <= set(rows[station]["not_recorded"])
+        assert "found here -, blamed -, escaped -" in _line_of(text, station)
+    assert "stops" not in rows["gate"]["not_recorded"] and "stops 1" in _line_of(text, "gate")
+    assert "source findings: partial" in beside and "not a JSON object" in beside
+
+
+def test_sources_that_were_read_and_are_empty_show_zero(tmp_path, capsys):
+    from test_analytics_controller import old_database
+
+    directory = tmp_path / "data" / "review-findings"
+    directory.mkdir(parents=True)
+    for name in ("verdicts", "raw", "labels"):
+        (directory / f"{name}.jsonl").write_text("", encoding="utf-8")
+    db = old_database(_default_db(tmp_path), [])
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        for table in ("refusals (refusal_id)", "failure_attempts (attempt_id)", "spec_verifications (feature_id)",
+                      "verification_runs (reservation_id)", "features (feature_id)"):
+            conn.execute(f"CREATE TABLE {table}")
+        conn.commit()
+    _jsonl(tmp_path / ".apipe" / "runs" / "s1.jsonl",
+           [{"ts": "2026-12-01T00:00:00Z", "event": "guard_refusal", "actor": "main", "rule_id": "G-P"}])
+    rows, text, beside = _three_forms(capsys, tmp_path)
+    assert rows["worker"]["not_recorded"] == []
+    assert rows["worker"]["blamed"]["count"] == 0
+    assert "entered 0, passed 0, sent back 0 (-, n=0), found here 0, blamed 0, escaped 0, repairs 0, stops 0, " \
+           "interventions 0" in _line_of(text, "worker")
+    assert "source " not in beside
 
 
 def test_new_names_what_the_last_mark_did_not_hold_and_unfired_codes_are_listed(tmp_path, capsys):

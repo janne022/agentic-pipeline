@@ -425,6 +425,10 @@ class _Controller:
             self.link(eid, "belongs-to", self.created.get(str(row.get("feature_id") or "")))
 
 
+def _skips(result: ReadResult) -> int:
+    return sum(result.skipped.values())
+
+
 def _jsonl(path: Path, result: ReadResult, prefix: str = "") -> list[tuple[int, dict]]:
     """(line number, object) of every readable line; an unreadable one is counted, never fatal."""
     rows: list[tuple[int, dict]] = []
@@ -468,8 +472,11 @@ class FindingsReader:
                 result.status = "partial"
                 result.skip(f"{name}.jsonl is absent")
             return []
+        before = _skips(result)
         rows = [row for _, row in _jsonl(path, result, f"{name}.jsonl: ")]
-        result.count(f"{name}.jsonl", len(rows))
+        # `read` names only what was read: a file without one readable line is not an empty file
+        if rows or _skips(result) == before:
+            result.count(f"{name}.jsonl", len(rows))
         return rows
 
     def read(self) -> ReadResult:
@@ -481,6 +488,11 @@ class FindingsReader:
         verdicts = self._rows("verdicts", result)
         by_file = {name: self._rows(name, result) for name in _FINDING_FILES}
         findings = [row for rows in by_file.values() for row in rows]
+        # no finding read, and one of the files unread or the required one absent: the empty ones say nothing
+        if not findings and any((n == "raw" or (self.directory / f"{n}.jsonl").is_file())
+                                and f"{n}.jsonl" not in result.read for n in _FINDING_FILES):
+            for name in _FINDING_FILES:
+                result.read.pop(f"{name}.jsonl", None)
         by_hand = {str(row.get("id")) for row in by_file["manual"]}
         labels = {str(x.get("id")): x for x in self._rows("labels", result)}
         unparsed = self._rows("unparsed", result)
@@ -584,12 +596,18 @@ class LedgerReader:
             result.status = "missing"
             result.skip("no session files")
             return result
+        lines, unread = 0, False
         for path in files:
             session = clean(path.stem, FIELD_MAX)
             result.count("sessions")
-            for number, row in _jsonl(path, result):
-                result.count("lines")
+            before = _skips(result)
+            rows = _jsonl(path, result)
+            unread = unread or (not rows and _skips(result) > before)
+            lines += len(rows)
+            for number, row in rows:
                 self._entry(result, session, number, row)
+        if lines or not unread:
+            result.count("lines", lines)
         return result
 
     def _entry(self, result: ReadResult, session: str, number: int, row: dict) -> None:
