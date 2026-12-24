@@ -9,6 +9,31 @@ import argparse
 import sys
 from pathlib import Path
 
+def _findings_comment(args: argparse.Namespace) -> int:
+    """Write the PR comment for a review. It posts nothing: the session posts it with `gh`."""
+    from .review_findings import REPORT_MAX_BYTES, FindingsError, verdict_comment
+    if not args.report_file or not args.head:
+        print("apipe findings comment: needs --report-file <path|-> and --head <sha>", file=sys.stderr)
+        return 2
+    try:
+        if args.report_file == "-":
+            data = sys.stdin.buffer.read(REPORT_MAX_BYTES + 1)
+        else:
+            with open(args.report_file, "rb") as fh:
+                data = fh.read(REPORT_MAX_BYTES + 1)
+        text = verdict_comment(data, args.head)
+        if args.out:
+            args.out.write_bytes(text.encode("utf-8"))
+        elif hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(text.encode("utf-8"))
+        else:
+            sys.stdout.write(text)
+    except (FindingsError, OSError) as exc:
+        print(f"apipe findings comment: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _trace_cmd(args) -> int:
     import json
     from .traceability import TraceError, build_ledger, render_text
@@ -454,9 +479,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_find = sub.add_parser(
         "findings",
-        help="pattern report over the harvested qa-judge review findings",
+        help="pattern report over qa-judge review findings, and the PR comment for one review",
     )
-    p_find.add_argument("action", choices=["report"])
+    p_find.add_argument("action", choices=["report", "comment"])
+    p_find.add_argument("--report-file", help="comment: the reviewer's final message ('-' for stdin)")
+    p_find.add_argument("--head", help="comment: the pull request's full head SHA")
+    p_find.add_argument("--out", type=Path, help="comment: write the comment here instead of printing it")
     p_find.add_argument("--data", type=Path, default=Path("data/review-findings"))  # g0:allow:secrets #265 repo path, not a credential
     p_find.add_argument("--json", action="store_true", dest="as_json")
     p_find.add_argument("--from-controller", action="store_true",
@@ -576,6 +604,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "trace":
         return _trace_cmd(args)
     if args.command == "findings":
+        if args.action == "comment":
+            return _findings_comment(args)
         from .review_findings import FindingsError, report_from_controller, report_main
         if args.from_controller:
             if args.db is None:
