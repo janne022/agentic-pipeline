@@ -16,10 +16,10 @@ file_hashes:
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 92910b5f23ad src/agentic_pipeline/_controller_dispatch.py
   - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
-  - 3e1b83c2caaf src/agentic_pipeline/_controller_verification.py
+  - 56509d28d9a3 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
-  - a946597d5fcb src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:be8f79652f18c6f95b93b10bb5966ba44b90c250dc5e3666439c1a374a8a5a22
+  - 2dc4b76786b3 src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:6912e7ca82e4b444a46d06b958b97886ec09f64d4f6951e50488b4d4bf939d39
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -125,7 +125,7 @@ something the controller checks. A `ProcessSupervisor` (Linux) supplied through
 this controller instance spawned and verified terminated. It attests verifier
 isolation (#276) while it is available: `run_isolated` runs the verification
 command in a new session and process group with an allowlisted, credential-scrubbed
-environment (`APIPE_VERIFIER=1`), kills leftover group members, and the journal
+environment (`APIPE_VERIFIER=1`, and its own pytest temp root, below), kills leftover group members, and the journal
 records pgid, sid, env names (never values) and `escapees_killed`. Descendants
 that left the group (`setsid`, double fork) are killed too: they are attributed to
 the run by a per-run random marker the supervisor adds to the verifier environment
@@ -162,6 +162,28 @@ writer terminated, and the hold survives a controller restart (see
 stranded hold" below). That hold is a cooperative same-database
 guard. It does not quarantine file contents or make a replacement worker safe
 against unmanaged writers, other databases or filesystem aliases.
+
+### Temporary files of a verification command (#859)
+
+pytest without `--basetemp` takes a numbered directory under
+`<temp root>/pytest-of-<user>` and removes old ones there when it exits. In a shared
+temp directory those can be whole runs of others, and removing them counts against
+the command's time limit. So every verification command gets
+`PYTEST_DEBUG_TEMPROOT` set to a fresh directory (`apipe-vt-*`) under the
+controller's temp directory, outside the target's work tree. `command_argv` does
+not change.
+
+- A value already in the command's environment is kept, and a command that sets the
+  variable itself (`env PYTEST_DEBUG_TEMPROOT=... pytest`) wins. The supervised
+  verifier's scrubbed environment never carries the controller's own value.
+- The directory is removed after the command, also when it fails or is killed at its
+  limit. Links inside it are not followed. If the command replaced the directory,
+  nothing is deleted.
+- The controller waits at most 30 seconds for the removal. A directory it could not
+  remove is named in a warning; the result of the verification does not change.
+- If no directory can be made, or it would lie in the work tree, the command runs
+  without one and a warning says so.
+- A controller that is itself killed leaves its directory behind.
 
 ### Lease and reservation lifetimes (#753)
 

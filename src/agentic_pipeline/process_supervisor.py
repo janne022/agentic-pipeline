@@ -1029,7 +1029,8 @@ def _identity(info: ProcInfo | None) -> dict[str, int] | None:
 
 
 def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float,
-                           on_spawn: Callable[[dict[str, int] | None], None] | None = None) -> int:
+                           on_spawn: Callable[[dict[str, int] | None], None] | None = None,
+                           env: dict[str, str] | None = None) -> int:
     """``subprocess.run`` equivalent whose timeout kills the whole process group and reaps it (#370).
 
     Plain ``subprocess.run`` kills only the direct child, leaving grandchildren running after the
@@ -1045,7 +1046,7 @@ def run_group_with_timeout(argv: list[str], *, cwd: Path, timeout: float,
     posix = os.name == "posix"
     exited = True
     with subprocess.Popen(argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
-                          start_new_session=posix) as proc:
+                          env=env, start_new_session=posix) as proc:
         try:
             if on_spawn is not None:
                 on_spawn(_identity(read_proc(proc.pid)))

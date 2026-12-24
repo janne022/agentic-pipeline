@@ -6,13 +6,20 @@ body reads a name that tests patch on ``agentic_pipeline.controller`` (``_git_so
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
+import threading
 from typing import Any
 import uuid
 
@@ -66,6 +73,71 @@ def scrub_verifier_env(env: dict[str, str]) -> dict[str, str]:
             out[name] = value
     out["APIPE_VERIFIER"] = "1"
     return out
+
+
+_LOG = logging.getLogger(__name__)
+_TEMP_ROOT_ENV = "PYTEST_DEBUG_TEMPROOT"
+#: Longest wait for the removal of a command's temp root; far below the reservation's margin.
+_TEMP_REMOVAL_TIMEOUT = 30.0
+
+
+def _remove_temp_root(root: str, identity: tuple[int, int]) -> None:
+    """Remove the directory ``root`` with identity (device, inode), waiting ``_TEMP_REMOVAL_TIMEOUT`` at most.
+
+    The command ran as this user and may have replaced it: then nothing is deleted. ``rmtree``
+    removes links inside without following them. Never raises, so a result is never changed.
+    """
+    problem: list[str] = []
+
+    def remove() -> None:
+        try:
+            found = os.lstat(root)
+            if not stat.S_ISDIR(found.st_mode) or (found.st_dev, found.st_ino) != identity:
+                problem.append("it was replaced, so nothing was deleted")
+                return
+            shutil.rmtree(root)
+        except Exception as exc:
+            if os.path.lexists(root):
+                problem.append(f"{type(exc).__name__}: {exc}")
+
+    try:
+        worker = threading.Thread(target=remove, name="apipe-temp-removal", daemon=True)
+        worker.start()
+        worker.join(_TEMP_REMOVAL_TIMEOUT)
+        if worker.is_alive():
+            problem.append(f"removal took longer than {_TEMP_REMOVAL_TIMEOUT} s")
+    except RuntimeError as exc:  # no thread could be started
+        problem.append(str(exc))
+    if problem:
+        _LOG.warning("temporary directory %s of a verification command was not removed: %s", root, problem[0])
+
+
+@contextlib.contextmanager
+def _child_temp_root(env: dict[str, str], worktree: str) -> Iterator[dict[str, str]]:
+    """``env`` with a fresh ``PYTEST_DEBUG_TEMPROOT`` for one verification command, removed afterwards (#859).
+
+    Without one, a pytest run in the command removes old directories under the shared
+    ``pytest-of-<user>`` when it exits, inside the command's time limit. A value already in ``env``
+    is kept. If no directory can be made outside ``worktree``, ``env`` is used as it is.
+    """
+    if _TEMP_ROOT_ENV in env:
+        yield env
+        return
+    try:
+        root = os.path.realpath(tempfile.mkdtemp(prefix="apipe-vt-"))  # short: socket paths are limited
+        made = os.lstat(root)
+    except OSError as exc:
+        _LOG.warning("no temporary directory for the verification command: %s", exc)
+        yield env
+        return
+    try:
+        if _worktree_paths_overlap(root, worktree):
+            _LOG.warning("temporary directory %s lies in the work tree and is not used", root)
+            yield env
+        else:
+            yield {**env, _TEMP_ROOT_ENV: root}
+    finally:
+        _remove_temp_root(root, (made.st_dev, made.st_ino))
 
 
 class _VerificationMixin:
@@ -218,12 +290,15 @@ class _VerificationMixin:
 
         try:
             isolation = None
-            if self.process_supervisor is not None:
-                returncode, _output, isolation = self.process_supervisor.run_isolated(
-                    argv, cwd=worktree, env=env, timeout=self._verification_timeout, on_spawn=on_spawn)
-            else:
-                returncode = _run_group_with_timeout(argv, cwd=worktree, timeout=self._verification_timeout,
-                                                     on_spawn=on_spawn)
+            # Without a process supervisor the command inherits the controller's environment, not ``env``.
+            with _child_temp_root(env if self.process_supervisor is not None else dict(os.environ),
+                                  worktree) as child_env:
+                if self.process_supervisor is not None:
+                    returncode, _output, isolation = self.process_supervisor.run_isolated(
+                        argv, cwd=worktree, env=child_env, timeout=self._verification_timeout, on_spawn=on_spawn)
+                else:
+                    returncode = _run_group_with_timeout(argv, cwd=worktree, env=child_env,
+                                                         timeout=self._verification_timeout, on_spawn=on_spawn)
             over = True
             return returncode, isolation
         except subprocess.TimeoutExpired:

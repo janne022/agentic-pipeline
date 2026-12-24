@@ -182,6 +182,23 @@ def _no_real_listener():
         pytest.fail("started a real gh event listen:\n" + "\n".join(started), pytrace=False)
 
 
+# --- Child pytest runs stay out of the shared temp directory (#859) -----------
+#
+# pytest without ``--basetemp`` removes old numbered directories under
+# ``<temp root>/pytest-of-<user>`` when it exits, which can be whole runs of
+# others and can take minutes. A child that inherits this environment takes a
+# root inside this session's own temp directory instead.
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _child_pytest_temp_root(tmp_path_factory):
+    # ``mktemp`` fixes this session's own base directory first, so it does not move.
+    root = tmp_path_factory.mktemp("child-temproot")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PYTEST_DEBUG_TEMPROOT", str(root))
+        yield
+
+
 # --- Shared projection of this repository's own graph ------------------------
 #
 # About 60 tests project this repository's graph, and one projection costs
