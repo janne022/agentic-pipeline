@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import guard_hook, install_claude
+from agentic_pipeline import agent_render, guard_hook, install_claude
 from agentic_pipeline.agent_render import atomic_write
 from agentic_pipeline.cli import main
 from agentic_pipeline.init import propose_manifest_yaml
@@ -315,12 +315,32 @@ def test_a_file_held_open_is_a_clean_refusal(target, capsys):
 def test_a_replaced_file_keeps_its_mode_and_a_link_stays_a_link(target):
     real = target / "docs-agents.md"
     real.write_bytes(b"# mine\n")
-    real.chmod(0o640)
+    real.chmod(0o750)
     (target / "AGENTS.md").symlink_to(real.name)
     assert install(target) == 0
     assert (target / "AGENTS.md").is_symlink()
-    assert real.stat().st_mode & 0o777 == 0o640
+    assert real.stat().st_mode & 0o777 == 0o750
     assert BEGIN.encode() in real.read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+def test_a_file_in_a_linked_folder_is_written_in_the_real_folder(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to("real", target_is_directory=True)
+    atomic_write(tmp_path / "link" / "f", b"new")
+    assert (tmp_path / "link").is_symlink()
+    assert [p.name for p in (tmp_path / "real").iterdir()] == ["f"]
+    assert (tmp_path / "real" / "f").read_bytes() == b"new"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace a read-only file")
+def test_opencode_init_still_renews_a_read_only_config(tmp_path):
+    path = tmp_path / "opencode.json"
+    path.write_bytes(b"{}\n")
+    path.chmod(0o444)
+    written, conflicts = agent_render.init("opencode", tmp_path)
+    assert written and not conflicts
+    assert path.stat().st_mode & 0o777 == 0o444 and b"planner" in path.read_bytes()
 
 
 @needs_permissions

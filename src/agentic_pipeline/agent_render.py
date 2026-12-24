@@ -251,10 +251,10 @@ def _new_file_mode(directory: Path) -> int:
         os.unlink(probe)
 
 
-def atomic_write(target: Path, data: bytes) -> None:
+def atomic_write(target: Path, data: bytes, *, over_read_only: bool = False) -> None:
     """Replace `target` through a temp file in its directory, so it holds the old bytes or
     the new ones, never a part. A symlink stays one, the mode stays, a read-only file is
-    refused. An OSError names `target`, not the temp file."""
+    refused unless `over_read_only`. An OSError names `target`, not the temp file."""
     try:
         real = Path(os.path.realpath(target))
         real.parent.mkdir(parents=True, exist_ok=True)
@@ -262,7 +262,8 @@ def atomic_write(target: Path, data: bytes) -> None:
             mode = os.stat(real).st_mode & 0o7777
         except FileNotFoundError:
             mode = None
-        if mode is not None and not os.access(real, os.W_OK):  # a replace would pass it
+        # a replace would pass a read-only file
+        if not over_read_only and mode is not None and not os.access(real, os.W_OK):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
         try:
@@ -332,7 +333,8 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
             del agents[n]
         data["agent"] = agents
         data.setdefault("$schema", "https://opencode.ai/config.json")
-        atomic_write(target, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        atomic_write(target, text.encode("utf-8"), over_read_only=True)  # as before #773
         return [f"{target}: agent.{n}" for n in changes_o + drops], []
     text = _read(target) or ""
     before, block, after = _codex_split(text)
