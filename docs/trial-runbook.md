@@ -7,9 +7,9 @@ covers:
   - tests/test_trial_runbook.py
   - src/agentic_pipeline/ci_admission.py
 file_hashes:
-  - 92e10edd5a83 src/agentic_pipeline/ci_admission.py
+  - 167bcaeb47cb src/agentic_pipeline/ci_admission.py
   - 0af441034ef9 tests/test_trial_runbook.py
-fingerprint: sha256:decb0f9d4301819170882087a3f24c351d4b846860bad0546dacb3935cb4f7aa
+fingerprint: sha256:5839774304372201bc58835eb9d0032d9d0efd2908f0e87dde0c285a79f7ab9f
 ---
 
 # Trial runbook: one feature, supervised, end to end

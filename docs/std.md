@@ -8,8 +8,8 @@ covers:
   - tests/conftest.py
 file_hashes:
   - 61add1da434d .apipe/pipeline.yaml
-  - ec0bf720bd0a tests/conftest.py
-fingerprint: sha256:2c1cf63744f70dbc446e9d689584cad2c9c5e9540e12b3e2ab0c2ce6561ac6fd
+  - 1c0fa40cf7ec tests/conftest.py
+fingerprint: sha256:f0a5f8e2c2544441b09e9b01a9660387e6de60cb0f50c42c874fa3e311ba6fd9
 ---
 
 # agentic-pipeline software test description
@@ -37,7 +37,7 @@ The test system exists to answer one question per requirement: *what measured re
 1. **Evidence over assertion.** A test passes only by observing a real result: an exit code from an executed command, a file on disk, a SQLite row, an HTTP response, or a browser/DOM measurement. A caller-supplied flag or a prose claim is never sufficient.
 2. **Fail closed.** Unreadable CI, malformed evidence, a missing artifact, an unknown role or an untested harness version produces a refusal or hold, never a pass.
 3. **Independent execution.** Acceptance verification runs the declared command in an executor the implementer does not control. The implementer's test process is not the verifier.
-4. **Determinism where promised.** Unit, component and contract tests use temporary directories, fixed clocks/seeds and stubbed provider responses. They must not depend on network access, an authenticated account or ambient repository state. Some deliberately read this repository's own files, and the graph tests (`tests/test_graph_*.py`) read its graph. None may write into it: `tests/conftest.py` fails a test whose own process writes into `src`, `tests`, `scripts`, `.claude`, `.apipe` or `docs` of the source tree (`__pycache__` and `.apipe/graph` excepted; writes by a subprocess are not seen).
+4. **Determinism where promised.** Unit, component and contract tests use temporary directories, fixed clocks/seeds and stubbed provider responses. They must not depend on network access, an authenticated account or ambient repository state. Some deliberately read this repository's own files, and the graph tests (`tests/test_graph_*.py`) read its graph. None may write into it: `tests/conftest.py` fails a test whose own process writes into `src`, `tests`, `scripts`, `.claude`, `.apipe` or `docs` of the source tree (`__pycache__` and `.apipe/graph` excepted). A write in a fixture teardown after the last test fails the run. `tests/tree_audit.py` names what it does not see, such as writes by a subprocess or by C code.
 5. **Live tests are separate and opt-in.** Probes that contact a model provider require an explicit flag, consume usage and are never part of the default gate ladder.
 6. **Negative controls are first-class.** For every strong claim (tenant isolation, exact-head CI, non-self-review, frozen oracle) there is a deliberately broken variant that must fail.
 7. **One test, one reason to fail.** A test asserts the named property; a failure message names the property and the observed value.

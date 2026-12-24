@@ -156,8 +156,9 @@ def _fail_on_tree_writes() -> None:
     written = _tree_audit.drain()
     if written:
         pytest.fail(
-            "wrote into the real source tree (other tests read and build it); "
-            "work on a copy in tmp_path:\n" + "\n".join(written),
+            "wrote into the real source tree (other tests read and build it); work on a copy "
+            "in tmp_path. This test wrote it, or an earlier test may have, in the teardown of "
+            "a module or session fixture:\n" + "\n".join(written),
             pytrace=False,
         )
 
@@ -166,6 +167,16 @@ def _fail_on_tree_writes() -> None:
 def _real_tree_untouched():
     yield
     _fail_on_tree_writes()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    result = yield
+    # The last test tears down the module and session fixtures after its own check above.
+    # A hook here, not pytest_sessionfinish: an xdist worker's exit status is dropped there.
+    if nextitem is None:
+        _fail_on_tree_writes()
+    return result
 
 
 @pytest.fixture(autouse=True)
