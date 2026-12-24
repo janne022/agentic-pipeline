@@ -67,7 +67,7 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   instructions) or on a file a gate command names is left to the owner. The first
   line on stderr says whether this run will. `--no-merge` ends one run with the
   decision. A decision that is not `mergeable` (a CI job still running, for
-  example) ends the run with exit 0 and a note that nothing was merged; the run
+  example) ends the run with exit 0 and a note that this run merged nothing; the run
   does not wait, so run the same command again. A merge whose outcome is not
   known is not repeated: check the pull request and follow the stop's command.
   When it merges and when it stops: README, "`apipe run` merging on its own".
@@ -539,7 +539,14 @@ do not pass it on your own. `submit-release` cannot pass that approval: use
 `merge-exec` for such a change. Never merge with plain `gh pr merge`.
 
 After the merge, check the deployment on Vercel is healthy and look at the live
-site. Then record the landing, using the merge commit:
+site. The controller cannot yet record a merge made by hand, on GitHub or with
+`merge-exec`: the feature stays `QA_APPROVED` until
+[#855](https://github.com/janne022/agentic-pipeline/issues/855). Note the merge
+commit with `apipe run-trace note` (section 3).
+
+`verify-landing` records the landing of a feature that is `MERGING`, the state
+`submit-release` (by hand or in a run) sets when it requests a merge. If that
+landing is not recorded yet, use the merge commit:
 
 ```bash
 apipe controller verify-landing --feature <f> --landing-sha <merge-commit> --target-branch master --idempotency-key <f>-landing
@@ -549,7 +556,8 @@ apipe controller evaluate-release --feature <f> --expected-head-sha <sha>
 `evaluate-release` is read-only evidence. `submit-release` is disabled unless
 `release.enabled: true` is set in the `.apipe/pipeline.yaml` of its `--repo` root,
 which is the current directory by default (README, "Release"); this repository
-has it on. `merge-exec` stays the manual release path.
+has it on. `merge-exec` stays the manual merge command; the controller does not
+record what it merges.
 
 ## 3. Recording: what to note at each step
 

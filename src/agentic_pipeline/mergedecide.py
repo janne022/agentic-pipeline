@@ -968,7 +968,8 @@ def _left_to_owner(paths: list[str], owner_paths: Sequence[str]) -> list[str]:
 
 def _gate_words(manifest: dict) -> set[str]:
     """The words of every gate command of ``manifest``, read as paths from the root and from the gate's
-    ``workdir`` (#829). A file of a diff that is one of them belongs to a gate.
+    ``workdir`` (#829). A file of a diff that is one of them belongs to a gate. A word with ``:``, ``,`` or
+    ``@`` (a pytest node id, a mount, an ``@args`` file) is read whole and by its parts.
 
     The limit: this reads words. It does not see what such a script imports or calls, nor a file reached
     by a pattern, as a module (``python -m``), after a ``cd`` or through a variable."""
@@ -985,7 +986,9 @@ def _gate_words(manifest: dict) -> set[str]:
             if not str(key).endswith("cmd") or not isinstance(command, str):
                 continue
             for word in filter(None, re.split(r"""[\s"'`=;&|()<>]+""", command)):
-                words.update(posixpath.normpath(posixpath.join(folder, word)) for folder in folders)
+                parts = [word, *filter(None, re.split("[:,@]", word))]
+                words.update(posixpath.normpath(posixpath.join(folder, part))
+                             for folder in folders for part in parts)
     return words - {"."}
 
 

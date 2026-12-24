@@ -21,7 +21,8 @@ release:
   enabled: true
   auto_merge: true
   # What a run leaves to the owner (replaces the default): agent instructions,
-  # the scripts the gates run, the guard, the role sources and the merge code.
+  # the script folders the gates use, the guard, the role sources and merge code
+  # (not complete: what these modules import is not listed).
   owner_paths:
     - CLAUDE.md
     - AGENTS.md
@@ -29,9 +30,8 @@ release:
     - .claude/skills/
     - .claude/commands/
     - skills/
-    - tools/affected_tests.py
-    - tools/graph_cache.py
-    - scripts/doc-stale.py
+    - tools/
+    - scripts/
     - plugins/pipeline-guard/
     - src/agentic_pipeline/guard_hook.py
     - src/agentic_pipeline/guard_adapter.py
@@ -57,6 +57,11 @@ release:
     - src/agentic_pipeline/landing.py
     - src/agentic_pipeline/manifest.py
     - src/agentic_pipeline/prchecklist.py
+    - src/agentic_pipeline/belt_prompt.py
+    - src/agentic_pipeline/review_findings.py
+    - src/agentic_pipeline/tickets.py
+    - src/agentic_pipeline/controller.py
+    - src/agentic_pipeline/_controller_verification.py
 
 gates:
   # `uv run`, matching the toolchain this repo actually pins (uv.lock,

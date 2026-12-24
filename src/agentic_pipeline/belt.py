@@ -1961,7 +1961,7 @@ class Belt:
         if int(pr) != f.get("pr_number"):
             return self._stop("owner_decision", None,
                               f"the decision is about PR #{pr}, the controller's PR is #{f.get('pr_number')}; "
-                              f"nothing was merged", "find out which pull request belongs to the feature")
+                              f"this run merged nothing", "find out which pull request belongs to the feature")
         # entries of the start too: a list shortened while the run works does not count for this run
         owner_paths = tuple(dict.fromkeys(self._auto_at_start.owner_paths + policy.owner_paths))
         try:
@@ -1979,7 +1979,7 @@ class Belt:
     def _unmerged(self, decided: RunResult, why: str) -> RunResult:
         """A run that was to merge ends with the decision: say so, why, and how to go on."""
         return dataclasses.replace(decided, notes=(
-            f"nothing was merged: {why}. Run the same command again (apipe run --feature {self.fid}) when CI "
+            f"this run merged nothing: {why}. Run the same command again (apipe run --feature {self.fid}) when CI "
             f"has finished, after removing any other cause; this run does not wait for it",))
 
     def _merged(self, f: dict, landing_sha: str) -> RunResult:
@@ -2012,7 +2012,8 @@ class Belt:
                                                "feature; run apipe run again when it ended")
 
     def _release_refused(self, pr: int, head: str, exc: ControllerError) -> RunResult:
-        """The controller refused: nothing was merged. Say its reason; merge-exec's own words are in the journal."""
+        """The controller refused: this run merged nothing. Say its reason; merge-exec's own words are in the
+        journal."""
         ours = self._key("release", head, "")
         refused = [e["details"] for e in self._events("RELEASE_MERGE_REFUSED")  # g0:allow:secrets #277 public event enum
                    if e["idempotency_key"].startswith(ours)]
@@ -2026,7 +2027,8 @@ class Belt:
                   if (details.get("merge_exec") or {}).get("needs_owner")
                   else "remove the cause, then run apipe run again; it passes every check again")
         return self._stop("owner_decision", None,
-                          f"the merge of PR #{pr} at {head[:12]} was refused and nothing was merged: {exc.code}: {why}",
+                          f"the merge of PR #{pr} at {head[:12]} was refused and this run merged nothing: "
+                          f"{exc.code}: {why}",
                           needed, {"code": exc.code, "category": exc.category})
 
     def _landing(self, f: dict) -> RunResult:

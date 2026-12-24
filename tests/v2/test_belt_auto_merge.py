@@ -431,7 +431,7 @@ def test_a_decision_that_is_not_mergeable_ends_as_before(station, case):
 
 def _says_nothing_was_merged(out: dict, why: str) -> None:
     note = out["notes"][-1]
-    assert "nothing was merged" in note and why in note, out["notes"]
+    assert "this run merged nothing" in note and why in note, out["notes"]
     assert f"apipe run --feature {FID}" in note and "CI" in note, note
 
 
@@ -463,7 +463,7 @@ def test_evidence_that_changed_after_the_decision_is_read_again_and_refused(stat
 
     monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
     code, out, _ = s.run()
-    _refused(s, code, out, "nothing was merged")
+    _refused(s, code, out, "this run merged nothing")
     assert "RELEASE_MERGE_REFUSED" in s.events()
 
 
@@ -562,7 +562,7 @@ def test_a_merge_that_github_may_still_perform_is_unresolved_not_refused(station
         code, out, _ = s.run()
         _resolve_stop(s, code, out)
         summary = out["decision"]["evidence"]["summary"]
-        assert "not known" in summary and "nothing was merged" not in summary, summary
+        assert "not known" in summary and "merged nothing" not in summary, summary
     assert len(s.github.merges) == 1 and "RELEASE_MERGE_REFUSED" not in s.events()
 
     s.github.merged = True  # GitHub performs it later
@@ -919,6 +919,24 @@ def test_a_file_a_gate_command_names_is_left_to_the_owner_with_an_empty_list(sta
     s.github.base_manifest = GATES
     _touch(s, path)
     _left_as_a_gate_file(s, path)
+
+
+@pytest.mark.parametrize("command, named", [
+    ("pytest tests/x.py::test_a", "tests/x.py"),
+    ("docker run -v ./scripts/x.sh:/x.sh image", "scripts/x.sh"),
+    ("tool @args.txt", "args.txt"),
+    ("tool --files=a.py,b.py", "b.py"),
+    ("tool a@b.cfg", "a@b.cfg"),  # the whole word stays a name too
+])
+def test_a_gate_word_with_a_colon_comma_or_at_sign_names_its_parts(command, named):
+    assert named in mergedecide._gate_words({"gates": {"g": {"cmd": command}}})
+
+
+@pytest.mark.parametrize("command", [r"C:\tools\run.exe --out D:\a,b", "curl https://user@host:8080/a?b=1,2",
+                                     ": :: , @ @@ x:"])
+def test_a_windows_path_or_a_url_in_a_gate_command_does_not_raise(command):
+    words = mergedecide._gate_words({"gates": {"g": {"cmd": command, "workdir": "web"}}})
+    assert "" not in words and "." not in words
 
 
 def test_a_gate_file_renamed_away_is_left_to_the_owner(station):

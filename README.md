@@ -1228,7 +1228,7 @@ setting switched on, or a default branch changed, while a run works does not cou
 for that run.
 
 Nothing is merged when the decision is not `mergeable`. The run then ends with
-the decision (exit 0) and a note that nothing was merged, with the unmet
+the decision (exit 0) and a note that this run merged nothing, with the unmet
 conditions. It does not wait: run the same command again when CI has finished,
 after removing any other cause. When `submit_release` refuses, the run stops with
 the reason and the next step. These changes are always the owner's to merge: anything under `.github/workflows/`, `.apipe/pipeline/`,
@@ -1273,8 +1273,10 @@ entry are config errors.
 The list is read from the same manifest as the switch, never from the pull
 request. A run counts the entries it started with and those present just before
 the merge; a list you shorten counts from the next run. This repository's own
-list in `.apipe/pipeline.yaml` adds the scripts its gates run, the guard, the
-role sources and the modules that decide a merge.
+list in `.apipe/pipeline.yaml` adds `tools/` and `scripts/`, the guard, the role
+sources and modules that take part in deciding a merge; the list is not
+complete. What those modules import, and the other code the gates run from
+`src/`, is not listed.
 
 A merge by hand (`submit-release`, `merge-exec`) reads neither `owner_paths` nor
 the gate commands, but #829 changed two things for it too. The fixed list above
@@ -1283,7 +1285,11 @@ is longer than before: `.apipe/pipeline/`, `.claude/hooks/`, `.claude/agents/`,
 refused without the owner's approval, and the old name of a renamed file counts.
 `merge-exec` takes that approval (`--workflows-change-approved`);
 `controller submit-release` has no way to pass it, so such a change is merged
-with `merge-exec` and then recorded with `verify-landing`. The same paths also
+with `merge-exec`. The controller cannot yet record a merge made by hand, on
+GitHub or with `merge-exec`: `verify-landing` refuses a feature that is not
+`MERGING` (`landing_not_submitted`), only `submit_release` sets that state, and
+the feature stays `QA_APPROVED` until
+[#855](https://github.com/janne022/agentic-pipeline/issues/855). The same paths also
 get no CI evidence: every gate runs locally for them. Not covered by the default:
 skill folders elsewhere than listed, files that `CLAUDE.md` imports or a link
 points to, and other Unicode forms or trailing dots that a file system treats as
