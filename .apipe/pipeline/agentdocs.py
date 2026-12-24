@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 from pathlib import Path
 
 # Service-shaped markers per D-V5: a directory holding one of these is a
@@ -43,6 +44,10 @@ DEPENDENCY_DIR_NAMES = frozenset({
 # own wording.
 PROBLEM_UNBALANCED = "unbalanced managed-block markers"
 PROBLEM_DIFFERS = "managed block differs"
+PROBLEM_REPEATED = "managed-block markers repeated on lines"  # the numbers follow
+
+# A code fence line: its run of backticks or tildes, then the rest.
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
 
 
 def service_dirs(root: Path, extra_skip: frozenset[str] = frozenset()) -> list[str]:
@@ -75,6 +80,41 @@ def service_dirs(root: Path, extra_skip: frozenset[str] = frozenset()) -> list[s
     return [d for d in dirs if not any(k != d and d.startswith(k + "/") for k in dirs)]
 
 
+def _marker_lines(text: str, marker: str) -> list[int]:
+    """Where `marker` is a whole line outside a closed code fence. A marker quoted in
+    a sentence or a fence is the user's text, not a marker."""
+    found: list[int] = []
+    held: list[int] = []  # inside a fence that may never close
+    fence, pos = "", 0
+    for line in text.split("\n"):
+        m = _FENCE.match(line)
+        if fence:
+            if m and m[1].startswith(fence) and not m[2].strip():
+                fence, held = "", []
+        elif m:
+            fence = m[1]
+        bom = pos == 0 and line.startswith("\ufeff")
+        if line[bom:].rstrip() == marker:
+            (held if fence else found).append(pos + bom)
+        pos += len(line) + 1
+    return found + held  # an unclosed fence hides nothing
+
+
+def find_block(text: str, begin: str, end: str) -> tuple[tuple[int, int] | None, str | None]:
+    """((start, stop), None) of the one block, its last line ending included;
+    (None, None) without markers; (None, problem) when they cannot be trusted."""
+    starts, stops = _marker_lines(text, begin), _marker_lines(text, end)
+    if len(starts) > 1 or len(stops) > 1:
+        lines = sorted(text.count("\n", 0, at) + 1 for at in starts + stops)
+        return None, f"{PROBLEM_REPEATED} {', '.join(map(str, lines))}"
+    if not starts and not stops:
+        return None, None
+    if not starts or not stops or stops[0] < starts[0]:
+        return None, PROBLEM_UNBALANCED
+    newline = text.find("\n", stops[0])
+    return (starts[0], len(text) if newline == -1 else newline + 1), None
+
+
 def apply_managed_block(
     text: str | None, begin: str, end: str, body: str, force: bool
 ) -> tuple[str, list[str]]:
@@ -82,22 +122,20 @@ def apply_managed_block(
 
     ``body`` is the full block text (markers included). Returns the new text
     and a list of problems (empty on success). A differing existing block
-    needs ``force``; unbalanced markers are reported and the text is left
-    untouched. Problems are the PROBLEM_* constants; callers may relabel them.
+    needs ``force``; unbalanced or repeated markers are reported and the text is
+    left untouched, also with ``force``. Problems start with a PROBLEM_* constant;
+    callers may relabel them.
     """
     text = text or ""
-    start = text.find(begin)
-    stop = text.find(end, start + 1) if start != -1 else -1
-    if start == -1 or stop == -1:
-        if start != -1 or text.find(end) != -1:
-            return text, [PROBLEM_UNBALANCED]
+    span, problem = find_block(text, begin, end)
+    if problem:
+        return text, [problem]
+    if span is None:
         sep = ""
         if text:
             sep = ("\n" if text.endswith("\n") else "\n\n")
         return text + sep + body, []
-    stop += len(end)
-    if text[stop:stop + 1] == "\n":
-        stop += 1
+    start, stop = span
     if text[start:stop] == body:
         return text, []
     if not force:
