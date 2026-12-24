@@ -31,10 +31,10 @@ validate_milestone_dag validate_safe_db_target verify_github_landing
 
 CONTROLLER_METHODS = """
 _append_journal _build_session_package _check_idempotency _cleaned_receipt_matches
-_connect _correction_hash _earliest_ready_milestone _evaluate_release
+_connect _correction_hash _earliest_ready_milestone _ended_without_a_start _evaluate_release
 _has_newer_worktree_lease _has_outbox_rows _historical_worker_receipt
 _legacy_verifier_history_unknown _migrate_lease_sequence
-_migrate_product_direction_feature _owned_receipt_paths _product_direction_state
+_migrate_product_direction_feature _nothing_started _owned_receipt_paths _product_direction_state
 _refuse_weakened_protected_set _release_stranded_lease _release_verification _require_active_lease _require_ci_admission
 _require_dependency_worktree_current _require_failure_decision_clear
 _require_feature_dependencies _require_feature_row _require_known_verifier_history
@@ -42,7 +42,7 @@ _require_no_verification_reservation _require_outbox_supervision
 _require_product_direction _require_revision _require_spec_verification
 _require_verified_dependencies _require_verifier_supervision _require_worktree_available
 _reserve_verification _resolve_resources_for_lease _run_recorded_verifier _run_reserved_verification
-_serialize_feature _stop_supervised_writers_for_release _stranded_hold_released _supervised_row_owned
+_serialize_feature _start_unaccounted _stop_supervised_writers_for_release _stranded_hold_released _supervised_row_owned
 _terminate_supervised_before_txn _uncleared_failure _unfinished_verification _valid_corrections _verification_timeout
 _worktree_conflict _writers_terminated acquire_lease approve_contract
 approve_product_direction approve_test_correction build_session_package
@@ -63,8 +63,8 @@ update_feature_card
 verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
-SCHEMA_SQL_SHA256 = "f3f187cb60a0ac8ecf9dc35d9adbabc2d3b32418c00b662498aa1faeff5d324a"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 42  # +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
+SCHEMA_SQL_SHA256 = "a4a020e501f4565faef1a26e8694057789997ee08a6ed13274aed2e5a17e80ac"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
+BEGIN_IMMEDIATE_COUNT = 43  # +1 (#824): spawn_supervised_process commits the start intent before the process exists; +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -192,6 +192,7 @@ _worktree_conflict _legacy_verifier_history_unknown _require_known_verifier_hist
 _require_worktree_available _require_no_verification_reservation _reserve_verification
 _release_verification _writers_terminated _require_verifier_supervision
 _require_verified_dependencies _owned_receipt_paths _stranded_hold_released request_milestone_verification
+_start_unaccounted _nothing_started _ended_without_a_start
 verify_milestone_from_worker_claim run_independent_milestone_verification
 _run_reserved_verification _run_recorded_verifier _unfinished_verification detect_source_or_contract_mutation _refuse_weakened_protected_set
 _verification_timeout

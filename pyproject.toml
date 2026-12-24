@@ -176,6 +176,12 @@ why = "kept: _fence_opted_out reads claude.main_thread_writes from the manifest;
 
 [[tool.apipe.architecture.contracts.exceptions]]
 importer = "guard_hook"
+imported = "extensions"
+issue = "#827"
+why = "kept: an added role counts only if `apipe ext validate` accepts the role entries; a second validator would drift from it. Function scope, only for a spawn of a role the manifest lists; any failure, ImportError included, refuses the spawn"
+
+[[tool.apipe.architecture.contracts.exceptions]]
+importer = "guard_hook"
 imported = "activity_ledger"
 issue = "#605"
 why = "kept: refusal telemetry (stdlib plus command_wrappers), imported inside a try/except Exception that cannot change the verdict; a subprocess per refusal would add latency to every block"

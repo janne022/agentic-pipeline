@@ -22,7 +22,15 @@ anything but the pipeline roles, the read-only built-ins, ``impeccable-*`` and
 the roles the target adds under ``roles:`` in ``.apipe/pipeline.yaml``
 (rule S). Such a role needs a kebab-case name that is none of Claude Code's own
 agents and a mapping without ``remove``; an absent or unreadable manifest adds
-none. Other agents the target defines are refused. The main session is a call without ``agent_id``; a session started
+none, and so does one with a duplicate role key or a role entry that
+``apipe ext validate`` rejects (#827). Rule S also refuses a main-session
+``Workflow`` call: its script starts agents (by default the built-in
+``workflow-subagent``, and any type it names), and a pattern guard cannot tell
+from a script, a saved name or a path which ones. The installed matcher does not
+name ``Workflow`` yet, so the hook judges it only where the matcher does.
+Accepted gap: other ways to start an agent than ``SPAWN_TOOLS`` and
+``Workflow`` (a forked skill, for one) are not judged. Other agents the target
+defines are refused. The main session is a call without ``agent_id``; a session started
 with ``--agent`` or the ``agent`` setting carries that agent's name as
 ``agent_type`` and is still the main session. Rule W lets a main session whose
 ``agent_type`` is a worker role (``WORKER_ROLES``, as the belt starts it with
@@ -56,6 +64,8 @@ import json
 import os
 import sys
 import tomllib
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +74,8 @@ from agentic_pipeline.role_names import OPTIONAL_ROLES, REQUIRED_ROLES, is_added
 
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SPAWN_TOOLS = frozenset({"Agent", "Task"})
+# Not in SPAWN_TOOLS: install_claude.HOOK_MATCHER names those, and does not name this one yet.
+WORKFLOW_TOOL = "Workflow"
 ALLOWED_SPAWNS = frozenset(REQUIRED_ROLES + OPTIONAL_ROLES
                            + ("Explore", "Plan", "claude-code-guide", "web-fetch"))
 WORKER_ROLES = frozenset({"backend-worker", "frontend-worker"})
@@ -74,6 +86,14 @@ WRITE_REFUSAL = (
     "Writes outside the repository (a scratchpad) are allowed. To turn this off, "
     "set claude.main_thread_writes: allow in .apipe/pipeline.yaml."
 )
+WORKFLOW_REFUSAL = (
+    "pipeline-guard: the main session may only spawn agents the guard can check, and a "
+    "Workflow script starts agents it cannot (by default the built-in workflow-subagent). "
+    "Start each agent with the Agent tool instead. To turn this off, set "
+    "claude.main_thread_writes: allow in .apipe/pipeline.yaml."
+)
+_MANIFEST = Path(".apipe") / "pipeline.yaml"
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 
@@ -144,7 +164,7 @@ def _project_toplevel(payload: dict[str, Any]) -> Path | None:
 
 def _read_manifest(top: Path) -> dict[Any, Any]:
     """The work tree's manifest; empty if absent, unreadable or not a mapping."""
-    manifest = top / ".apipe" / "pipeline.yaml"
+    manifest = top / _MANIFEST
     if not manifest.is_file():
         return {}
     import yaml  # only a target with a manifest pays for it
@@ -168,6 +188,72 @@ def _adds_role(manifest: dict[Any, Any], name: str) -> bool:
         return False
     entry = roles.get(name)
     return isinstance(entry, dict) and "remove" not in entry
+
+
+def _mappings(node: Any) -> Iterator[Any]:
+    """The yaml mapping node and every mapping merged into it with ``<<``."""
+    pending, seen = [node], set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if current.id == "sequence":
+            pending.extend(current.value)
+        elif current.id == "mapping":
+            yield current
+            pending.extend(v for k, v in current.value if k.tag == _MERGE_TAG)
+
+
+def _repeated_keys(node: Any) -> list[str]:
+    """Keys written twice in one mapping; yaml.safe_load silently keeps the last."""
+    found: list[str] = []
+    for mapping in _mappings(node):
+        counts = Counter((k.tag, k.value) for k, _ in mapping.value if k.id == "scalar")
+        found.extend(value for (_, value), n in counts.items() if n > 1)
+    return found
+
+
+def _duplicate_role_keys(manifest: Path) -> list[str]:
+    """Duplicate keys that decide a role: `roles` itself, a role name, a key of an entry."""
+    import yaml
+
+    root = yaml.compose(manifest.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    found = [key for key in _repeated_keys(root) if key == "roles"]
+    for mapping in _mappings(root):
+        for key, roles in mapping.value:
+            if key.value != "roles":
+                continue
+            found.extend(_repeated_keys(roles))
+            for names in _mappings(roles):
+                for _, entry in names.value:
+                    found.extend(_repeated_keys(entry))
+    return [f"duplicate key {key!r}" for key in dict.fromkeys(found)]
+
+
+def _role_errors(top: Path) -> str:
+    """Why the manifest adds no role at all; empty if its role entries are sound.
+
+    The entries are judged by ``extensions.load``, as ``apipe ext validate`` does;
+    its errors outside ``roles`` do not count here. Imported only for a listed
+    role, so other calls do not pay for it. A check that cannot run adds none.
+    """
+    try:
+        from agentic_pipeline import extensions
+
+        errors = _duplicate_role_keys(top / _MANIFEST)
+        if not errors:
+            try:
+                extensions.load(top)
+            except extensions.ExtensionError as exc:
+                errors = [e for e in exc.errors if e.startswith("roles")]
+    except Exception as exc:  # noqa: BLE001 - fail closed: the spawn is refused
+        return (" No added role is allowed: the guard could not validate the manifest "
+                f"({type(exc).__name__}).")
+    if not errors:
+        return ""
+    return (" No added role is allowed while the manifest's role entries are invalid "
+            f"(`apipe ext validate`): {'; '.join(errors)[:600]}")
 
 
 def _inside(path: Path, top: Path) -> bool:
@@ -206,21 +292,34 @@ def main_thread_fence(payload: Any) -> str | None:
         except (OSError, RuntimeError):
             return WRITE_REFUSAL
         return WRITE_REFUSAL if _inside(resolved, top) else None
+    if tool == WORKFLOW_TOOL:
+        top = _project_toplevel(payload)
+        if top is not None and _opts_out(_read_manifest(top)):
+            return None
+        return WORKFLOW_REFUSAL
     if tool in SPAWN_TOOLS:
         subagent = tool_input.get("subagent_type")
         if isinstance(subagent, str) and (subagent in ALLOWED_SPAWNS
                                           or subagent.startswith("impeccable-")):
             return None
         top = _project_toplevel(payload)
+        why = ""
         if top is not None:
             manifest = _read_manifest(top)
-            if _opts_out(manifest) or (isinstance(subagent, str) and _adds_role(manifest, subagent)):
+            if _opts_out(manifest):
                 return None
+            roles = manifest.get("roles")
+            if (isinstance(subagent, str) and isinstance(roles, dict) and subagent in roles
+                    and is_added_role_name(subagent)):
+                why = _role_errors(top)
+                if not why and _adds_role(manifest, subagent):
+                    return None
         return (f"pipeline-guard: the main session may only spawn {', '.join(sorted(ALLOWED_SPAWNS))} "
                 "or impeccable-* subagents, not "
                 f"{subagent or 'general-purpose'!r}. Implementation goes to a "
                 "frontend-worker or backend-worker subagent with a concrete plan. To allow "
-                "a role of this repository, list it under `roles:` in `.apipe/pipeline.yaml`.")
+                "a role of this repository, list it under `roles:` in `.apipe/pipeline.yaml`."
+                f"{why}")
     return None
 
 

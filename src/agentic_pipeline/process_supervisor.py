@@ -96,6 +96,30 @@ class SupervisorUnavailable(RuntimeError):
     """The supervisor cannot supervise (not Linux, closed, subreaper lost)."""
 
 
+def _no_process_remains(exc: Exception) -> None:
+    """#824: state on a failed start that no program of it runs, so a caller may forget the start. Set only where
+    that is certain; an error without it says nothing."""
+    exc.no_process_remains = True
+
+
+def _popen(argv: list[str], **kwargs: Any) -> subprocess.Popen:
+    """``subprocess.Popen`` whose error says whether a child of this start can still run (#824).
+
+    The exception's type does not say it: ``Popen`` can raise ``OSError`` after the fork, while the child runs. So
+    the object is read. No fork happened when ``_child_created`` is false (argument errors, a failed fork). When
+    ``exec`` or ``chdir`` failed in the child, CPython waits for it before raising, which sets ``returncode``.
+    Anything else, an interrupt included, states nothing.
+    """
+    popen = subprocess.Popen.__new__(subprocess.Popen)
+    try:
+        popen.__init__(argv, **kwargs)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        if not getattr(popen, "_child_created", True) or getattr(popen, "returncode", None) is not None:
+            _no_process_remains(exc)
+        raise
+    return popen
+
+
 _SUBREAPER_LOCK = threading.Lock()
 _SUBREAPER_USERS = 0
 _SUBREAPER_PREVIOUS: int | None = None
@@ -429,26 +453,34 @@ class ProcessSupervisor:
               stderr: Any = None) -> SupervisedProcess:
         """Start ``argv`` as a supervised root. ``stdin``, ``stdout`` and ``stderr`` are passed to ``Popen``
         unchanged (``None`` inherits), so a caller can give the worker a regular file to write to instead of a
-        pipe nobody reads: such a worker can never block on its output."""
-        if not self._check_alive_capability():
-            raise RuntimeError("process supervision unavailable: " + str(self.capabilities()["reason"]))
-        if not isinstance(lease_id, str) or not lease_id:
-            raise ValueError("lease_id must be a nonempty string")
-        if not argv or not all(isinstance(a, str) for a in argv):
-            raise ValueError("argv must be a nonempty list of strings")
-        token = f"{self.instance_id}:{lease_id}:{secrets.token_hex(16)}"
-        child_env = dict(os.environ if env is None else env)
-        child_env[TOKEN_ENV] = token
+        pipe nobody reads: such a worker can never block on its output.
+
+        An error carries ``no_process_remains = True`` only when no program of this start can still run (#824):
+        it was refused before ``Popen``, or ``Popen`` failed without leaving a child."""
+        try:
+            if not self._check_alive_capability():
+                raise RuntimeError("process supervision unavailable: " + str(self.capabilities()["reason"]))
+            if not isinstance(lease_id, str) or not lease_id:
+                raise ValueError("lease_id must be a nonempty string")
+            if not argv or not all(isinstance(a, str) for a in argv):
+                raise ValueError("argv must be a nonempty list of strings")
+            token = f"{self.instance_id}:{lease_id}:{secrets.token_hex(16)}"
+            child_env = dict(os.environ if env is None else env)
+            child_env[TOKEN_ENV] = token
+        except Exception as exc:
+            _no_process_remains(exc)
+            raise
         with self._lock:
             spawned_at = time.time()
-            popen = subprocess.Popen(list(argv), cwd=cwd, env=child_env, start_new_session=True,
-                                     stdin=stdin, stdout=stdout, stderr=stderr)
+            popen = _popen(list(argv), cwd=cwd, env=child_env, start_new_session=True,
+                           stdin=stdin, stdout=stdout, stderr=stderr)
             # The child is unreaped while we hold the handle, so its /proc entry
             # (even as a zombie) still describes this exact process.
             info = read_proc(popen.pid)
             if info is None:
                 popen.kill()
                 popen.wait()
+                # #824: no statement: the root ran and may have started a child in another session.
                 raise RuntimeError("spawned process identity could not be observed")
             me = read_proc(os.getpid())
             belt = {"belt_pid": os.getpid(), "belt_start_time": me.start_time, "belt_boot_id": read_boot_id()} \
