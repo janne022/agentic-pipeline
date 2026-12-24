@@ -1890,7 +1890,8 @@ class _DispatchMixin:
         if trigger_event in substantive:
             with self._connect() as conn:
                 last_sel = conn.execute(
-                    "SELECT * FROM model_selections WHERE feature_id = ? AND milestone_id = ? ORDER BY created_at DESC LIMIT 1",
+                    # the one recorded last, not the newest stamp: the clock can go back (#860)
+                    "SELECT * FROM model_selections WHERE feature_id = ? AND milestone_id = ? ORDER BY rowid DESC LIMIT 1",
                     (feature_id, milestone_id),
                 ).fetchone()
                 current_tier = last_sel["requested_tier"] if last_sel else "standard"

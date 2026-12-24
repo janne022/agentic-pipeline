@@ -76,7 +76,9 @@ Defaults N=2 (`HandoffConfig.max_source_repair_attempts`, D5) and E=1
   "After" is journal order, not the clock: the attempt stores the journal position it was recorded at, and the
   correction's `TEST_CORRECTION_APPROVED` event must come later. A correction without that event (approved before
   #366) does not clear such an attempt; request and approve a new one. Attempts recorded before the position was
-  stored still compare `approved_at` with their time stamp, so an upgrade changes no answer (#860). Every unresolved oracle or owner decision must be cleared; a later retryable attempt never hides an earlier one, and owner resolution does not clear an oracle failure. Rewritten
+  stored still compare `approved_at` with their time stamp, so an upgrade changes no answer (#860). Restart running
+  controller processes after that upgrade: one that still runs the old code records no position, so its new attempts
+  are compared by time stamps too, and after the clock went back an old correction can clear them. Every unresolved oracle or owner decision must be cleared; a later retryable attempt never hides an earlier one, and owner resolution does not clear an oracle failure. Rewritten
   protected tests are also refused at verification (`protected_set_weakened`).
   The protected set includes `.feature` files (`feature_modified`): any edit to
   an existing `.feature` file in a belt worktree is refused as

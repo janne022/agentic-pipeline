@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import sys
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -170,16 +171,58 @@ def defined_refusal_codes(source: Path | None = None) -> list[str]:
     return sorted(set(re.findall(r'ControllerError\(\s*"([a-z][a-z0-9_]+)"', text)))
 
 
+def _in_order(entries: list[dict[str, Any]]) -> None:
+    """Sort ``entries`` into the order in which things happened, and mark a clock that went back (#860).
+
+    ``entries`` come in with each source in its own order, which is kept. The journal's order is the
+    frame: an entry of another table gets a slot, the number of journal entries that come before it.
+    A failure attempt with a journal position takes that position; every other row goes by its stamp,
+    compared with stamps that never go back (the running maximum of its source).
+    """
+    last: dict[str, str] = {}
+    high: dict[str, str] = {}
+    for e in entries:
+        source = e["source"]
+        if e["at"] < last.get(source, ""):
+            e["clock_back"] = True
+        last[source] = e["at"]
+        high[source] = e["_high"] = max(e["at"], high.get(source, ""))
+    journal = [e for e in entries if e["source"] == "journal"]
+    seqs = [e["_seq"] for e in journal]
+    highs = [e["_high"] for e in journal]
+    others = [e for e in entries if e["source"] != "journal"]
+    # backwards: a row without a position does not come after a later row of its table that has one
+    ceiling: dict[str, int] = {}
+    for e in reversed(others):
+        limit = ceiling.get(e["source"], len(journal))
+        if e["_seq"] is None:
+            e["_slot"] = min(bisect_right(highs, e["_high"]), limit)
+        else:
+            e["_slot"] = bisect_right(seqs, e["_seq"])
+            ceiling[e["source"]] = min(e["_slot"], limit)
+    floor: dict[str, int] = {}
+    for e in others:
+        floor[e["source"]] = e["_slot"] = max(e["_slot"], floor.get(e["source"], 0))
+    for i, e in enumerate(journal):
+        e["_slot"] = i
+    # in one slot: the other tables' rows (by stamp), then the journal entry
+    entries.sort(key=lambda e: (e["_slot"], e["source"] == "journal", e["_high"], e["_o"]))
+    for i, e in enumerate(entries, 1):
+        e["n"] = i
+        del e["_o"], e["_seq"], e["_high"], e["_slot"]
+
+
 def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
     """Build one feature's timeline and summary from an open (read-only) connection."""
     entries: list[dict[str, Any]] = []
     order = 0
 
-    def add(at: str, source: str, kind: str, station: str, label: str, **extra: Any) -> None:
+    def add(at: str, source: str, kind: str, station: str, label: str, seq: int | None = None,
+            **extra: Any) -> None:
         nonlocal order
         order += 1
         entries.append({"at": at, "source": source, "kind": kind, "station": station, "label": label,
-                        "_o": order, **extra})
+                        "_o": order, "_seq": seq, **extra})
 
     stage: str | None = None
     rows = conn.execute("SELECT * FROM journal_events WHERE feature_id = ? ORDER BY seq", (feature_id,)).fetchall()
@@ -189,7 +232,7 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
         details = details if isinstance(details, dict) else {}
         if et == NOTE_EVENT:
             kind = details.get("kind", "observation")
-            add(r["occurred_at"], "journal", kind, details.get("station") or UNKNOWN_STATION, et,
+            add(r["occurred_at"], "journal", kind, details.get("station") or UNKNOWN_STATION, et, seq=r["seq"],
                 reason=details.get("reason"), found_at=details.get("found_at"), ref=details.get("ref"),
                 code=details.get("code"), recorded_by=details.get("recorded_by"))
             continue
@@ -203,15 +246,15 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
             extra["ci_state"] = details["ci_state"]
         if et in ("REVIEW_APPROVED", "REVIEW_INCONCLUSIVE", "SUBSTANTIVE_DEFECT_RECORDED"):  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
             extra["verdict"] = et.removeprefix("REVIEW_").removesuffix("_RECORDED")
-        add(r["occurred_at"], "journal", "event", station, et, actor=r["actor_role"], **extra)
+        add(r["occurred_at"], "journal", "event", station, et, seq=r["seq"], actor=r["actor_role"], **extra)
         if et in QA_FINDING_EVENTS:
             for d in (details.get("defects") if isinstance(details.get("defects"), list) else []):
                 if _structured_finding(d):
-                    add(r["occurred_at"], "journal", "qa_finding", d["escaped_from"], d["id"],
+                    add(r["occurred_at"], "journal", "qa_finding", d["escaped_from"], d["id"], seq=r["seq"],
                         severity=d["severity"], finding_class=d["class"], escaped_from=d["escaped_from"],
                         found_at=d["found_at"], disposition=d["disposition"], reason=d["summary"])
         if new_stage is not None and new_stage != stage:
-            add(r["occurred_at"], "journal", "stage", station, f"{stage or '-'} -> {new_stage}")
+            add(r["occurred_at"], "journal", "stage", station, f"{stage or '-'} -> {new_stage}", seq=r["seq"])
             stage = new_stage
     if _table_exists(conn, "spec_verifications"):
         for r in conn.execute("SELECT * FROM spec_verifications WHERE feature_id = ? ORDER BY rowid", (feature_id,)):
@@ -220,7 +263,9 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
     if _table_exists(conn, "failure_attempts"):
         for r in conn.execute("SELECT * FROM failure_attempts WHERE feature_id = ? ORDER BY attempt_id", (feature_id,)):
             add(r["created_at"], "failure_attempts", "failure_attempt", "worker",
-                f"{r['milestone_id']} attempt {r['attempt_no']}", classification=r["classification"],
+                f"{r['milestone_id']} attempt {r['attempt_no']}",
+                seq=r["journal_seq"] if "journal_seq" in r.keys() else None,  # noqa: SIM118 - a sqlite3.Row
+                classification=r["classification"],
                 decision=r["decision"], actor=r["recorded_by"])
     if _table_exists(conn, "refusals"):
         for r in conn.execute("SELECT * FROM refusals WHERE feature_id = ? ORDER BY refusal_id", (feature_id,)):
@@ -228,10 +273,7 @@ def feature_trace(conn: sqlite3.Connection, feature_id: str) -> dict[str, Any]:
                 r["code"], refusal_code=r["code"], field_path=r["field_path"], method=r["method"],
                 category=r["category"], retryable=bool(r["retryable"]), milestone_id=r["milestone_id"],
                 actor=r["actor"])
-    entries.sort(key=lambda e: (e["at"], e["_o"]))
-    for i, e in enumerate(entries, 1):
-        e["n"] = i
-        del e["_o"]
+    _in_order(entries)
     return {"feature_id": feature_id, "timeline": entries, "summary": _summarize(entries)}
 
 
@@ -380,7 +422,8 @@ def _summary_lines(summary: dict[str, Any]) -> list[str]:
 def render_text(report: dict[str, Any]) -> str:
     out = [f"run trace: {report['feature_id']}", "timeline:"]
     for e in report["timeline"]:
-        bits = [f"{e['n']:>3}", e["at"], f"[{e['station']}]", e["kind"], e["label"]]
+        mark = ["clock-back"] if e.get("clock_back") else []
+        bits = [f"{e['n']:>3}", e["at"], *mark, f"[{e['station']}]", e["kind"], e["label"]]
         for key in ("actor", "severity", "finding_class", "escaped_from", "disposition", "verdict", "ci_state", "classification", "decision", "found_at", "code", "refusal_code", "method", "ref", "recorded_by"):
             if e.get(key):
                 bits.append(f"{key}={e[key]}")

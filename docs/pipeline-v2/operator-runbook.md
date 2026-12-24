@@ -10,10 +10,10 @@ covers:
   - src/agentic_pipeline/native_adapter.py
 file_hashes:
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 92910b5f23ad src/agentic_pipeline/_controller_dispatch.py
+  - 5ad47b57557c src/agentic_pipeline/_controller_dispatch.py
   - 167bcaeb47cb src/agentic_pipeline/ci_admission.py
   - 156b3f6109ed src/agentic_pipeline/native_adapter.py
-fingerprint: sha256:4b986eaab30188997e3fa6b4b9cdc1eae8c2267b7e78e6b497602af23c3169c9
+fingerprint: sha256:7b39ca50de660bd34996bd4e9ca89606a3dbbb02083a9c48169697e0b2b17ff6
 ---
 
 # Pipeline 2.0 Operator Runbook — Native Adapter, Exception Recovery, Rollout & Rollback
