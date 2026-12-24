@@ -65,7 +65,9 @@ def rig(request, tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     head = _init_git_repo(repo)
     if request.param == "supervised":
-        ctrl = ctrl_mod.Controller(tmp_path / "c.db", process_supervisor=ProcessSupervisor())
+        supervisor = ProcessSupervisor()
+        request.addfinalizer(supervisor.close)  # else this process stays a subreaper for later tests
+        ctrl = ctrl_mod.Controller(tmp_path / "c.db", process_supervisor=supervisor)
     else:
         ctrl = ctrl_mod.Controller(tmp_path / "c.db", supervisor=ATTESTING)
     released = _ready_to_verify(ctrl_mod, ctrl, repo, head)

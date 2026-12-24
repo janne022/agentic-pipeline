@@ -96,9 +96,8 @@ def _remove_temp_root(root: str, identity: tuple[int, int]) -> None:
                 problem.append("it was replaced, so nothing was deleted")
                 return
             shutil.rmtree(root)
-        except Exception as exc:
-            if os.path.lexists(root):
-                problem.append(f"{type(exc).__name__}: {exc}")
+        except OSError as exc:
+            problem.append(f"{type(exc).__name__}: {exc}")
 
     try:
         worker = threading.Thread(target=remove, name="apipe-temp-removal", daemon=True)
@@ -108,6 +107,9 @@ def _remove_temp_root(root: str, identity: tuple[int, int]) -> None:
             problem.append(f"removal took longer than {_TEMP_REMOVAL_TIMEOUT} s")
     except RuntimeError as exc:  # no thread could be started
         problem.append(str(exc))
+    # Still there after any other failure, too; gone (the command removed it) is no problem.
+    if os.path.lexists(root):
+        problem.append("it is still there")
     if problem:
         _LOG.warning("temporary directory %s of a verification command was not removed: %s", root, problem[0])
 
