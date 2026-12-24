@@ -325,7 +325,8 @@ cargo deny check
 - The supervisor is generic over `AsyncRead` and `AsyncWrite`. Test it with `tokio::io::duplex` and
   `#[tokio::test(start_paused = true)]`, which needs the `test-util` feature. Paused time jumps to
   the next timer when idle [pause], so never mix it with a real process. Check: review.
-- `tests/process.rs` starts `env!("CARGO_BIN_EXE_fake_helper")` [targets]. Its modes: normal,
+- `tests/process.rs` starts the fake helper by the path Cargo gives integration tests in the
+  `CARGO_BIN_EXE_<name>` variable [targets]. Its modes: normal,
   silent, over-long line, garbage, stderr flood, ignores end of input, exits early. Check: one test
   per mode.
 - Every behaviour change has a test, its failure path too. Check: review.
