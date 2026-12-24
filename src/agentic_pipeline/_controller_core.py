@@ -56,6 +56,23 @@ class _CoreMixin:
             """ + _hub.SCHEMA_SQL + "\nCOMMIT;")
             self._migrate_lease_sequence(conn)
             self._migrate_product_direction_feature(conn)
+            self._migrate_failure_journal_seq(conn)
+
+    @staticmethod
+    def _migrate_failure_journal_seq(conn: sqlite3.Connection) -> None:
+        """Add ``failure_attempts.journal_seq`` (#860).
+
+        Not backfilled: an older row stays NULL and ``covered_by_correction`` keeps
+        comparing its stamps, so a running feature keeps its state.
+        """
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not any(r[1] == "journal_seq" for r in conn.execute("PRAGMA table_info(failure_attempts)")):
+                conn.execute("ALTER TABLE failure_attempts ADD COLUMN journal_seq INTEGER")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
     @staticmethod
     def _migrate_product_direction_feature(conn: sqlite3.Connection) -> None:
