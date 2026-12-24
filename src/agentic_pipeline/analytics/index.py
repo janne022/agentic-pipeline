@@ -56,8 +56,8 @@ def refresh(repo: Path, readers: Sequence[ev.Reader]) -> Path:
     """Rebuild from the sources. A concurrent or killed refresh leaves the previous index in place."""
     target = index_path(repo)
     target.parent.mkdir(parents=True, exist_ok=True)
-    ignore = target.parent.parent / ".gitignore"
-    if not ignore.exists() and not (Path(repo) / ".apipe" / "artifacts" / ".gitignore").exists():
+    ignore = Path(repo) / INDEX_DIR.parent / ".gitignore"
+    if not ignore.exists():
         ignore.write_text("*\n", encoding="utf-8")
     _drop_stale_tmp(target.parent)
     mark = fingerprint(readers)  # before reading: a change during the read makes the index stale

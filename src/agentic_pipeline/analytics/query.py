@@ -225,19 +225,19 @@ class Graph:
     def tree(self, ids: list[str]) -> list[tuple[int, str]]:
         """(depth, id) in time order, a child under what it belongs to or was found in."""
         chosen = set(ids)
-        parents: dict[str, str] = {}
+        parent_of: dict[str, str] = {}
         for i in ids:
             targets = {x.type: x.dst for x in self.out.get(i, []) if x.dst in chosen}
             parent = targets.get("belongs-to") or targets.get("found-in")
             if parent:
-                parents[i] = parent
+                parent_of[i] = parent
         children: dict[str, list[str]] = {}
-        for child, parent in parents.items():
+        for child, parent in parent_of.items():
             children.setdefault(parent, []).append(child)
         out: list[tuple[int, str]] = []
         seen: set[str] = set()
 
-        roots = [i for i in ids if i not in parents]
+        roots = [i for i in ids if i not in parent_of]
         for root in [*roots, *ids]:  # the second pass: a cycle would have no root
             stack = [(0, root)]
             while stack:
