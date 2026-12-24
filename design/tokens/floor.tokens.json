@@ -1,5 +1,5 @@
 {
-  "$description": "Floor, the desktop app (#840). Proposed, not approved. W3C DTCG. Hand-written to mirror design/floor/index.html; Penpot was not connected. color.dark and color.light have identical keys, so one generator pass per theme gives the CSS variables.",
+  "$description": "Floor, the desktop app (#840): the base tokens. Proposed, not approved. W3C DTCG. Hand-written; design/app/index.html is the reference (design/floor/index.html is the earlier Floor-only study and keeps its older type sizes and motion). Penpot was not connected.color.dark and color.light have identical keys, so one generator pass per theme gives the CSS variables.",
   "color": {
     "$type": "color",
     "dark": {
@@ -90,9 +90,9 @@
       "meta": { "$value": "13px", "$description": "Smallest size anywhere." },
       "compact": { "$value": "14px", "$description": "List titles, history, buttons, facts." },
       "body": { "$value": "15px" },
-      "title": { "$value": "16px", "$description": "Station and card titles (h3)." },
-      "section": { "$value": "19px", "$description": "Panel headings (h2)." },
-      "page": { "$value": "24px", "$description": "The run's title." }
+      "title": { "$value": "18px", "$description": "Station and card titles (h3)." },
+      "section": { "$value": "22px", "$description": "Panel headings (h2)." },
+      "page": { "$value": "28px", "$description": "The run's title." }
     },
     "weight": {
       "$type": "fontWeight",
@@ -171,9 +171,7 @@
       "popover": { "$value": "150ms" },
       "row-change": { "$value": "200ms" },
       "desk-turns": { "$value": "240ms" },
-      "handoff": { "$value": "600ms" },
-      "edge-march": { "$value": "1200ms" },
-      "wsl-starting": { "$value": "1400ms" }
+      "handoff": { "$value": "600ms", "$description": "A marker travels one arrow, once, when a run really is handed over. Nothing repeats anywhere." }
     },
     "easing": {
       "$type": "cubicBezier",
