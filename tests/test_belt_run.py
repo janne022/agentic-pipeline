@@ -7,7 +7,9 @@ the belt to the public surface while Group E reworks ``controller.py``.
 from __future__ import annotations
 
 import collections
+import inspect
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -453,6 +455,32 @@ def test_pending_ci_waits_then_resumes(tmp_path):
     assert res2.outcome == "merge_decision"
     assert len(rig.implementer.starts) == before
     _keys_unique(rig.ctrl)
+
+
+@pytest.mark.parametrize("jump", [3600, -3600])
+@pytest.mark.parametrize("waiting_for", ["ci", "worker"])
+def test_a_wall_clock_jump_neither_ends_nor_extends_a_wait(tmp_path, monkeypatch, waiting_for, jump):
+    """#854: ``apipe run`` passes no clock, so the belt's default measures both waits."""
+    assert inspect.signature(belt.Belt).parameters["clock"].default is time.monotonic
+    rig = Rig(tmp_path)
+    if waiting_for == "ci":
+        rig.ci.states = ["pending"]
+    else:
+        rig.implementer.polls_until_done = 10**9
+    real, offset, sleeps = time.time, [0], []
+    monkeypatch.setattr(time, "time", lambda: real() + offset[0])
+
+    def sleep(seconds):
+        offset[0] = jump
+        sleeps.append(seconds)
+        assert len(sleeps) <= 100, "the wait did not end"
+        time.sleep(min(seconds, 0.05))
+
+    started = time.monotonic()
+    res = rig.run(clock=time.monotonic, sleep=sleep, ci_wait_seconds=0.5, worker_wait_seconds=0.5)
+    assert res.outcome == "waiting"
+    assert time.monotonic() - started >= 0.5
+    assert time.time() - real() == pytest.approx(jump, abs=5)
 
 
 def test_worker_still_running_waits_and_resume_does_not_relaunch(tmp_path):

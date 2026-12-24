@@ -15,6 +15,7 @@ from agentic_pipeline.controller import ControllerError
 from test_release_boundary import (
     CLOSED, FEATURE, LANDED, NETWORK, OPEN, TIMEOUT, FakeMerge, _done, _eligible, _events, _real_merge, _submit,
 )
+from wall_jump import jumping_wall_clock
 
 RESOLVED = "RELEASE_UNMERGED_RESOLVED"  # g0:allow:secrets #789 public event enum, not a credential
 
@@ -143,6 +144,15 @@ def test_anything_but_successful_unmerged_reads_changes_nothing(tmp_path, monkey
     ctrl, head = _stuck(tmp_path)
     _gh(monkeypatch, UNPROVEN[case](head))
     _refused(ctrl, "release_unmerged_unproven")
+
+
+def test_an_unproven_read_passes_twenty_times_while_the_wall_clock_jumps(tmp_path, monkeypatch):
+    """#854: the CI credential of the fixture was "expired" by a wall-clock jump."""
+    with jumping_wall_clock(monkeypatch) as seen:
+        for attempt in range(20):
+            (tmp_path / str(attempt)).mkdir()
+            test_anything_but_successful_unmerged_reads_changes_nothing(tmp_path / str(attempt), monkeypatch, "timeout")
+    assert len(seen) > 1
 
 
 def test_the_reads_go_through_the_timed_gh_path(tmp_path, monkeypatch):

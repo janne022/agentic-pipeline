@@ -24,6 +24,7 @@ from agentic_pipeline.claude_adapter import MAX_REPORT_CHARS, ClaudeAdapter, Cla
 from agentic_pipeline.controller import Controller, ControllerError
 from belt_fakes import FakeController
 from test_belt_reverify import ATTESTING, FID, _PerMilestoneWorker, _rig
+from wall_jump import jumping_wall_clock
 
 pytestmark = pytest.mark.real_spec_verification
 
@@ -551,6 +552,16 @@ def test_a_completed_or_asking_review_is_recorded_and_no_new_reviewer_starts(tmp
     failed = [] if phase == "first" else ["TARGETED_VERIFICATION_FAILED"]  # g0:allow:secrets journal event names
     assert _reviews(ctrl) == ["SUBSTANTIVE_DEFECT_RECORDED",  # g0:allow:secrets journal event names
                               *failed, "TARGETED_VERIFICATION_RECORDED"]  # g0:allow:secrets journal event names
+
+
+def test_a_recorded_review_passes_twenty_times_while_the_wall_clock_jumps(tmp_path, monkeypatch):
+    """#854: the CI credential of the run was "expired" by a wall-clock jump."""
+    with jumping_wall_clock(monkeypatch) as seen:
+        for attempt in range(20):
+            (tmp_path / str(attempt)).mkdir()
+            test_a_completed_or_asking_review_is_recorded_and_no_new_reviewer_starts(
+                tmp_path / str(attempt), "unclosed_fence", "first")
+    assert len(seen) > 1
 
 
 UNCOMPLETED = {
