@@ -252,6 +252,61 @@ def test_every_append_journal_call_uses_a_known_event_type_form():
     assert not problems, "unrecognised _append_journal event_type forms: " + "; ".join(problems)
 
 
+def test_every_stamped_write_is_made_inside_a_write_transaction():
+    """#860: a stamp taken before the write lock can be earlier than one already journaled, and the run-trace
+    report then shows a clock jump that did not happen. Stamps of the INSERTs themselves are read by review."""
+    writes = 0
+    problems: list[str] = []
+    for path in sorted(PKG.rglob("*.py")):
+        found, bad = _scan_stamped_writes(path.read_text(encoding="utf-8"), path.name)
+        writes += found
+        problems += bad
+    assert writes >= 35, "the scanner no longer finds the writers"
+    assert not problems, ("not in the try block right after a BEGIN IMMEDIATE: " + ", ".join(problems))
+
+
+_STAMPED_INSERT = re.compile(r"INSERT(?: OR \w+)? INTO (?:journal_events|spec_verifications|failure_attempts|refusals)\b")
+# They write on their caller's connection, so the calls to them are checked instead of their bodies.
+_WRITE_HELPERS = {("_controller_core.py", "_append_journal"), ("_controller_dispatch.py", "_release_stranded_lease"),
+                  ("failure_policy.py", "record")}
+
+
+def _is_stamped_write(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and bool(_STAMPED_INSERT.search(node.value))
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return False
+    return node.func.attr in {"_append_journal", "_release_stranded_lease"} or (
+        node.func.attr == "record" and ast.unparse(node.func.value) == "failure_policy")
+
+
+def _scan_stamped_writes(source: str, label: str) -> tuple[int, list[str]]:
+    """Return (number of stamped writes outside the helpers, those not under a write transaction)."""
+    tree = ast.parse(source)
+    inside: set[int] = set()
+    for node in ast.walk(tree):
+        for block in (getattr(node, name, None) for name in ("body", "orelse", "finalbody")):
+            if not isinstance(block, list):
+                continue
+            for before, stmt in zip(block, block[1:], strict=False):
+                if isinstance(stmt, ast.Try) and ast.unparse(before).endswith(".execute('BEGIN IMMEDIATE')"):
+                    inside.update(id(n) for part in stmt.body for n in ast.walk(part))
+    exempt = {id(n) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and (label, f.name) in _WRITE_HELPERS
+              for n in ast.walk(f)}
+    writes = [n for n in ast.walk(tree) if id(n) not in exempt and _is_stamped_write(n)]
+    return len(writes), [f"{label}:{n.lineno}" for n in writes if id(n) not in inside]
+
+
+def test_stamped_write_scanner_accepts_and_refuses_forms():
+    locked = 'conn.execute("BEGIN IMMEDIATE")\ntry:\n    {}\nexcept Exception:\n    raise\n'
+    for write in ("self._append_journal(conn)", "ctrl._append_journal(conn)", "failure_policy.record(conn)",
+                  'conn.execute("INSERT INTO refusals (code) VALUES (?)", row)'):
+        assert _scan_stamped_writes(locked.format(write), "x.py") == (1, []), write
+        for unlocked in (write, locked.format("pass") + write, locked.format(write).replace(" IMMEDIATE", "")):
+            count, problems = _scan_stamped_writes(unlocked, "x.py")
+            assert count == 1 and len(problems) == 1, unlocked
+
+
 _EVENT_TYPE_LITERAL = re.compile(r"[A-Z][A-Z_]+")
 
 
