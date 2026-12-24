@@ -12,15 +12,17 @@ What counts as a rule (the coverage rule, also stated in the document):
 
 Headings and code fences are skipped. A unit is covered when a quote of the table,
 of the "Not a rule" table or of the "Guidance" table sits inside it (white space
-normalised). A paragraph sentence without a marker is not seen.
+normalised). A paragraph sentence without a marker is not seen. A quote is listed
+once over the three tables.
 
-Under a "Rules" heading (the managed block) every sentence, marker or not, must hold a
-quote of a row whose enforcer is not ``none:``.
+Under a "Rules" heading (the managed block), its subheadings included, every sentence,
+marker or not, must hold a quote of a row whose enforcer is not ``none:``.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -126,17 +128,22 @@ def uncovered(units: list[str], quotes: list[str]) -> list[str]:
 
 
 def section(text: str, title: str) -> str:
-    """The lines under each heading with exactly this title, up to the next heading."""
+    """The lines under each heading with exactly this title, subheadings included."""
     lines: list[str] = []
-    inside = fenced = False
+    level = 0  # of the heading that opened the section; 0 when outside
+    fenced = False
     for line in text.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
         elif not fenced and line.startswith("#"):
-            inside = line.lstrip("#").strip() == title
+            depth = len(line) - len(line.lstrip("#"))
+            if line.lstrip("#").strip() == title:
+                level = depth
+            elif depth <= level:
+                level = 0
             lines.append("")
             continue
-        if inside:
+        if level:
             lines.append(line)
     return "\n".join(lines)
 
@@ -241,6 +248,7 @@ def check_all(doc: str, rules_text: str, known: Known) -> list[str]:
     problems = (check_table(rows, rules_text, known) + check_exclusions(exclusions, rules_text)
                 + check_guidance(guidance, rules_text) + check_sides(rows, guidance, rules_text))
     quotes = [q for r in rows + exclusions + guidance if r for q in quotes_of(r[0])]
+    problems += [f"quote listed {n} times: {q[:50]!r}" for q, n in Counter(quotes).items() if n > 1]
     problems += [f"no row for: {u[:90]!r}" for u in uncovered(rule_units(rules_text), quotes)]
     return problems
 
@@ -389,6 +397,27 @@ def test_a_rule_row_for_text_under_guidance_fails(known):
     rows = SPLIT_ROWS + [["Sign the tags.", "hook:G-A", "all", "none found"]]
     problems = check_all(doc_of(rows), SPLIT, known)
     assert any("under the Guidance heading" in p for p in problems), problems
+
+
+def test_a_sentence_under_a_subheading_of_rules_needs_a_row(known):
+    rules = SPLIT.replace("### Guidance\n", "#### More\n\nThe tags are signed.\n\n### Guidance\n")
+    problems = check_all(doc_of(SPLIT_ROWS, guidance=TAGS), rules, known)
+    assert any("no enforcer row" in p and "tags are signed" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "rows,exclusions,guidance",
+    [
+        (FULL + [["Plain item.", "none:#475", "none", "none found"]], [], []),
+        (FULL, [["Plain item.", "a fact"]], []),
+        (FULL[:3], [["Use the tool.", "a fact"], ["Use the tool.", "a command"]], []),
+        (FULL[:2] + FULL[3:], [["Plain item.", "a fact"]], [["Plain item.", "guidance"]]),
+    ],
+    ids=["rule-rule", "rule-exclusion", "exclusion-exclusion", "exclusion-guidance"],
+)
+def test_a_quote_is_listed_once_over_all_tables(known, rows, exclusions, guidance):
+    problems = check_all(doc_of(rows, exclusions, guidance), RULES, known)
+    assert any("listed 2 times" in p for p in problems), problems
 
 
 def test_empty_enforcer_fails(known):
