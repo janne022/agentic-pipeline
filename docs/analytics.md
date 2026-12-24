@@ -103,7 +103,11 @@ with the table and row (`journal_events seq 12`); or, for the activity ledger,
 whose files are named after sessions, the place of the file
 (`.apipe/runs: file 2 of 5 in name order, line 7`). The place is that of the
 files at the time of the index. A UUID or a controller-made run, lease or
-reservation id inside recorded controller text is shown as `<id>`.
+reservation id inside a text field or a file path of any source (controller,
+dataset or ledger) is shown as `<id>`; a path keeps its shape
+(`.apipe/scratch/<id>/note.md`), and `show` still leads to the row. The ids of
+dataset findings and reviews, and `duplicate_of`, which names one, are the
+dataset's own and are kept as written.
 
 `trace` reads each link from the case above it. Where it goes against the stored
 direction it says the inverse: `follows`, `repairs`, `contains`, `found`.
@@ -122,22 +126,44 @@ station, `escaped` those of them found later in the pipeline, `found_here` the
 findings this station detected. `time` is median and 90th percentile and exists
 only where the journal has both ends. A finding found after the merge is in no
 station's `found_here`; it is in `escaped_found_at` as `post-merge`.
-`not_recorded` names the columns that count nothing and were not read in full,
-so that the number is unknown; the text output shows `-` there. It is decided
-per column from the tables and files that were read, not from the status of a
-source:
+`not_recorded` names the columns that count nothing where the number is
+unknown; the text output shows `-` there, and the rate of an unknown
+`sent_back` is null. It is decided per column from the tables and files that
+were read:
 
-| Column | A 0 is shown when these were read |
-|---|---|
-| `entered`, `passed` | `journal_events` (and `failure_attempts` for `worker`, `verification_runs` for `milestone-verification`, `spec_verifications` for `spec-verification`); for `qa-review`, `verdicts.jsonl` is enough |
-| `sent_back` | the same, and `refusals` |
-| `found_here`, `blamed`, `escaped` | `journal_events`, or findings of the dataset with `labels.jsonl` |
-| `repairs`, `interventions` | `journal_events` |
-| `stops` | `journal_events` and `refusals` (and `verification_runs` for `milestone-verification`); for `gate`, the activity ledger |
+| Column | Records it | A 0 is shown when these were read |
+|---|---|---|
+| `entered`, `passed` | `journal_events` (and `failure_attempts` for `worker`, `verification_runs` for `milestone-verification`, `spec_verifications` for `spec-verification`); for `qa-review` also `verdicts.jsonl` | the journal and the side table; for `qa-review`, `verdicts.jsonl` is enough |
+| `sent_back` | the same, and `refusals` | the same, and `refusals`; for `qa-review`, `verdicts.jsonl` is enough |
+| `found_here`, `blamed`, `escaped` | `journal_events` and the dataset (`verdicts`, `raw`, `manual`, `later`, `recovered`, `labels`) | `journal_events`, or findings of the dataset with `labels.jsonl` (without labels: with `verdicts.jsonl` for `found_here` of `qa-review`, alone for `blamed` of `unknown`) |
+| `repairs`, `interventions`, `time` | `journal_events` | `journal_events` |
+| `stops` | `journal_events` and `refusals` (and `verification_runs` for `milestone-verification`); for `gate`, the activity ledger | all of them |
 
-A file or table that was read and is empty counts as read. A file without one
-readable line does not, and neither does a journal without one readable row. A
-journal row that is not as the controller writes it is skipped and named.
+And in every case: **a 0 is unknown when one of the tables or files that record
+the column was not read in full.** A count above zero is shown, and its source
+is named `partial` with what was skipped. Not read in full is:
+
+- a dataset file with a line that is not a JSON object, or that cannot be read;
+- `verdicts.jsonl`, `raw.jsonl` or `labels.jsonl` absent from a dataset that has
+  other files;
+- a journal with a skipped row (one that is not as the controller writes it);
+- a controller database that is unreadable or lacks the table, or that was
+  given with `--db` and is missing; with several `--db`, one is enough;
+- a ledger file or line that cannot be read.
+
+These do not count as not read: `manual.jsonl`, `later.jsonl` or
+`recovered.jsonl` being absent; a source that is wholly absent (no dataset
+files, no database at the default place), which is named `missing` and leaves
+the other sources to say what they record; reviews the harvest itself set aside
+(`unparsed.jsonl`, `recovered-unmapped.jsonl`), which are named under
+`skipped`; and a ledger tool call with nothing to analyse. A file or table that
+was read and is empty counts as read.
+
+`patterns` shows `-` instead of a total of 0 `patterns` or `not enough
+evidence` (and names it in `not_recorded` of `--json`) when a dataset file,
+`journal_events`, `refusals`, `failure_attempts`, `verification_runs` or the
+ledger was not read in full. Every other count, such as those of `list`, counts
+what was read; the sources printed with it say what was not.
 
 `patterns` groups by station, kind and key and counts distinct units, so ten
 findings on one PR are one sample. A pattern needs `--threshold` units (3) in
@@ -146,13 +172,18 @@ evidence". `trend` compares with the period of the same length before.
 `--mark-seen` stores the names under `.apipe/artifacts/analytics/`, and later
 calls mark the others `new`. Findings without a label are in no pattern and are
 counted apart (`without_label`). Refusal codes of this installation that no
-record in the window carries are listed only when a refusals table was read.
+record in the window carries are listed only when a refusals table was read,
+and not when a journal row was skipped or a database (or its refusals table) was
+not read.
 
 A pattern names the three files with the most events, each counted by its exact
 recorded path (`list --path`, repeatable; `--file` also matches the end of a
 path). A path that does not say which file it is, a bare name or the end of
 another recorded path, and that is no file of the repository, is counted apart
-(`files_not_in_full`).
+(`files_not_in_full`). So is every path with `<id>` in it: it stands for all
+folders or files of that shape, so two session folders that each hold a
+`note.md` are one such path, whose count is of the events naming either, and
+never one of the counted files.
 
 `--days` is from 1 to 36500; a window past the dates that exist exits 2.
 
@@ -181,7 +212,8 @@ output, evidence and exports. A printed `list` command repeats `--repo` and
 is named only when it is a pipeline role (`qa-judge`, `spec-verifier`, ...,
 `reviewer`), else "a person"; a role that a repository adds counts as a person.
 The GitHub repository name in evidence URLs and sample units is public and stays.
-Text a source holds, such as a note, is shown as it was written.
+Text a source holds, such as a note, is shown as it was written, apart from the
+ids above.
 
 ## Who placed the blame
 
