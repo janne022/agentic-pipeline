@@ -99,6 +99,8 @@ class ReadResult:
     links: list[Link] = field(default_factory=list)
     read: dict[str, int] = field(default_factory=dict)
     skipped: dict[str, int] = field(default_factory=dict)
+    # the tables and files that record something here and were not read in full: a count of 0 from them is unknown
+    partly: set[str] = field(default_factory=set)
     # the wall-clock time at which what was read stops being true although no file changes; 0 is never
     stale_after: float = 0.0
 

@@ -9,14 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from .. import activity_ledger, lease_clock, review_findings, role_names, run_trace
-from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, digest, timestamp
+from .events import FIELD_MAX, FILES_MAX, SUMMARY_MAX, Event, Link, ReadResult, clean, digest, timestamp
 
 _PR_REF = re.compile(r"(?:\bPR\s*#?|^#|/pull/)(\d{1,7})\b", re.I)
 _SHA_REF = re.compile(r"[0-9a-f]{7,40}")
-# the ids the controller makes for runs, leases and reservations, and bare UUIDs (session ids), inside a text
-_OWN_ID = re.compile(r"(?:\b(?:recovered-)?(?:lease|vres|exec|observe)-)?"
-                     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
-                     r"|\b(?:exec|observe)-[0-9a-f]{32}\b")
+# the ids the controller makes for runs, leases and reservations, and bare UUIDs (session ids), inside a text or
+# a path; an underscore may stand beside one
+_OWN_ID = re.compile(r"(?<![0-9a-z])(?:(?:(?:recovered-)?(?:lease|vres|exec|observe)-)?"
+                     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                     r"|(?:exec|observe)-[0-9a-f]{32})(?![0-9a-z])", re.I)
 _REPO_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/")
 # The verdicts a repair answers: a full review, or a failed targeted one (#823).
 _DEFECT_VERDICTS = ("SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")  # g0:allow:secrets docs/pipeline-v2/program.md public event enums, not credentials
@@ -64,6 +65,11 @@ _JOURNAL: dict[str, tuple[str, str, str]] = {
 _CI_OUTCOMES = {"SUCCESS": "passed", "FAILED": "sent-back", "CANCELLED": "sent-back"}
 
 
+def _text(value: Any, limit: int = SUMMARY_MAX) -> str:
+    """``clean`` without ids. They go first: a cut through an id would leave a part that no longer reads as one."""
+    return clean(None if value is None else _OWN_ID.sub("<id>", str(value)), limit)
+
+
 def _json(text: Any, default: Any) -> Any:
     try:
         value = json.loads(text)
@@ -76,7 +82,7 @@ def _files(values: Any) -> tuple[str, ...]:
     """Paths (or file:line refs, cut to the path), deduplicated and bounded."""
     out: dict[str, None] = {}
     for value in values if isinstance(values, (list, tuple)) else ():
-        path = re.sub(r":\d+(?:[-–]\d+)?$", "", clean(value, FIELD_MAX)).replace("\\", "/")
+        path = re.sub(r":\d+(?:[-–]\d+)?$", "", _text(value, FIELD_MAX)).replace("\\", "/")
         if path:
             out[path] = None
     return tuple(out)[:FILES_MAX]
@@ -109,6 +115,9 @@ def open_read_only(path: Path) -> sqlite3.Connection:
     return conn
 
 
+# the tables of the controller database that record what a station column or a pattern counts
+_TABLES = ("journal_events", "refusals", "failure_attempts", "spec_verifications", "verification_runs")
+BAD_ROW = "a journal row that is not as the controller writes it"
 _LISTS = ("reasons", "defects", "affected_paths", "cited_defects")
 
 
@@ -135,6 +144,7 @@ class ControllerReader:
         self.path = Path(path)
         self.label = label or str(path)
         self.tag = ""
+        self.named = ""  # the database as `--db` gave it: a missing one of those was asked for and not read
 
     def paths(self) -> list[Path]:
         return [self.path]
@@ -144,13 +154,15 @@ class ControllerReader:
         if not self.path.is_file():
             result.status = "missing"
             result.skip("the file does not exist")
+            if self.named:
+                result.partly.update(_TABLES)
             return result
         try:
             with contextlib.closing(open_read_only(self.path)) as conn:
                 conn.execute("BEGIN")  # one snapshot across the tables
                 _Controller(conn, result, self).read()
         except sqlite3.Error as exc:
-            result = ReadResult(self.name, self.label, status="unreadable")
+            result = ReadResult(self.name, self.label, status="unreadable", partly=set(_TABLES))
             result.skip(f"sqlite: {clean(exc, FIELD_MAX)}")
         return result
 
@@ -181,6 +193,7 @@ class _Controller:
         if table not in self.tables:
             self.result.status = "partial"
             self.result.skip(f"the table {table} is absent")
+            self.result.partly.add(table)
             return []
         rows = [dict(r) for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY {order}")]
         self.result.count(table, len(rows))
@@ -194,8 +207,8 @@ class _Controller:
         run = fields.get("run")
         fields["run"] = digest(run) if run else ""  # a run id is not shown; equal runs still read as equal
         for name in ("key", "milestone", "attempt", "commit", "evidence"):
-            fields[name] = _OWN_ID.sub("<id>", clean(fields.get(name), FIELD_MAX))
-        fields["summary"] = _OWN_ID.sub("<id>", clean(fields.get("summary")))
+            fields[name] = _text(fields.get(name), FIELD_MAX)
+        fields["summary"] = _text(fields.get("summary"))
         fields.setdefault("source", "controller")
         fields["at"] = timestamp(fields.get("at"))
         fields["evidence"] = fields["evidence"] or f"{self.reader.label}: {where or event_id}"
@@ -254,7 +267,8 @@ class _Controller:
                     del self.events[added]
         if bad:
             self.result.status = "partial"
-            self.result.skip("a journal row that is not as the controller writes it", bad)
+            self.result.skip(BAD_ROW, bad)
+            self.result.partly.add("journal_events")
             if bad == len(rows):
                 del self.result.read["journal_events"]  # none was read: its numbers are unknown, not zero
 
@@ -400,7 +414,7 @@ class _Controller:
 
     def note(self, eid: str, feature: str, details: dict, base: dict) -> None:
         recorded = str(details.get("kind") or "observation")
-        ref = clean(details.get("ref"), FIELD_MAX)
+        ref = _text(details.get("ref"), FIELD_MAX)
         pr = _PR_REF.search(ref)
         kind = {"defect": "finding", "intervention": "intervention"}.get(recorded, "note")
         station = str(details.get("station") or "")
@@ -431,7 +445,7 @@ class _Controller:
         attempts: list[tuple[str, str, str, str]] = []
         for row in self.rows("failure_attempts", "attempt_id"):
             feature, milestone = str(row.get("feature_id") or ""), str(row.get("milestone_id") or "")
-            ids = [clean(i, FIELD_MAX) for i in _json(row.get("failing_ids_json"), [])]
+            ids = [_text(i, FIELD_MAX) for i in _json(row.get("failing_ids_json"), [])]
             eid = self.add(self._id("attempt", row.get("attempt_id")), feature, at=row.get("created_at"),
                            where=f"failure_attempts attempt_id {row.get('attempt_id')}",
                            station="worker", kind="failure", key=row.get("classification"), milestone=milestone,
@@ -543,9 +557,12 @@ class FindingsReader:
             if name in ("verdicts", "raw", "labels"):
                 result.status = "partial"
                 result.skip(f"{name}.jsonl is absent")
+                result.partly.add(f"{name}.jsonl")
             return []
         before = _skips(result)
         rows = [row for _, row in _jsonl(path, result, f"{name}.jsonl: ")]
+        if _skips(result) > before:
+            result.partly.add(f"{name}.jsonl")
         # `read` names only what was read: a file without one readable line is not an empty file
         if rows or _skips(result) == before:
             result.count(f"{name}.jsonl", len(rows))
@@ -589,7 +606,7 @@ class FindingsReader:
             pr = _pr_number(row.get("pr"))
             # a row without a URL (recovered from a session log) is of the dataset's one repository
             return {"source": "findings", "pr": pr, "unit": _unit(pr, repositories.get(pr, only), ""),
-                    "evidence": clean(row.get("url"), FIELD_MAX)}
+                    "evidence": _text(row.get("url"), FIELD_MAX)}
 
         reviews: dict[str, Event] = {}
         by_pr: dict[int, list[tuple]] = {}
@@ -597,10 +614,11 @@ class FindingsReader:
             verdict = str(row.get("verdict") or "")
             eid = f"review:{clean(row.get('id'), FIELD_MAX)}"
             reviews[str(row.get("id"))] = event = Event(
-                id=eid, at=timestamp(row.get("created_at")), station="qa-review", kind="review", key=verdict.lower(),
-                outcome="passed" if verdict == "APPROVE" else "sent-back", commit=clean(row.get("head"), 40),
-                run=clean(row.get("id"), FIELD_MAX), attempt=clean(row.get("ordinal"), 20), attribution="reviewer",
-                summary=f"qa verdict {clean(verdict, 40)}, round {clean(row.get('round'), 20)}", **common(row))
+                id=eid, at=timestamp(row.get("created_at")), station="qa-review", kind="review",
+                key=_text(verdict, FIELD_MAX).lower(), outcome="passed" if verdict == "APPROVE" else "sent-back",
+                commit=_text(row.get("head"), 40), run=_text(row.get("id"), FIELD_MAX),
+                attempt=_text(row.get("ordinal"), 20), attribution="reviewer",
+                summary=f"qa verdict {_text(verdict, 40)}, round {_text(row.get('round'), 20)}", **common(row))
             result.events.append(event)
             by_pr.setdefault(event.pr or 0, []).append((event.at, str(row.get("ordinal")).zfill(6), eid))
         for pr, rounds in by_pr.items():
@@ -619,7 +637,8 @@ class FindingsReader:
             fields = {"station": "unknown", "key": "unlabelled", "outcome": "", "attribution": "derived",
                       "found_at": "qa-review" if review else ""}
             if label is not None and not review_findings.validate_label(label):
-                fields = {"station": label["escaped_from"], "found_at": label["found_at"], "key": label["class"],
+                fields = {"station": _text(label["escaped_from"], FIELD_MAX),
+                          "found_at": _text(label["found_at"], FIELD_MAX), "key": label["class"],
                           "outcome": label["disposition"], "attribution": who}
                 if label.get("post_merge"):
                     fields["found_at"] = "post-merge"
@@ -627,9 +646,10 @@ class FindingsReader:
             eid = f"finding:{clean(fid, FIELD_MAX)}"
             result.events.append(Event(
                 id=eid, at=review.at if review else timestamp(row.get("reviewed_on")), kind="finding",
-                severity=clean(row.get("severity"), 20),
-                commit=review.commit if review else clean(row.get("head"), 40), run=clean(row.get("verdict"), FIELD_MAX),
-                files=_files(refs), summary=clean(row.get("text")), duplicate_of=_same_as(row.get("maybe_posted_as")),
+                severity=_text(row.get("severity"), 20),
+                commit=review.commit if review else _text(row.get("head"), 40),
+                run=_text(row.get("verdict"), FIELD_MAX), files=_files(refs), summary=_text(row.get("text")),
+                duplicate_of=_same_as(row.get("maybe_posted_as")),
                 **fields, **common(row)))
             if review:
                 result.links.append(Link(eid, "found-in", review.id))
@@ -673,6 +693,9 @@ class LedgerReader:
             result.count("sessions")
             before = _skips(result)
             rows = _jsonl(path, result)
+            if _skips(result) > before:
+                result.status = "partial"
+                result.partly.add("lines")
             unread = unread or (not rows and _skips(result) > before)
             lines += len(rows)
             # a ledger file is named after its session, which is not shown: by hash in ids, by place in evidence
@@ -684,11 +707,11 @@ class LedgerReader:
         return result
 
     def _entry(self, result: ReadResult, session: str, place: str, number: int, row: dict) -> None:
-        actor = clean(row.get("actor"), 60)
+        actor = _text(row.get("actor"), 60)
 
         def add(suffix: str, **fields: Any) -> None:
-            fields["key"] = clean(fields.get("key"), FIELD_MAX)
-            fields["summary"] = clean(fields.get("summary"))
+            fields["key"] = _text(fields.get("key"), FIELD_MAX)
+            fields["summary"] = _text(fields.get("summary"))
             result.events.append(Event(
                 id=f"ledger:{digest(session, number)}{suffix}", at=timestamp(row.get("ts")), source="ledger",
                 run=digest(session), evidence=f"{place}, line {number}", **fields))
@@ -709,7 +732,7 @@ class LedgerReader:
                 summary=f"{actor} {row.get('tool')} {path}")
         for category in row.get("misuse") if isinstance(row.get("misuse"), list) else []:
             found = True
-            add(f"/{clean(category, 40)}", station="unknown", kind="misuse", key=category,
+            add(f"/{_text(category, 40)}", station="unknown", kind="misuse", key=category,
                 summary=f"{actor}: {category}")
         if not found:
             result.skip("a tool call with nothing to analyse (see `apipe report usage`)")

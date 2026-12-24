@@ -36,6 +36,10 @@ def blame(events: list[Event], f: Filter, count: Counter, among: list[Event] | N
 
 
 _FINDING_FILES = ("raw.jsonl", "manual.jsonl", "later.jsonl", "recovered.jsonl")
+# the dataset's files that record a finding, or where and when it was found
+_DATASET = frozenset((*_FINDING_FILES, "verdicts.jsonl", "labels.jsonl"))
+# what `patterns` groups comes from these
+PATTERN_SOURCES = _DATASET | {"journal_events", "refusals", "failure_attempts", "verification_runs", "lines"}
 # the stations the journal moves items through, and the table that holds the rest of one station's flow
 _JOURNAL_STATIONS = frozenset(run_trace.EVENT_STATIONS.values()) | {run_trace.UNKNOWN_STATION}
 _SIDE_TABLES = {"worker": "failure_attempts", "milestone-verification": "verification_runs",
@@ -43,8 +47,21 @@ _SIDE_TABLES = {"worker": "failure_attempts", "milestone-verification": "verific
 _TIMED = ("planner-contract", "worker", "milestone-verification", "ci", "qa-review", "release")
 
 
-def recorded(name: str, read: set[str]) -> set[str]:
-    """The columns of a station that what was read records; ``read`` holds the tables and files that were.
+def _needs(name: str) -> dict[str, frozenset[str]]:
+    """Every table and file that records a column of a station."""
+    journal = frozenset({"journal_events"})
+    flow = journal | ({_SIDE_TABLES[name]} if name in _SIDE_TABLES else set())
+    reviews = {"verdicts.jsonl"} if name == "qa-review" else set()
+    stops = journal | {"refusals"} | ({"verification_runs"} if name == "milestone-verification" else set())
+    return {"entered": flow | reviews, "passed": flow | reviews, "sent_back": flow | reviews | {"refusals"},
+            "found_here": journal | _DATASET, "blamed": journal | _DATASET, "escaped": journal | _DATASET,
+            "repairs": journal, "interventions": journal, "time": journal,
+            "stops": frozenset({"lines"}) if name == "gate" else stops}
+
+
+def recorded(name: str, read: set[str], partly: set[str]) -> set[str]:
+    """The columns of a station that what was read records; ``read`` holds the tables and files that were,
+    ``partly`` those that were not read in full.
 
     A column of a station that is not in this set and counts nothing is unknown, not zero."""
     journal = "journal_events" in read
@@ -73,14 +90,16 @@ def recorded(name: str, read: set[str]) -> set[str]:
             out.add("stops")
     elif journal and "refusals" in read and (name != "milestone-verification" or "verification_runs" in read):
         out.add("stops")
-    return out
+    needs = _needs(name)
+    return {column for column in out if not needs[column] & partly}
 
 
 _COLUMNS = ("entered", "passed", "sent_back", "found_here", "blamed", "escaped", "repairs", "stops",
             "interventions", "time")
 
 
-def stations(events: list[Event], base: Filter, count: Counter, read: set[str]) -> list[dict]:
+def stations(events: list[Event], base: Filter, count: Counter, read: set[str],
+             partly: set[str]) -> list[dict]:
     rows = [e for e in events if matches(e, base)]
     present = {run_trace.base_station(e.station) for e in rows}
     present |= {run_trace.base_station(e.found_at) for e in rows if e.found_at and e.found_at != "post-merge"}
@@ -117,9 +136,11 @@ def stations(events: list[Event], base: Filter, count: Counter, read: set[str]) 
             "stops": count(here.but(kind="stop,refusal"), mine),
             "time": time,
         }
-        known = recorded(name, read)
+        known = recorded(name, read, partly)
         row["not_recorded"] = [c for c in _COLUMNS if c not in known
                                and not (row[c] if c == "time" else row[c]["count"])]
+        if "sent_back" in row["not_recorded"]:
+            row["sent_back_rate"]["share"] = None  # no 0% of what is unknown
         out.append(row)
     return out
 
@@ -140,10 +161,11 @@ def window(since: str, until: str, days: int) -> tuple[str, str, str]:
 
 def in_full(events: list[Event], in_repo: Callable[[str], bool]) -> Callable[[str], bool]:
     """Whether a recorded path says which file it is: a file of the repository, or one with a directory that
-    is not just the end of another recorded path (it may have been removed since)."""
+    is not just the end of another recorded path (it may have been removed since). Never one with ``<id>``."""
     every = {path for e in events for path in e.files}
     ends = {"/".join(parts[i:]) for parts in (p.split("/") for p in every) for i in range(1, len(parts))}
-    return lambda path: in_repo(path) or ("/" in path and path not in ends)
+    # a path with an id taken out is not the file's own, and may stand for several
+    return lambda path: "<id>" not in path and (in_repo(path) or ("/" in path and path not in ends))
 
 
 def patterns(events: list[Event], since: str, until: str, days: int, threshold: int, count: Counter,
@@ -205,11 +227,11 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
             "threshold": threshold, "patterns": found, "not_enough_evidence": below}
 
 
-def never_fired(events: list[Event], start: str, end: str, refusals_read: bool) -> dict:
+def never_fired(events: list[Event], start: str, end: str, refusals_read: bool, unread: bool) -> dict:
     """Refusal codes of this installation that no record in the window carries."""
     codes = None
     of = 0
-    if refusals_read:
+    if refusals_read and not unread:
         in_window = Filter(since=start, until=end)
         fired = {e.key for e in events if e.kind != "finding" and matches(e, in_window)}
         defined = run_trace.defined_refusal_codes()
@@ -217,6 +239,7 @@ def never_fired(events: list[Event], start: str, end: str, refusals_read: bool) 
         codes = [c for c in defined if c not in fired]
     return {
         "refusal_codes": {"codes": codes, "defined": of or None,
-                          "note": "" if refusals_read else "no controller database with a refusals table was read"},
+                          "note": "" if codes is not None else "a controller record was not read in full" if refusals_read
+                          else "no controller database with a refusals table was read"},
         "gates": "gate results are not recorded, so no gate can be called never fired",
     }

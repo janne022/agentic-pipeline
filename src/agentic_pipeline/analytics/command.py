@@ -76,6 +76,7 @@ def _readers(repo: Path, dbs: list[Path]) -> list:
         label = run_trace.DEFAULT_DB.as_posix() if path.resolve() == default.resolve() else path.name + tag
         reader = readers.ControllerReader(path, label)
         reader.tag = tag
+        reader.named = str(path) if dbs else ""
         out.append(reader)
     out.append(readers.LedgerReader(repo))
     return out
@@ -210,6 +211,10 @@ def _record(e: Event) -> dict:
     return {**dataclasses.asdict(e), "files": list(e.files)}
 
 
+def _partly(s: Session) -> set[str]:
+    return {item for source in s.data.sources for item in source.get("partly", ())}
+
+
 def _count(s: Session, f: query.Filter) -> dict:
     return metrics.Counter(s.data.events, s.command)(f)
 
@@ -254,7 +259,7 @@ def _number(row: dict, name: str) -> str:
 def cmd_stations(s: Session) -> int:
     base = query.Filter(since=_time(s.args.since), until=_time(s.args.until, end=True))
     read = {item for source in s.data.sources for item in source["read"]}  # tables and files, not statuses
-    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), read)
+    rows = metrics.stations(s.data.events, base, metrics.Counter(s.data.events, s.command), read, _partly(s))
     window, said = _window(s, base) if base.since or base.until else ({}, [])
     apart = _apart(s, base)
     if s.args.as_json:
@@ -288,7 +293,8 @@ def cmd_stations(s: Session) -> int:
             opened.append(("timed", row["time"]["n"]))
         out += [f"    {name} {value['count']}: {value['list']}" for name, value in opened if value["count"]]
     if any(row["not_recorded"] for row in rows):
-        out.append("- means that no source that was read records it; it is not a zero")
+        out.append("- means that no source that was read records it, or that one that does was not read in full; "
+                   "it is not a zero")
     _print(out + _apart_line(apart))
     return 0
 
@@ -315,9 +321,15 @@ def cmd_patterns(s: Session) -> int:
     events = s.data.events
     result = metrics.patterns(events, _time(args.since), _time(args.until, end=True), args.days, args.threshold,
                               metrics.Counter(events, s.command), seen, lambda path: _in_repo(s.repo, path))
-    refusals_read = any(x["name"] == "controller" and "refusals" in x["read"] for x in s.data.sources)
+    controllers = [x for x in s.data.sources if x["name"] == "controller"]
+    refusals_read = any("refusals" in x["read"] for x in controllers)
+    # a skipped journal row or a database that was not read may hold the record of a code
+    unread = any(readers.BAD_ROW in x["skipped"] or "refusals" in x.get("partly", ()) for x in controllers)
     result["never_fired"] = metrics.never_fired(events, result["window"]["since"], result["window"]["until"],
-                                                refusals_read)
+                                                refusals_read, unread)
+    incomplete = bool(_partly(s) & metrics.PATTERN_SOURCES)
+    unknown = [name for name in ("patterns", "not_enough_evidence") if incomplete and not result[name]]
+    result["not_recorded"] = unknown
     current = query.Filter(since=result["window"]["since"], until=result["window"]["until"], pattern_cases=True)
     window, said = _window(s, current)
     result["window"] = window
@@ -340,7 +352,7 @@ def cmd_patterns(s: Session) -> int:
             out.append(f"the cases without a time: {result['without_time']['list']}")
         _print(out)
         return 0
-    out.append(f"patterns: {len(result['patterns'])}")
+    out.append(f"patterns: {'-' if 'patterns' in unknown else len(result['patterns'])}")
     for p in result["patterns"]:
         share = p["share"]
         out.append(f"  {p['station']} {p['kind']} {p['key']}: {p['units']['count']} units "
@@ -358,7 +370,9 @@ def cmd_patterns(s: Session) -> int:
             out.append(f"    paths not known in full, counted apart from the files: {', '.join(apart['paths'])}; "
                        f"{apart['count']} events: {apart['list']}")
     below = result["not_enough_evidence"]
-    out.append(f"not enough evidence: {len(below)}")
+    out.append(f"not enough evidence: {'-' if 'not_enough_evidence' in unknown else len(below)}")
+    if unknown:
+        out.append("- means that a source was not read in full; it is not a zero")
     for p in below[:10]:
         out.append(f"  {p['units']['count']} units, {p['events']['count']} events: {p['station']} {p['kind']} "
                    f"{p['key']}: {p['events']['list']}")

@@ -643,3 +643,177 @@ def test_new_names_what_the_last_mark_did_not_hold_and_unfired_codes_are_listed(
     never = report["never_fired"]["refusal_codes"]
     assert code not in never["codes"] and len(never["codes"]) == never["defined"] - 1
     assert (tmp_path / ".apipe" / "artifacts" / ".gitignore").read_text(encoding="utf-8") == "*\n", "git-ignored"
+
+
+def _full_journal(repo: Path, rows: list) -> Path:
+    """A database with every table the columns need."""
+    from test_analytics_controller import old_database
+
+    db = old_database(_default_db(repo), rows)
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        for table in ("refusals (refusal_id, occurred_at, code, method, field_path, category, feature_id)",
+                      "failure_attempts (attempt_id)", "spec_verifications (feature_id)",
+                      "verification_runs (reservation_id)", "features (feature_id)"):
+            conn.execute(f"CREATE TABLE {table}")
+        conn.commit()
+    return db
+
+
+_LEDGER_ROW = {"ts": "2026-12-01T00:00:00Z", "event": "guard_refusal", "actor": "main", "rule_id": "G-P"}
+
+
+def _beside_rows(repo: Path, raw: str, other: str) -> None:
+    """``raw.jsonl`` absent or without a readable line, beside a row in an optional file."""
+    directory = repo / "data" / "review-findings"
+    _jsonl(directory / "verdicts.jsonl", [])
+    _jsonl(directory / "labels.jsonl", [])
+    if raw == "unreadable":
+        (directory / "raw.jsonl").write_text("{broken\n", encoding="utf-8")
+    _jsonl(directory / f"{other}.jsonl",
+           [{"id": f"{other}.1", "pr": 1, "severity": "blocking", "text": "t", "refs": [], "url": ""}])
+
+
+def _journal_beside_unreadable_dataset(repo: Path) -> None:
+    _full_journal(repo, [{"event_type": "FEATURE_CREATED"}])
+    directory = repo / "data" / "review-findings"
+    directory.mkdir(parents=True)
+    for name in ("verdicts", "raw", "labels"):
+        (directory / f"{name}.jsonl").write_text("{broken\n", encoding="utf-8")
+
+
+def _skipped_journal_row(repo: Path) -> None:
+    db = _full_journal(repo, [{"event_type": "FEATURE_CREATED"}, {"event_type": "REPAIR_RECORDED"}])
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE journal_events SET details_json = '[' WHERE seq = 2")
+        conn.commit()
+
+
+def _missing_named_beside_a_healthy_one(repo: Path) -> list[str]:
+    db = _full_journal(repo, [{"event_type": "FEATURE_CREATED"}])
+    return ["--db", str(db), "--db", str(repo / "typo.db")]
+
+
+def _second_without_a_table(repo: Path) -> list[str]:
+    from test_analytics_controller import old_database
+
+    db = _full_journal(repo, [{"event_type": "FEATURE_CREATED"}])
+    return ["--db", str(db), "--db", str(old_database(repo / "old.db", []))]
+
+
+def _ledger_with_a_bad_line(repo: Path) -> None:
+    runs = repo / ".apipe" / "runs"
+    runs.mkdir(parents=True)
+    (runs / "s1.jsonl").write_text(json.dumps({**_LEDGER_ROW, "event": "PostToolUse", "misuse": ["poll"]})
+                                   + "\ngarbage\n", encoding="utf-8")
+
+
+_WORKER_FOUND = ["found_here", "blamed", "escaped"]
+
+
+@pytest.mark.parametrize(("build", "station", "unknown"), [
+    pytest.param(lambda r: _beside_rows(r, "absent", "later"), "worker", _WORKER_FOUND, id="raw absent, later"),
+    pytest.param(lambda r: _beside_rows(r, "absent", "manual"), "worker", _WORKER_FOUND, id="raw absent, manual"),
+    pytest.param(lambda r: _beside_rows(r, "absent", "recovered"), "worker", _WORKER_FOUND,
+                 id="raw absent, recovered"),
+    pytest.param(lambda r: _beside_rows(r, "unreadable", "later"), "worker", _WORKER_FOUND,
+                 id="raw unreadable, later"),
+    pytest.param(_journal_beside_unreadable_dataset, "worker", _WORKER_FOUND, id="dataset unreadable, journal"),
+    pytest.param(_skipped_journal_row, "worker", ["repairs", "interventions", "blamed", "escaped", "entered"],
+                 id="skipped journal row"),
+    pytest.param(_missing_named_beside_a_healthy_one, "worker", ["repairs", "stops", "blamed"],
+                 id="a named database is missing"),
+    pytest.param(_second_without_a_table, "worker", ["stops", "sent_back", "entered"],
+                 id="a second database lacks tables"),
+    pytest.param(_ledger_with_a_bad_line, "gate", ["stops"], id="ledger line not read"),
+])
+def test_a_zero_is_unknown_when_a_source_was_not_read_in_full(tmp_path, capsys, build, station, unknown):
+    args = build(tmp_path) or []
+    report = run(capsys, tmp_path, "stations", *args)
+    row = next(s for s in report["stations"] if s["station"] == station)
+    assert set(unknown) <= set(row["not_recorded"])
+    assert all(row[name]["count"] == 0 for name in unknown)
+    if "sent_back" in unknown:
+        assert row["sent_back_rate"]["share"] is None
+    assert any(s["status"] != "ok" for s in report["sources"]), "and the source is named"
+    assert analytics_main(["stations", *args, "--repo", str(tmp_path)]) == 0
+    line = _line_of(capsys.readouterr().out, station)
+    for name in unknown:
+        assert f"{name.replace('_', ' ')} -" in line
+    assert "0%" not in line or "sent_back" not in unknown
+
+
+def test_a_count_above_zero_is_shown_although_its_source_was_read_in_part(tmp_path, capsys):
+    dataset(tmp_path, [1])
+    with (tmp_path / "data" / "review-findings" / "raw.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write("{broken\n")
+    report = run(capsys, tmp_path, "stations")
+    worker = next(s for s in report["stations"] if s["station"] == "worker")
+    assert worker["blamed"]["count"] == 1 and "blamed" not in worker["not_recorded"]
+    assert next(s for s in report["sources"] if s["name"] == "findings")["status"] == "partial"
+
+
+@pytest.mark.parametrize("unreadable", ["dataset", "nothing"])
+def test_no_pattern_is_not_zero_patterns_when_a_source_was_not_read(tmp_path, capsys, unreadable):
+    directory = tmp_path / "data" / "review-findings"
+    directory.mkdir(parents=True)
+    for name in ("verdicts", "raw", "labels"):
+        (directory / f"{name}.jsonl").write_text("{broken\n" if unreadable == "dataset" else "", encoding="utf-8")
+    _jsonl(tmp_path / ".apipe" / "runs" / "s1.jsonl", [_LEDGER_ROW])
+    args = ("patterns", "--until", "2026-12-20")
+    report = run(capsys, tmp_path, *args)
+    assert report["patterns"] == []
+    assert report["not_recorded"] == (["patterns"] if unreadable == "dataset" else [])
+    assert analytics_main([*args, "--repo", str(tmp_path)]) == 0
+    assert f"patterns: {'-' if unreadable == 'dataset' else 0}\n" in capsys.readouterr().out
+
+
+def test_a_skipped_journal_row_leaves_no_refusal_code_never_fired(tmp_path, capsys):
+    _skipped_journal_row(tmp_path)
+    never = run(capsys, tmp_path, "patterns", "--until", "2026-12-20")["never_fired"]["refusal_codes"]
+    assert never["codes"] is None and never["note"] == "a controller record was not read in full"
+
+
+_SESSIONS = ("0f9c2d4e-1111-4222-8333-444455556666", "1a2b3c4d-5555-4666-8777-888899990000")
+
+
+def test_an_id_in_a_path_or_in_dataset_text_is_not_printed(tmp_path, capsys):
+    first, second = _SESSIONS
+    dataset(tmp_path, [1, 2, 3])
+    directory = tmp_path / "data" / "review-findings"
+    raw = [json.loads(ln) for ln in (directory / "raw.jsonl").read_text(encoding="utf-8").splitlines()]
+    for number, row in enumerate(raw):
+        session = _SESSIONS[number % 2]
+        row["refs"] = [f".apipe/scratch/{session}/note.md:3", f"logs/run_{session}.txt"]
+        row["text"] = "x" * 280 + f" session_{session}"  # the cut falls inside the id
+        row["severity"] = session
+        row["url"] = f"https://github.com/o/r/pull/{row['pr']}#{session}"
+    raw[0]["text"] = f"left by {first.upper()}"
+    _jsonl(directory / "raw.jsonl", raw)
+    _jsonl(tmp_path / ".apipe" / "runs" / "s1.jsonl", [
+        {"ts": "2026-12-01T00:00:00Z", "event": "PostToolUse", "actor": "main", "tool": "Write",
+         "path": str(tmp_path / ".apipe" / "scratch" / session / "note.md"), "misuse": [f"poll-{session}"]}
+        for session in _SESSIONS])
+    listed = run(capsys, tmp_path, "list")["cases"]
+    commands = [["stations"], ["patterns", "--until", "2026-12-20"], ["list"], ["export"],
+                ["export", "--format", "json"], ["trace", "PR#1"], ["trace", ".apipe/scratch/<id>/note.md"]]
+    commands += [["show", case["id"]] for case in listed] + [["trace", case["id"]] for case in listed]
+    out = ""
+    for command in commands:
+        for form in ([], ["--json"]):
+            assert analytics_main([*command, *form, "--repo", str(tmp_path)]) == 0, command
+            captured = capsys.readouterr()
+            out += captured.out + captured.err
+    for session in _SESSIONS:
+        assert session[:13] not in out.lower(), "not the id and not the start of one"
+    assert ".apipe/scratch/<id>/note.md" in out and "logs/run_<id>.txt" in out, "the path keeps its shape"
+    edits = [c for c in listed if c["kind"] == "edit"]
+    assert [c["files"] for c in edits] == [[".apipe/scratch/<id>/note.md"]] * 2 and edits[0]["id"] != edits[1]["id"]
+    shown = run(capsys, tmp_path, "show", edits[1]["id"])["event"]
+    assert shown["evidence"] == ".apipe/runs: file 1 of 1 in name order, line 2"
+    # two session folders are not counted as one file: a path with an id is apart, under its shape
+    (pattern,) = [p for p in run(capsys, tmp_path, "patterns", "--until", "2026-12-20")["patterns"]
+                  if p["key"] == "fail-open"]
+    assert pattern["files"] == []
+    apart = pattern["files_not_in_full"]
+    assert apart["paths"] == [".apipe/scratch/<id>/note.md", "logs/run_<id>.txt"] and apart["count"] == 3
+    assert len(opened(capsys, apart)["cases"]) == 3

@@ -91,7 +91,7 @@ def fingerprint(readers: Sequence[ev.Reader]) -> str:
     for code in code_files():  # an upgraded reader must not answer from an old index
         seen.append([str(code), code.stat().st_size, code.stat().st_mtime_ns])
     for reader in readers:
-        seen.append([reader.name])
+        seen.append([reader.name, getattr(reader, "named", "")])  # a --db that is missing has no file to list
         for path in reader.paths():
             for candidate in (Path(path), Path(f"{path}-wal")):
                 try:
@@ -135,7 +135,8 @@ def _write(path: Path, results: Sequence[ev.ReadResult], mark: str) -> None:
             rows[event.id] = event
         links.update(result.links)
         sources.append({"name": result.name, "path": result.path, "status": result.status,
-                        "read": result.read, "skipped": result.skipped})
+                        "read": result.read, "skipped": result.skipped,
+                        **({"partly": sorted(result.partly)} if result.partly else {})})
     ordered = sorted(rows.values(), key=lambda e: (e.at, e.id))
     with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
