@@ -30,7 +30,8 @@ class Filter:
     feature: str = ""
     pr: int | None = None
     commit: str = ""
-    file: str = ""
+    file: str = ""  # a path or its end
+    path: tuple[str, ...] = ()  # one of these, exactly as recorded
     unit: str = ""
     since: str = ""  # inclusive
     until: str = ""  # exclusive
@@ -53,12 +54,13 @@ class Filter:
         out: list[str] = []
         for field in dataclasses.fields(self):
             value = getattr(self, field.name)
+            name = f"--{field.name.replace('_', '-')}"
             if value is True:
-                out.append(f"--{field.name.replace('_', '-')}")
-            elif value not in ("", None, False):
-                name = f"--{field.name.replace('_', '-')}"
-                # a value from a source may start with "-", which argparse takes as an option unless joined
-                out.extend([f"{name}={value}"] if str(value).startswith("-") else [name, str(value)])
+                out.append(name)
+            elif value not in ("", None, False, ()):
+                for one in value if isinstance(value, tuple) else (value,):  # a repeated option
+                    # a value from a source may start with "-", which argparse takes as an option unless joined
+                    out.extend([f"{name}={one}"] if str(one).startswith("-") else [name, str(one)])
         return out
 
 
@@ -120,6 +122,8 @@ def matches(e: Event, f: Filter) -> bool:
     if f.commit and not same_commit(f.commit, e.commit):
         return False
     if f.file and not has_file(f.file, e):
+        return False
+    if f.path and not set(f.path) & set(e.files):
         return False
     if not in_window(e, f):
         return False

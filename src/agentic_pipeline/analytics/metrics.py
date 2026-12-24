@@ -138,8 +138,17 @@ def window(since: str, until: str, days: int) -> tuple[str, str, str]:
     return tuple(timestamp(t.isoformat()) for t in (start - (end - start), start, end))  # type: ignore[return-value]
 
 
+def in_full(events: list[Event], in_repo: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Whether a recorded path says which file it is: a file of the repository, or one with a directory that
+    is not just the end of another recorded path (it may have been removed since)."""
+    every = {path for e in events for path in e.files}
+    ends = {"/".join(parts[i:]) for parts in (p.split("/") for p in every) for i in range(1, len(parts))}
+    return lambda path: in_repo(path) or ("/" in path and path not in ends)
+
+
 def patterns(events: list[Event], since: str, until: str, days: int, threshold: int, count: Counter,
-             seen: set[str] | None) -> dict:
+             seen: set[str] | None, in_repo: Callable[[str], bool]) -> dict:
+    known = in_full(events, in_repo)
     before, start, end = window(since, until, days)
     current = Filter(since=start, until=end)
     previous = Filter(since=before, until=start)
@@ -163,10 +172,15 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
         units = count(mine.but(distinct="unit"), rows)
         earlier = count(_group_filter(station, kind, key, previous).but(distinct="unit"), history[group])
         files: dict[str, int] = {}
+        partial: set[str] = set()
         for e in rows:
             for path in e.files:
-                files[path] = files.get(path, 0) + 1
+                if known(path):
+                    files[path] = files.get(path, 0) + 1
+                else:
+                    partial.add(path)
         top = sorted(files, key=lambda p: (-files[p], p))[:3]
+        apart = tuple(sorted(partial))
         times = sorted(e.at for e in history[group] if e.at)
         name = "|".join(group)
         entry = {
@@ -176,7 +190,8 @@ def patterns(events: list[Event], since: str, until: str, days: int, threshold: 
             "trend": ("new" if not earlier["count"] else "up" if units["count"] > earlier["count"]
                       else "down" if units["count"] < earlier["count"] else "same"),
             "first_seen": times[0] if times else "", "last_seen": times[-1] if times else "",
-            "files": [{"file": path, **count(mine.but(file=path), rows)} for path in top],
+            "files": [{"file": path, **count(mine.but(path=(path,)), rows)} for path in top],
+            "files_not_in_full": {"paths": list(apart), **count(mine.but(path=apart), rows)} if apart else None,
             "new": None if seen is None else name not in seen,
         }
         (found if units["count"] >= threshold else below).append(entry)

@@ -94,6 +94,7 @@ def _parser() -> argparse.ArgumentParser:
                  "timed", "attribution"):
         filters.add_argument(f"--{name}", default="")
     filters.add_argument("--pr", type=int, default=None)
+    filters.add_argument("--path", action="append", default=[], help="a file exactly as recorded (repeatable)")
     for name in ("flow", "late", "with-unit", "undated", "pattern-cases", "outside", "duplicates"):
         filters.add_argument(f"--{name}", action="store_true")
     filters.add_argument("--distinct", default="", choices=("", "item", "unit"))
@@ -122,6 +123,7 @@ def _parser() -> argparse.ArgumentParser:
 def _filter(args: argparse.Namespace) -> query.Filter:
     values = {f.name: getattr(args, f.name) for f in dataclasses.fields(query.Filter) if hasattr(args, f.name)}
     values["since"], values["until"] = _time(args.since), _time(args.until, end=True)
+    values["path"] = tuple(args.path)
     return query.Filter(**values)
 
 
@@ -291,6 +293,15 @@ def cmd_stations(s: Session) -> int:
     return 0
 
 
+def _in_repo(repo: Path, path: str) -> bool:
+    """Whether a recorded path is a file of the repository; nothing outside it is looked at."""
+    if path.startswith("/") or ":" in path or ".." in path.split("/"):
+        return False
+    with contextlib.suppress(OSError, ValueError):
+        return (repo / path).is_file()
+    return False
+
+
 def cmd_patterns(s: Session) -> int:
     args = s.args
     seen_file = index.index_path(s.repo).parent / "seen.json"
@@ -303,7 +314,7 @@ def cmd_patterns(s: Session) -> int:
         raise UsageError("--threshold must be at least 1")
     events = s.data.events
     result = metrics.patterns(events, _time(args.since), _time(args.until, end=True), args.days, args.threshold,
-                              metrics.Counter(events, s.command), seen)
+                              metrics.Counter(events, s.command), seen, lambda path: _in_repo(s.repo, path))
     refusals_read = any(x["name"] == "controller" and "refusals" in x["read"] for x in s.data.sources)
     result["never_fired"] = metrics.never_fired(events, result["window"]["since"], result["window"]["until"],
                                                 refusals_read)
@@ -343,6 +354,9 @@ def cmd_patterns(s: Session) -> int:
         if p["previous"]["count"]:
             out.append(f"    before {p['previous']['count']}: {p['previous']['list']}")
         out += [f"    file {f['file']} {f['count']}: {f['list']}" for f in p["files"]]
+        if apart := p["files_not_in_full"]:
+            out.append(f"    paths not known in full, counted apart from the files: {', '.join(apart['paths'])}; "
+                       f"{apart['count']} events: {apart['list']}")
     below = result["not_enough_evidence"]
     out.append(f"not enough evidence: {len(below)}")
     for p in below[:10]:

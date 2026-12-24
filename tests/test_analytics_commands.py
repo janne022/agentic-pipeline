@@ -211,6 +211,29 @@ def test_fifty_thousand_events_refresh_and_answer_in_time(tmp_path, capsys):
     assert max(took.values()) < 60, took  # docs/analytics.md states the measured times
 
 
+def test_files_are_counted_by_their_exact_path_and_partial_paths_apart(tmp_path, capsys):
+    dataset(tmp_path, [1, 2, 3, 4])
+    raw = tmp_path / "data" / "review-findings" / "raw.jsonl"
+    rows = [json.loads(line) for line in raw.read_text(encoding="utf-8").splitlines()]
+    for row, ref in zip(rows, ["src/a.py:1", "vendor/src/a.py:2", "a.py:3", "README.md"], strict=True):
+        row["refs"] = [ref]
+    _jsonl(raw, rows)
+    for name in ("vendor/src/a.py", "README.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    args = ("patterns", "--until", "2026-12-20")
+    (pattern,) = run(capsys, tmp_path, *args)["patterns"]
+    # src/a.py is not there and another record ends a longer path with it, so it may be that one
+    assert [(f["file"], f["count"]) for f in pattern["files"]] == [("README.md", 1), ("vendor/src/a.py", 1)]
+    apart = pattern["files_not_in_full"]
+    assert (apart["paths"], apart["count"]) == (["a.py", "src/a.py"], 2)
+    for number in (*pattern["files"], apart):
+        assert len(opened(capsys, number)["cases"]) == number["count"]
+    assert analytics_main([*args, "--repo", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "paths not known in full, counted apart from the files: a.py, src/a.py; 2 events" in text
+
+
 def test_the_cli_has_one_entry(tmp_path, capsys):
     assert cli.main(["analytics", "stations", "--repo", str(tmp_path)]) == 0
     assert "no data yet" in capsys.readouterr().out
