@@ -11,13 +11,13 @@ covers:
   - src/agentic_pipeline/analytics/query.py
   - src/agentic_pipeline/analytics/readers.py
 file_hashes:
-  - ab076c63f50a src/agentic_pipeline/analytics/command.py
-  - db82ec6d17ff src/agentic_pipeline/analytics/events.py
-  - 6a50dbe28655 src/agentic_pipeline/analytics/index.py
-  - dc44435fa85a src/agentic_pipeline/analytics/metrics.py
-  - ab5e8c599e5d src/agentic_pipeline/analytics/query.py
-  - 90e1eb323f20 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:b3cbb6612ecb031819aa3604b66cb713b0ce15264df7594f4565b2f29e63dea7
+  - b89b95d1c699 src/agentic_pipeline/analytics/command.py
+  - 08024a482820 src/agentic_pipeline/analytics/events.py
+  - 6e9b2aaeec7b src/agentic_pipeline/analytics/index.py
+  - 8f81f52f3eec src/agentic_pipeline/analytics/metrics.py
+  - b64576f796c2 src/agentic_pipeline/analytics/query.py
+  - 760f94c12c95 src/agentic_pipeline/analytics/readers.py
+fingerprint: sha256:6d3bdf2109c497984097c530bff5fd1725604e84f1c26bdbcf6f6b3cc62e43c7
 ---
 
 # apipe analytics
@@ -42,7 +42,9 @@ Every command takes `--repo`, `--db` (repeatable, default
 `.apipe/artifacts/pipeline-v2/controller.db`), `--since`, `--until` and
 `--json`. A time is a date, a timestamp or `<days>d`; a date as `--until`
 includes that day. With no source at all the answer is `no data yet`, exit 0.
-An unknown anchor, a bad time or a `--repo` that is not a directory exits 2.
+An unknown anchor, a bad time or a `--repo` that is not a directory exits 2. A
+CSV export holds no source report, so it names on stderr every source that was
+not read in full.
 
 ## Sources
 
@@ -74,7 +76,7 @@ One record per recorded thing. `show` prints it, `export` writes all of them.
 
 | Field | Meaning |
 |---|---|
-| `id` | from the source's own key, so a rebuild gives the same one (`finding:235.1.1`, `journal:<event_id>`, `refusal:<n>`, `ledger:<session>:<line>`) |
+| `id` | from the source's own key, so a rebuild or another machine gives the same one (`finding:235.1.1`, `journal:<event_id>`, `refusal:<n>`); where that key holds a session or reservation id, a short hash of it (`ledger:<hash of session and line>`, `verification-run:<hash>`) |
 | `at` | UTC; empty when the source has no time |
 | `source` | `findings`, `controller`, `ledger` |
 | `station` | the [run trace](run-trace.md) vocabulary; for a finding, the station that should have caught it |
@@ -82,8 +84,9 @@ One record per recorded thing. `show` prints it, `export` writes all of them.
 | `kind` | `finding`, `review`, `repair`, `refusal`, `failure`, `attempt`, `verification`, `verification-request`, `ci`, `stop`, `approval`, `feature`, `release`, `intervention`, `note`, `spawn`, `edit`, `misuse`, and the controller's bookkeeping kinds; an event type the reader does not know is `event` |
 | `key` | finding class, stop or refusal code, failure class |
 | `severity`, `outcome` | as recorded |
-| `feature`, `milestone`, `attempt`, `run`, `pr`, `commit`, `files` | as recorded |
-| `summary`, `evidence` | bounded text; a URL or the source row |
+| `feature`, `milestone`, `attempt`, `pr`, `commit`, `files` | as recorded |
+| `run` | a short hash of the run or session id, so that equal ones read as equal; for a dataset row, the id of its verdict |
+| `summary`, `evidence` | bounded text; a URL or where the record is (see below) |
 | `attribution` | who placed it: `reviewer`, `person` or `derived` |
 | `unit` | the sample: the PR, else the feature |
 | `duplicate_of` | the finding a possible duplicate may repeat, else empty |
@@ -93,6 +96,14 @@ Links are typed and directed (`belongs-to`, `found-in`, `repaired-by`,
 `followed-by`) and come only from recorded facts: the same feature, milestone,
 run, head or PR, or an explicit reference. A repair is linked to a finding only
 when it cites that finding. A guess is not a link.
+
+No session, run, reservation or lease id is printed or exported. A case is
+traced back through its `evidence`, which `show` prints: a URL; or the database
+with the table and row (`journal_events seq 12`); or, for the activity ledger,
+whose files are named after sessions, the place of the file
+(`.apipe/runs: file 2 of 5 in name order, line 7`). The place is that of the
+files at the time of the index. A UUID or a controller-made run, lease or
+reservation id inside recorded controller text is shown as `<id>`.
 
 `trace` reads each link from the case above it. Where it goes against the stored
 direction it says the inverse: `follows`, `repairs`, `contains`, `found`.
@@ -111,9 +122,22 @@ station, `escaped` those of them found later in the pipeline, `found_here` the
 findings this station detected. `time` is median and 90th percentile and exists
 only where the journal has both ends. A finding found after the merge is in no
 station's `found_here`; it is in `escaped_found_at` as `post-merge`.
-`not_recorded` names the columns where 0 means that nothing records it (with
-neither the findings dataset nor a controller database read, that includes
-`found_here`, `blamed` and `escaped`); the text output shows `-` there.
+`not_recorded` names the columns that count nothing and were not read in full,
+so that the number is unknown; the text output shows `-` there. It is decided
+per column from the tables and files that were read, not from the status of a
+source:
+
+| Column | A 0 is shown when these were read |
+|---|---|
+| `entered`, `passed` | `journal_events` (and `failure_attempts` for `worker`, `verification_runs` for `milestone-verification`, `spec_verifications` for `spec-verification`); for `qa-review`, `verdicts.jsonl` is enough |
+| `sent_back` | the same, and `refusals` |
+| `found_here`, `blamed`, `escaped` | `journal_events`, or findings of the dataset with `labels.jsonl` |
+| `repairs`, `interventions` | `journal_events` |
+| `stops` | `journal_events` and `refusals` (and `verification_runs` for `milestone-verification`); for `gate`, the activity ledger |
+
+A file or table that was read and is empty counts as read. A file without one
+readable line does not, and neither does a journal without one readable row. A
+journal row that is not as the controller writes it is skipped and named.
 
 `patterns` groups by station, kind and key and counts distinct units, so ten
 findings on one PR are one sample. A pattern needs `--threshold` units (3) in
@@ -123,6 +147,19 @@ evidence". `trend` compares with the period of the same length before.
 calls mark the others `new`. Findings without a label are in no pattern and are
 counted apart (`without_label`). Refusal codes of this installation that no
 record in the window carries are listed only when a refusals table was read.
+
+A pattern names the three files with the most events, each counted by its exact
+recorded path (`list --path`, repeatable; `--file` also matches the end of a
+path). A path that does not say which file it is, a bare name or the end of
+another recorded path, and that is no file of the repository, is counted apart
+(`files_not_in_full`).
+
+`--days` is from 1 to 36500; a window past the dates that exist exits 2.
+
+A verification that is not recorded as finished is a stop only when its
+reservation has run out or is gone. While the reservation is live it is
+`verification_running`, and without a reservations table
+`verification_not_finished`; neither is a stop.
 
 ## Time windows
 
@@ -162,7 +199,7 @@ the line.
 
 ## Worked example
 
-Run on 23 December 2026 on the dataset committed with this command (318 labelled
+Run on 24 December 2026 on the dataset committed with this command (318 labelled
 findings; the numbers grow with it). What repeated:
 
 ```
