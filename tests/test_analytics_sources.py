@@ -5,7 +5,7 @@ import json
 import shutil
 from pathlib import Path
 
-from agentic_pipeline.analytics import readers
+from agentic_pipeline.analytics import events, readers
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = ROOT / "data" / "review-findings"
@@ -85,10 +85,14 @@ def test_the_ledger_gives_refusals_spawns_edits_and_misuse_but_no_command_text(t
     assert (found["spawn"].station, found["spawn"].key) == ("qa-review", "qa-judge")
     assert found["edit"].files == ("src/a.py",) and found["edit"].station == "worker"
     _jsonl(runs / "s2.jsonl", [{**base, "tool": "Edit", "path": "b.py"}])
-    by_main = [e for e in readers.LedgerReader(tmp_path).read().events if e.run == "s2"]
+    both = readers.LedgerReader(tmp_path).read().events
+    by_main = [e for e in both if e.run == events.digest("s2")]
     assert [e.station for e in by_main] == ["unknown"], "who edits is recorded; a station for the main session is not"
     assert found["misuse"].key == "poll"
-    assert all(not e.unit and e.run == "s1" for e in result.events), "a session is not a PR or a feature"
+    assert all(not e.unit and e.run == events.digest("s1") for e in result.events), "a session is not a PR or a feature"
+    assert found["refusal"].id == f"ledger:{events.digest('s1', 1)}", "the id is a hash of session and line"
+    assert by_main[0].id == f"ledger:{events.digest('s2', 1)}/edit"
+    assert by_main[0].evidence == ".apipe/runs: file 2 of 2 in name order, line 1"
     assert result.skipped == {"a tool call with nothing to analyse (see `apipe report usage`)": 1,
                               "a line that is not a JSON object": 1}
     assert readers.LedgerReader(tmp_path / "other").read().status == "missing"

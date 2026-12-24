@@ -455,11 +455,47 @@ def test_a_database_elsewhere_and_a_home_directory_are_not_printed(tmp_path, cap
             captured = capsys.readouterr()
             out += captured.out + captured.err
     assert "somebody" not in out.lower().replace("\\\\", "/"), "neither the home directory nor the reviewer"
-    assert "kept.db: journal:evt-1" in out and "--db '<db>'" in out and "--repo '<repo>'" in out
+    assert "kept.db: journal_events seq 1" in out and "--db '<db>'" in out and "--repo '<repo>'" in out
     assert "REVIEW_APPROVED by a person" in out and "REVIEW_APPROVED by qa-judge" in out
     assert analytics_main(["stations", "--json", *args]) == 0
     count = next(counts(json.loads(capsys.readouterr().out)["stations"]))
     opened(capsys, count, repo=str(repo), db=str(db))
+
+
+def test_no_output_carries_a_session_run_reservation_or_lease_id(tmp_path, capsys):
+    from test_analytics_controller import old_database
+
+    session = "0f9c2d4e-1111-4222-8333-444455556666"
+    ids = {"session": session, "run": "exec-77771111-2222-4333-8444-555566667777",
+           "lease": "lease-88881111-2222-4333-8444-555566667777",
+           "reservation": "vres-99991111-2222-4333-8444-555566667777"}
+    db = old_database(_default_db(tmp_path), [
+        {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1", "lease_id": ids["lease"],  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+         "run_id": ids["run"]},
+        {"event_type": "RUN_TRACE_NOTE", "details": {"kind": "intervention", "station": "worker",
+                                                     "reason": f"released {ids['lease']} of {session} by hand"}},
+    ])
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE verification_runs (reservation_id, feature_id, milestone_id)")
+        conn.execute("INSERT INTO verification_runs VALUES (?, 'f1', 'M1')", (ids["reservation"],))
+        conn.commit()
+    _jsonl(tmp_path / ".apipe" / "runs" / f"{session}.jsonl",
+           [{"ts": "2026-12-01T00:00:00Z", "event": "guard_refusal", "actor": "main", "rule_id": "G-P"}])
+    listed = run(capsys, tmp_path, "list")["cases"]
+    out = ""
+    commands = [["stations"], ["patterns", "--until", "2026-12-20"], ["list"], ["trace", "f1"], ["export"],
+                ["export", "--format", "json"], ["refresh"]]
+    commands += [["show", case["id"]] for case in listed] + [["trace", case["id"]] for case in listed]
+    for command in commands:
+        for form in ([], ["--json"]):
+            assert analytics_main([*command, *form, "--repo", str(tmp_path)]) == 0, command
+            captured = capsys.readouterr()
+            out += captured.out + captured.err
+    for kind, value in ids.items():
+        assert value not in out and value.split("-", 1)[1] not in out, kind
+    assert ".apipe/runs: file 1 of 1 in name order, line 1" in out, "show names the file and the line"
+    assert "journal_events seq 1" in out and "verification_runs row 1" in out
+    assert [c["id"] for c in run(capsys, tmp_path, "list")["cases"]] == [c["id"] for c in listed]
 
 
 def test_an_unreadable_source_is_named_and_its_columns_are_not_zero(tmp_path, capsys):

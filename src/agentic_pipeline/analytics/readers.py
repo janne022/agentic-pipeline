@@ -9,10 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from .. import activity_ledger, review_findings, role_names, run_trace
-from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, timestamp
+from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, digest, timestamp
 
 _PR_REF = re.compile(r"(?:\bPR\s*#?|^#|/pull/)(\d{1,7})\b", re.I)
 _SHA_REF = re.compile(r"[0-9a-f]{7,40}")
+# the ids the controller makes for runs, leases and reservations, and bare UUIDs (session ids), inside a text
+_OWN_ID = re.compile(r"(?:\b(?:recovered-)?(?:lease|vres|exec|observe)-)?"
+                     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+                     r"|\b(?:exec|observe)-[0-9a-f]{32}\b")
 _REPO_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/")
 # The verdicts a repair answers: a full review, or a failed targeted one (#823).
 _DEFECT_VERDICTS = ("SUBSTANTIVE_DEFECT_RECORDED", "TARGETED_VERIFICATION_FAILED")  # g0:allow:secrets docs/pipeline-v2/program.md public event enums, not credentials
@@ -169,12 +173,15 @@ class _Controller:
         info = self.features.get(feature, {})
         pr = fields.pop("pr", None) or _pr_number(info.get("pr_number"))
         repository = clean(info.get("repository"), FIELD_MAX)
-        for name in ("key", "milestone", "attempt", "run", "commit", "evidence"):
-            fields[name] = clean(fields.get(name), FIELD_MAX)
-        fields["summary"] = clean(fields.get("summary"))
+        where = fields.pop("where", "")
+        run = fields.get("run")
+        fields["run"] = digest(run) if run else ""  # a run id is not shown; equal runs still read as equal
+        for name in ("key", "milestone", "attempt", "commit", "evidence"):
+            fields[name] = _OWN_ID.sub("<id>", clean(fields.get(name), FIELD_MAX))
+        fields["summary"] = _OWN_ID.sub("<id>", clean(fields.get("summary")))
         fields.setdefault("source", "controller")
         fields["at"] = timestamp(fields.get("at"))
-        fields["evidence"] = fields["evidence"] or f"{self.reader.label}: {event_id}"
+        fields["evidence"] = fields["evidence"] or f"{self.reader.label}: {where or event_id}"
         self.events[event_id] = {"id": event_id, "feature": clean(feature, FIELD_MAX), "pr": pr,
                                  "unit": _unit(pr, repository, clean(feature, FIELD_MAX)), **fields}
         return event_id
@@ -224,7 +231,7 @@ class _Controller:
         lease = str(row.get("lease_id") or "")
         eid = f"journal:{clean(row.get('event_id') or row.get('seq'), FIELD_MAX)}"
         base = {"at": row.get("occurred_at"), "milestone": milestone, "run": row.get("run_id"), "commit": head,
-                "evidence": details.get("review_url")}
+                "evidence": details.get("review_url"), "where": f"journal_events seq {row.get('seq')}"}
         if event_type == run_trace.NOTE_EVENT:
             self.note(eid, feature, details, base)
             return
@@ -377,7 +384,7 @@ class _Controller:
         for row in self.rows("refusals", "refusal_id"):
             category = str(row.get("category") or "")
             eid = self.add(self._id("refusal", row.get("refusal_id")), str(row.get("feature_id") or ""),
-                     at=row.get("occurred_at"),
+                     at=row.get("occurred_at"), where=f"refusals refusal_id {row.get('refusal_id')}",
                      station=run_trace.REFUSAL_METHOD_STATIONS.get(row.get("method"), run_trace.UNKNOWN_STATION),
                      kind="refusal", key=row.get("code"), milestone=row.get("milestone_id"),
                      outcome="sent-back" if category in _SEND_BACK_CATEGORIES else "refused",
@@ -390,6 +397,7 @@ class _Controller:
             feature, milestone = str(row.get("feature_id") or ""), str(row.get("milestone_id") or "")
             ids = [clean(i, FIELD_MAX) for i in _json(row.get("failing_ids_json"), [])]
             eid = self.add(self._id("attempt", row.get("attempt_id")), feature, at=row.get("created_at"),
+                           where=f"failure_attempts attempt_id {row.get('attempt_id')}",
                            station="worker", kind="failure", key=row.get("classification"), milestone=milestone,
                            attempt=row.get("attempt_no"), commit=row.get("head_sha"),
                            outcome="sent-back" if row.get("classification") == "product" else "stopped",
@@ -405,11 +413,12 @@ class _Controller:
             self.link(eid, "followed-by", following)
 
     def spec_verdicts(self) -> None:
-        for row in self.rows("spec_verifications", "rowid"):
+        for position, row in enumerate(self.rows("spec_verifications", "rowid"), 1):
             feature = str(row.get("feature_id") or "")
             verdict = str(row.get("verdict") or "")
             number = sum(1 for e in self.events if e.startswith(f"spec:{feature}:")) + 1
             eid = self.add(self._id(f"spec:{feature}", number), feature, at=row.get("recorded_at"),
+                           where=f"spec_verifications row {position} by rowid",
                            station="spec-verification", kind="verification", key=verdict.lower(),
                            outcome="passed" if verdict == "ACCEPTED" else "sent-back",
                            summary=f"spec verification {verdict}"
@@ -417,8 +426,9 @@ class _Controller:
             self.link(eid, "belongs-to", self.contracts.get((feature, str(row.get("contract_hash") or ""))))
 
     def unfinished(self) -> None:
-        for row in self.rows("verification_runs", "reservation_id"):
-            eid = self.add(self._id("verification-run", row.get("reservation_id")), str(row.get("feature_id") or ""),
+        for position, row in enumerate(self.rows("verification_runs", "reservation_id"), 1):
+            eid = self.add(self._id("verification-run", digest(row.get("reservation_id"))),
+                     str(row.get("feature_id") or ""), where=f"verification_runs row {position} by reservation_id",
                      station="milestone-verification", kind="stop", key="verification_unfinished",
                      milestone=row.get("milestone_id"), outcome="stopped",
                      summary="a verification was started and is not recorded as finished")
@@ -597,28 +607,29 @@ class LedgerReader:
             result.skip("no session files")
             return result
         lines, unread = 0, False
-        for path in files:
-            session = clean(path.stem, FIELD_MAX)
+        for position, path in enumerate(files, 1):
             result.count("sessions")
             before = _skips(result)
             rows = _jsonl(path, result)
             unread = unread or (not rows and _skips(result) > before)
             lines += len(rows)
+            # a ledger file is named after its session, which is not shown: by hash in ids, by place in evidence
+            place = f"{self.label}: file {position} of {len(files)} in name order"
             for number, row in rows:
-                self._entry(result, session, number, row)
+                self._entry(result, path.stem, place, number, row)
         if lines or not unread:
             result.count("lines", lines)
         return result
 
-    def _entry(self, result: ReadResult, session: str, number: int, row: dict) -> None:
+    def _entry(self, result: ReadResult, session: str, place: str, number: int, row: dict) -> None:
         actor = clean(row.get("actor"), 60)
 
         def add(suffix: str, **fields: Any) -> None:
             fields["key"] = clean(fields.get("key"), FIELD_MAX)
             fields["summary"] = clean(fields.get("summary"))
             result.events.append(Event(
-                id=f"ledger:{session}:{number}{suffix}", at=timestamp(row.get("ts")), source="ledger", run=session,
-                evidence=f"{self.label}/{session}.jsonl:{number}", **fields))
+                id=f"ledger:{digest(session, number)}{suffix}", at=timestamp(row.get("ts")), source="ledger",
+                run=digest(session), evidence=f"{place}, line {number}", **fields))
 
         found = False
         if row.get("event") == "guard_refusal":
