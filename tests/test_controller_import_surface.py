@@ -33,7 +33,7 @@ CONTROLLER_METHODS = """
 _append_journal _build_session_package _check_idempotency _cleaned_receipt_matches
 _connect _correction_hash _earliest_ready_milestone _ended_without_a_start _evaluate_release
 _has_newer_worktree_lease _has_outbox_rows _historical_worker_receipt
-_legacy_verifier_history_unknown _migrate_lease_sequence
+_legacy_verifier_history_unknown _migrate_failure_journal_seq _migrate_lease_sequence
 _migrate_product_direction_feature _nothing_started _owned_receipt_paths _product_direction_state
 _refuse_weakened_protected_set _release_stranded_lease _release_verification _require_active_lease _require_ci_admission
 _require_dependency_worktree_current _require_failure_decision_clear
@@ -64,7 +64,7 @@ verify_journal_replay verify_landing verify_milestone_from_worker_claim
 """.split()
 
 SCHEMA_SQL_SHA256 = "a4a020e501f4565faef1a26e8694057789997ee08a6ed13274aed2e5a17e80ac"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 43  # +1 (#824): spawn_supervised_process commits the start intent before the process exists; +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
+BEGIN_IMMEDIATE_COUNT = 44  # +1 (#860): _migrate_failure_journal_seq adds its column in its own transaction; +1 (#824): spawn_supervised_process commits the start intent before the process exists; +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)

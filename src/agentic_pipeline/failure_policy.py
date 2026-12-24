@@ -148,10 +148,12 @@ def record(
     # The artifact's own action is the part 1 default; the controller policy is authoritative.
     handoff = replace(handoff, action=ACTION_ESCALATE if decision in (DECISION_RETRY_STRONG, DECISION_EXHAUSTED)
                       else ACTION_REPAIR)
+    # journal_seq: the journal position of this attempt (#860), read by the inserting statement itself; the
+    # caller holds the write lock, so no approval is journaled in between.
     cur = conn.execute(
         "INSERT INTO failure_attempts (feature_id, milestone_id, attempt_no, classification, decision, consumed_budget, "
-        "product_streak, head_sha, contract_hash, failing_ids_json, handoff_json, recorded_by, idempotency_key, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "product_streak, head_sha, contract_hash, failing_ids_json, handoff_json, recorded_by, idempotency_key, created_at, "
+        "journal_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) FROM journal_events))",
         (feature_id, milestone_id, attempt_no, cls, decision, 1 if cls == "product" else 0, streak, head_sha,
          contract_hash, json.dumps(handoff.failing_ids), handoff.to_json(), recorded_by, idempotency_key, created_at))
     return conn.execute("SELECT * FROM failure_attempts WHERE attempt_id = ?", (cur.lastrowid,)).fetchone()
@@ -170,13 +172,31 @@ def open_blocking(conn: sqlite3.Connection, feature_id: str, milestone_id: str) 
         "AND decision NOT IN (?, ?) ORDER BY attempt_no", (feature_id, milestone_id, *sorted(RETRYABLE))).fetchall()
 
 
-def covered_by_correction(row: sqlite3.Row, corrections: list[sqlite3.Row]) -> bool:
+def _approved_after(conn: sqlite3.Connection, row: sqlite3.Row, correction: sqlite3.Row) -> bool:
+    """Was ``correction`` approved after the failure ``row`` was recorded?
+
+    The journal decides, not the clock (#860): the correction's ``TEST_CORRECTION_APPROVED`` event must
+    come after the row's ``journal_seq``. No such event (approved before #366) is "no". A row recorded
+    before ``journal_seq`` existed (NULL) keeps the comparison by stamps, so an upgrade changes no answer.
+    """
+    if row["journal_seq"] is None:
+        return (correction["approved_at"] or "") >= row["created_at"]
+    feature_id, correction_id = row["feature_id"], correction["correction_id"]
+    event = conn.execute(  # the exact key ``approve_test_correction`` writes; unique in the journal
+        "SELECT seq FROM journal_events WHERE idempotency_key = ? AND feature_id = ? AND event_type = ?",
+        (f"approve_test_correction:{feature_id}:{correction_id}", feature_id,
+         "TEST_CORRECTION_APPROVED"),  # g0:allow:secrets #366 public event enum, not a credential
+    ).fetchone()
+    return event is not None and event["seq"] > row["journal_seq"]
+
+
+def covered_by_correction(conn: sqlite3.Connection, row: sqlite3.Row, corrections: list[sqlite3.Row]) -> bool:
     """An oracle failure is cleared by a still-valid approved correction made after it
     whose case ids include every failing case id. A correction naming no cases covers nothing."""
     failing = set(json.loads(row["failing_ids_json"]))
     for c in corrections:
         wanted = set(json.loads(c["case_ids_json"]))
-        if (c["approved_at"] or "") >= row["created_at"] and wanted and failing <= wanted:
+        if wanted and failing <= wanted and _approved_after(conn, row, c):
             return True
     return False
 
@@ -207,6 +227,7 @@ def resume_context(conn: sqlite3.Connection, feature_id: str, milestone_id: str,
 
 def row_dict(row: sqlite3.Row) -> dict[str, Any]:
     out = dict(row)
+    out.pop("journal_seq", None)  # internal ordering for covered_by_correction; the attempt's output is unchanged
     out["handoff"] = json.loads(out.pop("handoff_json"))
     out["failing_ids"] = json.loads(out.pop("failing_ids_json"))
     return out
