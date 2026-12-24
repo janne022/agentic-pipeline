@@ -7,6 +7,11 @@ The secret lives in the launcher/controller process memory; it is never written 
 worktrees, the database or worker environments. Only the credential for one run and
 head, with an expiry, is handed to the observer.
 
+The expiry is a reading of ``CLOCK_BOOTTIME`` (as in ``lease_clock``), not a date: no wall-clock change
+moves that clock, and it keeps counting while the machine is suspended (#854). Where it is missing,
+``time.monotonic`` is used; admission is refused on those platforms anyway. Such a reading means nothing
+after a reboot, but the secret does not survive the process, so no credential does either.
+
 Accepted gaps: the credential is a bearer token for (run, head, expiry), so whoever
 holds it can present any receipt for that head; the receipt body itself is not
 signed. A process that can read the launcher's memory defeats this. On non-Linux
@@ -33,10 +38,16 @@ def platform_supported() -> bool:
     return sys.platform.startswith("linux")
 
 
+def _lifetime_now() -> float:
+    """Seconds on the clock that measures credential lifetimes; see the module text."""
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    return time.monotonic() if boottime is None else time.clock_gettime(boottime)
+
+
 class CIAdmissionAuthority:
     """Held by the launcher/controller process; mints and verifies run credentials."""
 
-    def __init__(self, secret: bytes | None = None, *, clock: Callable[[], float] = time.time):
+    def __init__(self, secret: bytes | None = None, *, clock: Callable[[], float] = _lifetime_now):
         self._secret = secret if secret is not None else secrets.token_bytes(32)
         if len(self._secret) < 16:
             raise ValueError("admission secret too short")
