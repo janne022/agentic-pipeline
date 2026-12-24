@@ -490,6 +490,16 @@ becomes a follow-up issue.
 Check the verdict, then merge. `merge-exec` without `--confirm` only prints the
 verdict. With `--confirm` it merges and targets the exact head.
 
+The gate condition runs the diff gates, and every gate without a CI job, on this
+machine. A command gate with its own job in the generated workflow is read from
+that job on the exact head instead (#838), so the machine does not need the
+gate's toolchain, and the test suite is not run a second time before the merge.
+A queued or running job says that it waits: decide again when CI has ended. A PR
+that changes a workflow, the manifest, an extension or `.apipe/pipeline/` runs
+every gate locally, so there the machine does need the toolchain. So does a gate
+with `env`, `e2e` with `services` or a journeys pre-check, and `contract-drift`.
+A run made before the PR's base branch was changed does not count: push a commit.
+
 ```bash
 apipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --feature <f> --db <controller.db>
 apipe merge-exec --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --feature <f> --db <controller.db>

@@ -243,10 +243,32 @@ def _abort(wt: Path) -> None:
     _git(wt, "merge", "--abort")
 
 
+_OUTPUT_TAIL = 600
+
+
+def _output_tail(*parts: object) -> str:
+    """The end of a failed program's output, on one line, redacted before it is cut (#838)."""
+    from .failure_handoff import redact  # here: it imports ci_verdict, which imports this module
+
+    text = "\n".join(p.decode("utf-8", "replace") if isinstance(p, bytes) else str(p) for p in parts if p)
+    return " | ".join(line.strip() for line in redact(text).splitlines() if line.strip())[-_OUTPUT_TAIL:]
+
+
+def _gate_status(gate: dict) -> str:
+    """A row's status; a FAIL carries the end of what the gate recorded."""
+    status = gate.get("status", "?")
+    if status != "FAIL":
+        return status
+    violations = gate.get("violations")
+    tail = _output_tail(*violations) if isinstance(violations, list) else ""
+    return f"{status}: {tail}" if tail else status
+
+
 def _run_ladder_in_worktree(
     repo_path: Path,
     fetched_sha: str,
     base: str = "origin/main",
+    gates: list[str] | None = None,
 ) -> tuple[int, list[tuple[str, str]]]:
     """Run `apipe check` against the PR's REAL diff, in a throwaway worktree.
 
@@ -260,6 +282,8 @@ def _run_ladder_in_worktree(
     rows read from last-check.json; the artifact is the ladder's own
     record, which is the same file CI's runner writes, so the local read
     and the CI read cannot disagree.
+
+    ``gates`` names the gates to run; None runs the whole plan (#838).
     """
     worktree: Path | None = None
     # The base the caller named is READ, not remembered: `--base
@@ -273,7 +297,7 @@ def _run_ladder_in_worktree(
             2,
             [("ladder",
               f"FAIL: the base {base} is not readable, so the ladder would "
-              f"judge a remembered base: {base_why}")],
+              f"judge a remembered base: {_output_tail(base_why)}")],
         )
     try:
         wt_dir = tempfile.mkdtemp(prefix="apipe-ml-")
@@ -286,7 +310,7 @@ def _run_ladder_in_worktree(
             return (
                 2,
                 [("ladder",
-                  f"FAIL: worktree add failed: {proc.stderr.strip()}")],
+                  f"FAIL: worktree add failed: {_output_tail(proc.stderr)}")],
             )
         # The worktree path is the one THIS function made and handed to git
         # two lines above. Reading it back out of git's output was a parse
@@ -306,7 +330,7 @@ def _run_ladder_in_worktree(
                 2,
                 [("ladder",
                   f"FAIL: worktree path not found after add "
-                  f"({proc.stdout.strip() or proc.stderr.strip()})")],
+                  f"({_output_tail(proc.stdout, proc.stderr)})")],
             )
         # Use this toolkit's installation, not the target checkout's uv
         # project (which may not even be Python).
@@ -315,7 +339,7 @@ def _run_ladder_in_worktree(
         # actually reads it. Setting APIPE_BASE instead would be a comment:
         # no code reads that variable, so the caller's named base would be
         # dropped and the ladder would resolve its own.
-        argv = [*argv, "--base", base]
+        argv = [*argv, "--base", base, *(gates or [])]
         try:
             proc2 = subprocess.run(
                 argv, cwd=wt_path, capture_output=True, check=False,
@@ -324,15 +348,20 @@ def _run_ladder_in_worktree(
             return 2, [("ladder", f"FAIL: cannot execute {argv[0]}: {exc}")]
         artifact = wt_path / ".apipe" / "artifacts" / "last-check.json"
         checks: list[tuple[str, str]] = []
+        output = _output_tail(getattr(proc2, "stdout", None), getattr(proc2, "stderr", None))
+        said = f": {output}" if output else ""
         if artifact.exists():
             try:
                 data = json.loads(artifact.read_text(encoding="utf-8"))
-                checks = [(g.get("name", "?"), g.get("status", "?"))
+                checks = [(g.get("name", "?"), _gate_status(g))
                           for g in data.get("gates", [])]
+                errors = data.get("errors") or [(data.get("diff") or {}).get("error")]
+                if not checks and any(errors):
+                    checks.append(("ladder", f"FAIL: {_output_tail(*errors)}"))
             except (json.JSONDecodeError, OSError):
-                checks.append(("artifact", "unreadable"))
+                checks.append(("artifact", f"unreadable{said}"))
         else:
-            checks.append(("artifact", f"missing after exit {proc2.returncode}"))
+            checks.append(("artifact", f"missing after exit {proc2.returncode}{said}"))
         return proc2.returncode, checks
     finally:
         if worktree is not None:
