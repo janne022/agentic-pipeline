@@ -16,8 +16,8 @@ file_hashes:
   - 3c8bf75f4710 src/agentic_pipeline/analytics/index.py
   - 782532127472 src/agentic_pipeline/analytics/metrics.py
   - b64576f796c2 src/agentic_pipeline/analytics/query.py
-  - 21fbedfeff24 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:a69ef5915d47093dd8283ac946e7e900046c9461a9d42e45b09da96e9462d6e8
+  - c2da7ae7d931 src/agentic_pipeline/analytics/readers.py
+fingerprint: sha256:1ddacfe8a57ccf436f1f6742ac8def87ab44ec517f0a9994a8a9fe57a587bc71
 ---
 
 # apipe analytics
@@ -96,6 +96,10 @@ Links are typed and directed (`belongs-to`, `found-in`, `repaired-by`,
 `followed-by`) and come only from recorded facts: the same feature, milestone,
 run, head or PR, or an explicit reference. A repair is linked to a finding only
 when it cites that finding. A guess is not a link.
+
+What followed a failed attempt is the next lease of its milestone in journal
+order, whatever the clock did. An attempt recorded before its journal position
+was stored is compared with the leases by time stamp.
 
 No session, run, reservation or lease id is printed or exported. A case is
 traced back through its `evidence`, which `show` prints: a URL; or the database

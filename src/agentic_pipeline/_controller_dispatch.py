@@ -1436,134 +1436,141 @@ class _DispatchMixin:
         rationale: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
+        # Read before the write lock is taken: it runs git and reads the policy file.
+        trusted = trusted_allowlist(self.root, DEFAULT_CODEX_ALLOWLIST)
         with self._connect() as conn:
-            feat = self._require_feature_row(conn, feature_id)
-            eff_allowlist = narrow_allowlist(
-                trusted_allowlist(self.root, DEFAULT_CODEX_ALLOWLIST), allowlist
-            )
-            allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
-            allowed_models = eff_allowlist.get("allowed_models", ["gpt-6-luna", "gpt-6.1-sol"])
-            tier_defaults = eff_allowlist.get(
-                "tier_defaults",
-                {"economy": "gpt-6-luna", "standard": "gpt-6-luna", "strong": "gpt-6.1-sol"},
-            )
+            # One write transaction: stamps are taken under the lock, so they rise with seq (#860).
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feat = self._require_feature_row(conn, feature_id)
+                eff_allowlist = narrow_allowlist(trusted, allowlist)
+                allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
+                allowed_models = eff_allowlist.get("allowed_models", ["gpt-6-luna", "gpt-6.1-sol"])
+                tier_defaults = eff_allowlist.get(
+                    "tier_defaults",
+                    {"economy": "gpt-6-luna", "standard": "gpt-6-luna", "strong": "gpt-6.1-sol"},
+                )
 
-            is_override = False
-            if user_override and isinstance(user_override, dict):
-                is_override = True
-                tier = str(user_override.get("tier") or "standard")
-                model = str(user_override.get("model") or tier_defaults.get(tier, "gpt-6-luna"))
-                provider = str(user_override.get("provider") or eff_allowlist.get("provider", "openai-codex"))
-                reason = str(user_override.get("reason") or "User explicit override")
-            else:
-                provider = requested_provider or eff_allowlist.get("provider", "openai-codex")
-                if risk_scores or surfaces:
-                    rubric = evaluate_risk_rubric(risk_scores or {}, surfaces=surfaces)
-                    tier = rubric["requested_tier"]
-                    reason = rationale or rubric["rationale"]
-                elif requested_tier:
-                    tier = requested_tier
-                    reason = rationale or f"Requested tier {requested_tier}"
+                is_override = False
+                if user_override and isinstance(user_override, dict):
+                    is_override = True
+                    tier = str(user_override.get("tier") or "standard")
+                    model = str(user_override.get("model") or tier_defaults.get(tier, "gpt-6-luna"))
+                    provider = str(user_override.get("provider") or eff_allowlist.get("provider", "openai-codex"))
+                    reason = str(user_override.get("reason") or "User explicit override")
                 else:
-                    tier = "standard"
-                    reason = rationale or "Default standard tier"
-                model = requested_model or tier_defaults.get(tier, "gpt-6-luna")
+                    provider = requested_provider or eff_allowlist.get("provider", "openai-codex")
+                    if risk_scores or surfaces:
+                        rubric = evaluate_risk_rubric(risk_scores or {}, surfaces=surfaces)
+                        tier = rubric["requested_tier"]
+                        reason = rationale or rubric["rationale"]
+                    elif requested_tier:
+                        tier = requested_tier
+                        reason = rationale or f"Requested tier {requested_tier}"
+                    else:
+                        tier = "standard"
+                        reason = rationale or "Default standard tier"
+                    model = requested_model or tier_defaults.get(tier, "gpt-6-luna")
 
-            if provider not in allowed_providers:
-                raise ControllerError(
-                    "unauthorized_provider",
-                    "$.provider",
-                    f"one of {allowed_providers}",
-                    provider,
-                    category="SECURITY_INCIDENT",
-                    retryable=False,
-                    required_action="use locally authorized Codex model provider",
+                if provider not in allowed_providers:
+                    raise ControllerError(
+                        "unauthorized_provider",
+                        "$.provider",
+                        f"one of {allowed_providers}",
+                        provider,
+                        category="SECURITY_INCIDENT",
+                        retryable=False,
+                        required_action="use locally authorized Codex model provider",
+                    )
+                if model not in allowed_models:
+                    raise ControllerError(
+                        "unauthorized_model",
+                        "$.model",
+                        f"one of {allowed_models}",
+                        model,
+                        category="SECURITY_INCIDENT",
+                        retryable=False,
+                        required_action="use locally authorized Codex model",
+                    )
+
+                selection_id = f"sel-{uuid.uuid4().hex[:12]}"
+                now = _now_iso()
+                retry_policy = {
+                    "same_defect_limit": 2,
+                    "escalate_on_substantive_repeat": True,
+                }
+
+                conn.execute(
+                    """
+                    INSERT INTO model_selections (
+                        selection_id, feature_id, milestone_id, routing_policy_version,
+                        risk_json, requested_tier, requested_model, requested_provider,
+                        resolved_model, resolved_provider, rationale, user_override,
+                        retry_policy_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        selection_id,
+                        feature_id,
+                        milestone_id,
+                        1,
+                        json.dumps(risk_scores or {}),
+                        tier,
+                        requested_model or model,
+                        requested_provider or provider,
+                        model,
+                        provider,
+                        reason,
+                        1 if is_override else 0,
+                        json.dumps(retry_policy),
+                        now,
+                    ),
                 )
-            if model not in allowed_models:
-                raise ControllerError(
-                    "unauthorized_model",
-                    "$.model",
-                    f"one of {allowed_models}",
-                    model,
-                    category="SECURITY_INCIDENT",
-                    retryable=False,
-                    required_action="use locally authorized Codex model",
+
+                rec = {
+                    "selection_id": selection_id,
+                    "feature_id": feature_id,
+                    "milestone_id": milestone_id,
+                    "routing_policy_version": 1,
+                    "risk": risk_scores or {},
+                    "requested_tier": tier,
+                    "requested_model": requested_model or model,
+                    "requested_provider": requested_provider or provider,
+                    "resolved_model": model,
+                    "resolved_provider": provider,
+                    "rationale": reason,
+                    "user_override": is_override,
+                    "retry_policy": retry_policy,
+                    "created_at": now,
+                }
+
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=milestone_id,
+                    event_type="MODEL_ROUTED",
+                    actor_role="planner",
+                    run_id=None,
+                    lease_id=None,
+                    expected_revision=feat["revision"],
+                    new_revision=feat["revision"] + 1,
+                    source_head_sha=feat["head_sha"],
+                    contract_hash=feat["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key or f"model-route-{selection_id}",
+                    payload_for_idempotency={"selection": rec},
+                    details={"selection_id": selection_id},
+                    result_snapshot={"resolved_model": model, "resolved_provider": provider},
                 )
-
-            selection_id = f"sel-{uuid.uuid4().hex[:12]}"
-            now = _now_iso()
-            retry_policy = {
-                "same_defect_limit": 2,
-                "escalate_on_substantive_repeat": True,
-            }
-
-            conn.execute(
-                """
-                INSERT INTO model_selections (
-                    selection_id, feature_id, milestone_id, routing_policy_version,
-                    risk_json, requested_tier, requested_model, requested_provider,
-                    resolved_model, resolved_provider, rationale, user_override,
-                    retry_policy_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    selection_id,
-                    feature_id,
-                    milestone_id,
-                    1,
-                    json.dumps(risk_scores or {}),
-                    tier,
-                    requested_model or model,
-                    requested_provider or provider,
-                    model,
-                    provider,
-                    reason,
-                    1 if is_override else 0,
-                    json.dumps(retry_policy),
-                    now,
-                ),
-            )
-
-            rec = {
-                "selection_id": selection_id,
-                "feature_id": feature_id,
-                "milestone_id": milestone_id,
-                "routing_policy_version": 1,
-                "risk": risk_scores or {},
-                "requested_tier": tier,
-                "requested_model": requested_model or model,
-                "requested_provider": requested_provider or provider,
-                "resolved_model": model,
-                "resolved_provider": provider,
-                "rationale": reason,
-                "user_override": is_override,
-                "retry_policy": retry_policy,
-                "created_at": now,
-            }
-
-            self._append_journal(
-                conn,
-                feature_id=feature_id,
-                milestone_id=milestone_id,
-                event_type="MODEL_ROUTED",
-                actor_role="planner",
-                run_id=None,
-                lease_id=None,
-                expected_revision=feat["revision"],
-                new_revision=feat["revision"] + 1,
-                source_head_sha=feat["head_sha"],
-                contract_hash=feat["contract_sha256"],
-                evidence_ids=[],
-                idempotency_key=idempotency_key or f"model-route-{selection_id}",
-                payload_for_idempotency={"selection": rec},
-                details={"selection_id": selection_id},
-                result_snapshot={"resolved_model": model, "resolved_provider": provider},
-            )
-            conn.execute(
-                "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
-                (now, feature_id),
-            )
-            return rec
+                conn.execute(
+                    "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
+                    (now, feature_id),
+                )
+                conn.execute("COMMIT")
+                return rec
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def record_dispatch_routing(
         self,
@@ -1577,33 +1584,39 @@ class _DispatchMixin:
     ) -> dict[str, Any]:
         """Journal the routing record of a dispatched run (the adapter's ``routing`` field)."""
         with self._connect() as conn:
-            feat = self._require_feature_row(conn, feature_id)
-            self._append_journal(
-                conn,
-                feature_id=feature_id,
-                milestone_id=milestone_id,
-                event_type="MODEL_DISPATCH_ROUTED",  # g0:allow:secrets journal event name, not a credential
-                actor_role="controller",
-                run_id=run_id,
-                lease_id=lease_id,
-                expected_revision=feat["revision"],
-                new_revision=feat["revision"] + 1,
-                source_head_sha=feat["head_sha"],
-                contract_hash=feat["contract_sha256"],
-                evidence_ids=[],
-                idempotency_key=idempotency_key or f"dispatch-route-{run_id}",
-                payload_for_idempotency={"routing": routing, "run_id": run_id},
-                details={"routing": routing},
-                result_snapshot={
-                    "resolved_provider": routing.get("resolved_provider"),
-                    "resolved_model": routing.get("resolved_model"),
-                },
-            )
-            conn.execute(
-                "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
-                (_now_iso(), feature_id),
-            )
-            return dict(routing)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feat = self._require_feature_row(conn, feature_id)
+                self._append_journal(
+                    conn,
+                    feature_id=feature_id,
+                    milestone_id=milestone_id,
+                    event_type="MODEL_DISPATCH_ROUTED",  # g0:allow:secrets journal event name, not a credential
+                    actor_role="controller",
+                    run_id=run_id,
+                    lease_id=lease_id,
+                    expected_revision=feat["revision"],
+                    new_revision=feat["revision"] + 1,
+                    source_head_sha=feat["head_sha"],
+                    contract_hash=feat["contract_sha256"],
+                    evidence_ids=[],
+                    idempotency_key=idempotency_key or f"dispatch-route-{run_id}",
+                    payload_for_idempotency={"routing": routing, "run_id": run_id},
+                    details={"routing": routing},
+                    result_snapshot={
+                        "resolved_provider": routing.get("resolved_provider"),
+                        "resolved_model": routing.get("resolved_model"),
+                    },
+                )
+                conn.execute(
+                    "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
+                    (_now_iso(), feature_id),
+                )
+                conn.execute("COMMIT")
+                return dict(routing)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def record_telemetry(
         self,
@@ -1890,7 +1903,8 @@ class _DispatchMixin:
         if trigger_event in substantive:
             with self._connect() as conn:
                 last_sel = conn.execute(
-                    "SELECT * FROM model_selections WHERE feature_id = ? AND milestone_id = ? ORDER BY created_at DESC LIMIT 1",
+                    # the one recorded last, not the newest stamp: the clock can go back (#860)
+                    "SELECT * FROM model_selections WHERE feature_id = ? AND milestone_id = ? ORDER BY rowid DESC LIMIT 1",
                     (feature_id, milestone_id),
                 ).fetchone()
                 current_tier = last_sel["requested_tier"] if last_sel else "standard"
