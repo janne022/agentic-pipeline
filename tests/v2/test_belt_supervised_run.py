@@ -378,3 +378,22 @@ def test_a_run_killed_during_verification_starts_no_worker_while_the_verifier_li
     assert third.returncode == 0, third.stdout + third.stderr
     assert "released the worktree hold of lease" in third.stderr
     assert r.worker_calls == 2
+
+
+@pytest.mark.parametrize("kills", [1, 2], ids=["before-the-take-over", "while-holding-the-taken-over-lease"])
+def test_a_second_apipe_run_hands_over_a_finished_ci_fix_and_no_hold_is_left(rig, kills):
+    """#824: the CI fix worker finished, the run was killed before the hand-over; a lease is taken over without a
+    worker. With ``kills=2`` the run that took it over is killed too, while it still holds that lease."""
+    r = rig(_one_milestone(), [{**FIRST, "push": True}, {**REPAIR, "push": True}])
+    for _ in range(kills):
+        killed = r.run(ci_fails_once=True, kill_before_hand_over=True)
+        assert killed.returncode == -signal.SIGKILL, killed.stdout + killed.stderr
+        assert r.worker_calls == 2
+    done = r.run(ci_fails_once=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "merge decision: mergeable" in done.stdout and r.worker_calls == 2
+    ctrl = _controller().Controller(r.db)
+    with ctrl._connect() as conn:
+        assert ctrl._worktree_conflict(conn, str(r.repo)) is None
+        statuses = [row[0] for row in conn.execute("SELECT status FROM leases ORDER BY lease_seq")]
+    assert len(statuses) == 2 + kills and "ACTIVE" not in statuses
