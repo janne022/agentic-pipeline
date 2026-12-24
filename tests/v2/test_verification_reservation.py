@@ -148,12 +148,18 @@ def test_concurrent_claim_and_verification_one_winner(tmp_path, round_):
         assert outcome["claim"] == "worktree_verification_in_progress"
 
 
-def test_stale_reservation_recovered_on_claim(tmp_path):
+@pytest.mark.parametrize("jump", [0.0, 3600.0, -3600.0])
+def test_stale_reservation_recovered_on_claim(tmp_path, monkeypatch, jump):
     ctrl_mod, ctrl, repo, head = _setup(tmp_path)
     state = _feature(ctrl_mod, ctrl, repo, head, "feat-a")
     with ctrl._connect() as conn:
+        # No boot deadline, so ``expires_at`` decides. Its values are fixed and long past: the machine's
+        # clock at the insert plays no part (#860).
         conn.execute("INSERT INTO verification_reservations VALUES ('vres-dead', 'feat-a', 'M1', ?, ?, ?)",
-                     (str(repo), time.time() - 700, time.time() - 100))
+                     (str(repo), 0.0, 600.0))
+        assert conn.execute("SELECT COUNT(*) FROM boot_deadlines").fetchone()[0] == 0
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + jump)
     leased = ctrl.acquire_lease("feat-a", "M1", worker_id="w", run_id="r", expected_revision=state["revision"],
                                 idempotency_key="lease")
     assert leased["lease"]["status"] == "ACTIVE"

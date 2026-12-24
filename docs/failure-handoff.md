@@ -8,8 +8,8 @@ covers:
   - src/agentic_pipeline/failure_policy.py
 file_hashes:
   - bdb6aa08171b src/agentic_pipeline/failure_handoff.py
-  - 082efa0aecd5 src/agentic_pipeline/failure_policy.py
-fingerprint: sha256:96b0b97ca9d91af068b1574dc674ece959a8c79191bad48b6882f601cc3a6359
+  - 71f4ba603af3 src/agentic_pipeline/failure_policy.py
+fingerprint: sha256:b0642e110523bb7f8609ed8ed9ae9886b542cb8bdc58656c83340a088a34c105
 ---
 
 # Failure handoff and retry policy (#151)
@@ -71,8 +71,12 @@ Defaults N=2 (`HandoffConfig.max_source_repair_attempts`, D5) and E=1
   the product budget. Earlier attempts stay in the ledger.
 - `test_correction_required` refuses `acquire_lease` for the milestone, so an
   implementer cannot retry by rewriting the test. The oracle is cleared only
-  by a still-valid, independently approved `request_test_correction` made after
-  the failure that whose case ids include every failing case id (a correction naming no cases covers nothing). Every unresolved oracle or owner decision must be cleared; a later retryable attempt never hides an earlier one, and owner resolution does not clear an oracle failure. Rewritten
+  by a still-valid, independently approved `request_test_correction` approved
+  after the failure was recorded, whose case ids include every failing case id (a correction naming no cases covers nothing).
+  "After" is journal order, not the clock: the attempt stores the journal position it was recorded at, and the
+  correction's `TEST_CORRECTION_APPROVED` event must come later. A correction without that event (approved before
+  #366) does not clear such an attempt; request and approve a new one. Attempts recorded before the position was
+  stored still compare `approved_at` with their time stamp, so an upgrade changes no answer (#860). Every unresolved oracle or owner decision must be cleared; a later retryable attempt never hides an earlier one, and owner resolution does not clear an oracle failure. Rewritten
   protected tests are also refused at verification (`protected_set_weakened`).
   The protected set includes `.feature` files (`feature_modified`): any edit to
   an existing `.feature` file in a belt worktree is refused as

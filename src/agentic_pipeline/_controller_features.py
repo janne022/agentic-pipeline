@@ -855,7 +855,7 @@ class _FeaturesMixin:
                 return row
             if corrections is None:
                 corrections = self._valid_corrections(conn, feature, Path(feature["canonical_worktree"]))
-            if not failure_policy.covered_by_correction(row, corrections):
+            if not failure_policy.covered_by_correction(conn, row, corrections):
                 return row
         return None
 
