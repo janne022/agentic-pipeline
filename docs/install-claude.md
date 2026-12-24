@@ -10,12 +10,12 @@ covers:
   - src/agentic_pipeline/guard_plugin.py
   - src/agentic_pipeline/folder_links.py
 file_hashes:
-  - 83b8620276cf src/agentic_pipeline/folder_links.py
+  - e5c94eebe340 src/agentic_pipeline/folder_links.py
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 654930d07f61 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:ab6002b48b4c7f1c27eab3e4e2fd3a31f0af9beaf069c05c9a62f386e885e93d
+  - d7a1ec1381ab src/agentic_pipeline/install_claude.py
+fingerprint: sha256:a9cb8f3de992fc2a8338a936b2c16ff969e15d9d0d17e9bf0d649e289db39329
 ---
 
 # Install the Claude Code mode on another repo
@@ -576,29 +576,34 @@ and `--dry-run`, when a target cannot be used. The message names the path.
 
 ### Linked folders
 
-`apipe install claude` and `apipe init` write nothing outside the repository you
-name because a folder in it is a link. They stop with exit 2 before the first
-write, also with `--force` and `--dry-run`, when a folder they write in is a
-symlink, a Windows junction or another name surrogate that:
+`apipe install claude` and `apipe init` do not write through a linked `.apipe` or
+`.github` folder into a place outside the repository you name. They stop with
+exit 2 before the first write, also with `--force` and `--dry-run`, when such a
+folder, or one they write in below it, is a symlink, a Windows junction or
+another name surrogate that:
 
-- leads outside the target, at any level, also a dangling one (the message names
-  the link and where it leads);
+- leads outside the target, also a dangling one (the message names the link and
+  where it leads);
 - leads nowhere (dangling, a loop, or a kind Python cannot follow).
 
 Remove the link, or replace it with a folder inside the target, and run the
-command again. The folders: `.claude`, `.claude/agents`, `.apipe`,
-`.apipe/pipeline` (vendored gates only), `.apipe/graph` (`install claude` without
-`--no-graph`), `.github` and `.github/workflows` (`install claude` with a
-manifest). `apipe init` writes in `.apipe`, `.apipe/pipeline` and `.github`, and
-looks at no others.
+command again. The folders: `.apipe`, `.apipe/pipeline` (vendored gates only),
+`.apipe/graph` (`install claude` without `--no-graph`), `.github` and
+`.github/workflows` (`install claude` with a manifest). `apipe init` writes in
+`.apipe`, `.apipe/pipeline` and `.github`, and looks at no others.
 
 These are followed, as before:
 
 - a linked folder whose destination is inside the target;
 - a linked file, `AGENTS.md` for example, wherever it leads;
 - a target that is itself reached through a link;
-- a working link at or below `.claude/skills` for the `--design` files, also one
-  that leads outside (see "Your own skills").
+- a working link at `.claude` or below it, also one that leads outside the
+  target. Settings and roles are written through it; the skill files follow
+  "Your own skills". A `.claude` or agents-folder link that leads nowhere stops
+  the install, as for any directory it needs.
+
+The two differ because `.claude` holds settings that people share between
+repositories, while `.apipe` and `.github` hold files of this repository only.
 
 `apipe install doctor` only reads: it looks through such a link and writes
 nothing. `apipe update --apply` runs `install claude --force`, so it ends with
@@ -638,13 +643,11 @@ dangling one), a file where a folder belongs or the reverse (a committed symlink
 checked out with `core.symlinks=false` is such a file), a hard-linked or
 read-only file that would need writing, or an unreadable one. The note names the
 path to fix; the rest of the install is done. These rules cover the first-party
-skills only, not the settings or the roles (a `.claude` that leads outside the
-target stops the whole install: "Linked folders"). A record without hashes (written by an
+skills only, not the settings or the roles. A record without hashes (written by an
 older station) keeps every differing file.
 
 The `--design` files (the vendored skills included) follow the rule above this
-section, and a link that works is followed (a `.claude` or `.claude/agents` that
-leads outside the target stops the install: "Linked folders"). Only a path that cannot be used (a
+section, and a link that works is followed. Only a path that cannot be used (a
 dangling link, a loop, a link Windows cannot follow such as one WSL made, a file
 where a folder belongs or the reverse, an unreadable file) is kept and named,
 also with `--force`, and `install doctor` notes it. If that leaves

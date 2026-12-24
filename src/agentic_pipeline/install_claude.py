@@ -646,14 +646,15 @@ def _preflight(target: Path, writes: Iterable[str] = ()) -> tuple[str, str] | No
 
 
 def _written_in_folders(target: Path, graph: bool) -> Iterator[str]:
-    """One file per folder an install may write in, for `leading_outside`.
+    """One file per folder of this repository's own files an install may write in, for
+    `leading_outside`.
 
-    The skill and design files are not listed: below `.claude/skills` their own checks
-    (`_obstacle`, `_design_obstacle`) decide. Lazy: the manifest is read only after
-    `.apipe` passed.
+    `.claude` is not listed: it holds settings that people share between repositories, so a
+    link there is followed, and below `.claude/skills` the skill and design checks
+    (`_obstacle`, `_design_obstacle`) decide. Lazy: the manifest is read only after `.apipe`
+    passed.
     """
-    yield from (".claude/settings.json", f"{AGENTS_DIR}/_", ".apipe/station.json",
-                ".github/pull_request_template.md")
+    yield from (".apipe/station.json", ".github/pull_request_template.md")
     if graph:
         yield ".apipe/graph/_"
     if _release_gate_source(target)[0] is None:

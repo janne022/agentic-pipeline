@@ -25,9 +25,13 @@ def is_link(st: os.stat_result) -> bool:
 
 
 def _plain(path: str) -> Path:
-    """`path` for comparing: without the Windows long-path prefix, in this platform's case."""
-    if path.startswith("\\\\?\\") and path[5:6] == ":":
-        path = path[4:]
+    """`path` for comparing: without the Windows long-path prefix, of a drive or of a network
+    share, in this platform's case."""
+    if path.startswith("\\\\?\\"):
+        if path[4:8].upper() == "UNC\\":
+            path = "\\\\" + path[8:]
+        elif path[5:6] == ":":
+            path = path[4:]
     return Path(os.path.normcase(path))
 
 
@@ -36,8 +40,9 @@ def leading_outside(target: Path, files: Iterable[str]) -> tuple[str, str] | Non
     written through; None when there is none.
 
     `target` is resolved, `files` are relative to it with "/". Such a folder is a link that
-    leads outside `target`, leads nowhere or cannot be read, or a folder that cannot be read.
-    The files themselves are not looked at.
+    leads outside `target` or leads nowhere, or an entry that cannot be looked at, which may
+    be such a link. The permissions of a folder are not judged here: nothing may need writing
+    there. The files themselves are not looked at.
     """
     inside = _plain(os.path.realpath(target))
     for rel in files:
@@ -61,6 +66,4 @@ def leading_outside(target: Path, files: Iterable[str]) -> tuple[str, str] | Non
                     return here, f"a link that leads outside the target, to {goal}"
                 if not os.path.exists(path):  # dangling, or a loop
                     return here, "a link that leads nowhere"
-            if os.path.isdir(path) and not os.access(path, os.R_OK | os.X_OK):
-                return here, "not readable"
     return None

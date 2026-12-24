@@ -16,10 +16,14 @@ from agentic_pipeline import station_update as su
 from agentic_pipeline.cli import main
 from agentic_pipeline.manifest import DEFAULT_GATE_WHEEL_URL, GateSource
 
-INSTALL_FOLDERS = (".apipe", ".apipe/pipeline", ".apipe/graph", ".github", ".github/workflows",
-                   ".claude", ".claude/agents")
+REFUSED_FOLDERS = (".apipe", ".apipe/pipeline", ".apipe/graph", ".github", ".github/workflows")
+#: People share these between repositories: a link here is followed, also one leading outside.
+CLAUDE_FOLDERS = (".claude", ".claude/agents")
+ALL_FOLDERS = (*REFUSED_FOLDERS, *CLAUDE_FOLDERS)
 INIT_FOLDERS = (".apipe", ".apipe/pipeline", ".github")  # the ones `init` writes in
-NOT_INIT_FOLDERS = tuple(f for f in INSTALL_FOLDERS if f not in INIT_FOLDERS)
+NOT_INIT_FOLDERS = tuple(f for f in ALL_FOLDERS if f not in INIT_FOLDERS)
+ROLES = sorted(f"{role}.md" for role in ("backend-worker", "frontend-worker", "planner",
+                                         "qa-judge", "researcher", "spec-verifier"))
 
 # name -> (make the link at `path`, leading to `goal`; is the goal there)
 LINKS = {
@@ -97,7 +101,7 @@ def assert_refused(run, target: Path, outside: Path, capsys, folder: str, goal: 
 @pytest.mark.parametrize("extra", [(), ("--force",), ("--dry-run",), ("--design",)],
                          ids=["plain", "force", "dry-run", "design"])
 @pytest.mark.parametrize("kind", LINKS)
-@pytest.mark.parametrize("folder", INSTALL_FOLDERS)
+@pytest.mark.parametrize("folder", REFUSED_FOLDERS)
 def test_install_refuses_a_folder_that_leads_outside(target, outside, capsys, folder, kind,
                                                      extra):
     if folder == ".github/workflows":
@@ -121,6 +125,58 @@ def test_init_runs_beside_a_link_it_writes_nothing_through(target, outside, fold
     beyond = snapshot(outside)
     assert init(target) == 0
     assert snapshot(outside) == beyond
+
+
+def files_in(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("extra", [(), ("--force",)], ids=["plain", "force"])
+@pytest.mark.parametrize("kind", WORKING)
+def test_a_claude_folder_linked_outside_gets_settings_and_roles(target, outside, capsys, kind,
+                                                               extra):
+    linked(target, outside, ".claude", kind)
+    assert install(target, *extra) == 0, capsys.readouterr().err
+    assert "note: kept .claude, which is a link" in capsys.readouterr().out
+    assert files_in(outside / "goal") == sorted(
+        ["keep.txt", "settings.json", *(f"agents/{name}" for name in ROLES)])
+
+
+@pytest.mark.parametrize("kind", WORKING)
+def test_an_agents_folder_linked_outside_gets_the_roles(target, outside, capsys, kind):
+    linked(target, outside, CLAUDE_FOLDERS[1], kind)
+    assert install(target) == 0, capsys.readouterr().err
+    assert files_in(outside / "goal") == sorted(["keep.txt", *ROLES])
+    assert (target / ".claude" / "settings.json").is_file()
+    assert (target / ".claude" / "skills" / "testing-unit" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("kind", WORKING)
+@pytest.mark.parametrize("folder", CLAUDE_FOLDERS)
+def test_the_design_files_go_through_a_claude_link_outside(target, outside, capsys, folder, kind):
+    linked(target, outside, folder, kind)
+    assert install(target, "--design") == 0, capsys.readouterr().err
+    agents = "agents/" if folder == ".claude" else ""
+    written = files_in(outside / "goal")
+    assert f"{agents}planner.md" in written
+    assert any(name.startswith(f"{agents}impeccable-") for name in written), written
+    if folder == ".claude":
+        assert "skills/impeccable/SKILL.md" in written
+        assert not (outside / "goal" / "skills" / "testing-unit").exists()
+
+
+@pytest.mark.parametrize("extra", [(), ("--force",), ("--dry-run",), ("--design",)],
+                         ids=["plain", "force", "dry-run", "design"])
+@pytest.mark.parametrize("kind", [kind for kind in LINKS if kind not in WORKING])
+@pytest.mark.parametrize("folder", CLAUDE_FOLDERS)
+def test_a_dangling_claude_link_stops_the_install(target, outside, capsys, folder, kind, extra):
+    linked(target, outside, folder, kind)
+    before, beyond = snapshot(target), snapshot(outside)
+    capsys.readouterr()
+    assert install(target, *extra) == 2
+    err = capsys.readouterr().err
+    assert f"{target.resolve() / folder} is a link that leads nowhere" in err, err
+    assert (snapshot(target), snapshot(outside)) == (before, beyond)
 
 
 @pytest.mark.parametrize("kind", WORKING)
@@ -151,7 +207,7 @@ def test_a_link_further_down_than_a_link_that_stays_inside(target, outside, caps
 
 
 @pytest.mark.parametrize("kind", WORKING)
-@pytest.mark.parametrize("folder", INSTALL_FOLDERS)
+@pytest.mark.parametrize("folder", ALL_FOLDERS)
 def test_a_link_that_stays_inside_the_target_keeps_working(target, folder, kind, capsys):
     manifest = folder == ".github/workflows"
     if manifest:
@@ -214,6 +270,27 @@ def test_a_folder_that_cannot_be_looked_at_is_refused(target, monkeypatch, capsy
     assert f"{refused} is not readable; nothing was written" in capsys.readouterr().err
     monkeypatch.undo()
     assert not (target / ".apipe").exists() and not (target / ".github").exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                    reason="needs a folder that chmod keeps from being listed")
+def test_a_folder_that_cannot_be_listed_but_written_is_accepted(target, capsys):
+    folder = target / ".github"
+    folder.mkdir()
+    folder.chmod(0o300)
+    try:
+        assert init(target) == 0, capsys.readouterr().err
+    finally:
+        folder.chmod(0o755)
+    assert (folder / "pull_request_template.md").is_file()
+
+
+@pytest.mark.parametrize("long, short", [
+    ("\\\\?\\UNC\\server\\share\\repo", "\\\\server\\share\\repo"),
+    ("\\\\?\\C:\\repo", "C:\\repo"),
+], ids=["share", "drive"])
+def test_the_long_path_prefix_does_not_count(long, short):
+    assert folder_links._plain(long) == folder_links._plain(short)
 
 
 @pytest.mark.parametrize("kind", WORKING)

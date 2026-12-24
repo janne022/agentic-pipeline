@@ -142,15 +142,12 @@ def test_a_blocked_folder_is_not_written_at_all_and_comes_back_when_fixed(target
     assert (target / INIT / "SKILL.md").is_file() and (target / REFS / "graph.md").is_file()
 
 
-def test_a_linked_claude_folder_gets_no_skills(target, capsys):
-    """Settings and roles go through a link that stays in the target; skills do not.
-    One that leads outside is refused (test_install_links_outside)."""
-    store = target / "store"
-    store.mkdir()
-    link(target / ".claude", store, folder=True)
+def test_a_linked_claude_folder_gets_no_skills(target, outside, capsys):
+    """Settings and roles go through the link as before; skills do not."""
+    link(target / ".claude", outside, folder=True)
     assert install(target) == 0
     assert "note: kept .claude, which is a link" in capsys.readouterr().out
-    assert (store / "settings.json").is_file() and not (store / "skills").exists()
+    assert not (outside / "skills").exists()
 
 
 def stale(target: Path, monkeypatch) -> None:
@@ -569,9 +566,6 @@ def has_impeccable_hooks(target: Path) -> bool:
 def test_the_design_workflow_is_installed_and_updated_through_a_working_link(
         target, outside, capsys, linked, linker):
     at = target / LINKED[linked]
-    if linked == "claude":  # one that leads outside the target is refused
-        outside = target / "store"
-        outside.mkdir()
     if linker is link:
         link(at, outside, folder=True)
     else:
