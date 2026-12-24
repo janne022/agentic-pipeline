@@ -77,6 +77,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_trace_main(list(argv[1:]))
 
+    if argv and argv[0] == "analytics":
+        from .analytics.command import analytics_main
+
+        return analytics_main(list(argv[1:]))
+
     if argv and argv[0] == "board":
         from .local_board import main as board_main
 
