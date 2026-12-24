@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import re
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
 
-from agentic_pipeline import _controller_core, _controller_features, run_trace
+from agentic_pipeline import _controller_core, _controller_dispatch, _controller_features, run_trace
 from agentic_pipeline import controller as controller_module
 from agentic_pipeline.cli import main
 from agentic_pipeline.controller import Controller, ControllerError
@@ -323,6 +325,133 @@ def test_an_attempt_goes_by_its_position_when_it_shares_a_stamp_with_the_next_ev
     _attempt(jumping, 1, "10:20", after=2)
     _say(jumping, monkeypatch, "10:20", "two")
     assert _names(run_trace.build_report(jumping, "feat-a")) == ["FEATURE_CREATED", "one", "attempt 1", "two"]
+
+
+ROUTING = {
+    "resolve": lambda ctl: ctl.resolve_milestone_routing("feat-a", "M1"),
+    "dispatch": lambda ctl: ctl.record_dispatch_routing("feat-a", "M1", {"resolved_model": "m"}, run_id="run-1"),
+}
+
+
+def _tick(monkeypatch) -> None:
+    """A healthy clock: every stamp from here on is a second after the one before it."""
+    ticks = itertools.count()
+    for module in (_controller_core, _controller_dispatch, _controller_features, controller_module):
+        monkeypatch.setattr(module, "_now_iso", lambda: f"2026-12-01T10:00:{next(ticks):02d}+00:00")
+
+
+def _on_statement(monkeypatch, ctl: Controller, seen) -> None:
+    """``seen(sql)`` runs as each statement of ``ctl`` starts, before it waits for any lock."""
+    connect = ctl._connect
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(lambda sql: seen(sql.lstrip()))
+        return conn
+
+    monkeypatch.setattr(ctl, "_connect", traced)
+
+
+def _journal_other(conn: sqlite3.Connection, ctl: Controller) -> None:
+    """What another writer of the database journals, on its own connection."""
+    ctl._append_journal(
+        conn, feature_id="feat-a", milestone_id=None, event_type="RUN_TRACE_NOTE", actor_role="operator", run_id=None,
+        lease_id=None, expected_revision=1, new_revision=1, source_head_sha=None, contract_hash=None, evidence_ids=[],
+        idempotency_key="other", payload_for_idempotency={},
+        details={"kind": "observation", "station": "ci", "reason": "other", "recorded_by": "operator"},
+        result_snapshot={})
+
+
+def _assert_no_mark(db: Path) -> None:
+    stamps = [e["occurred_at"] for e in _events(db)]
+    assert len(stamps) == 3  # created, routed, the other writer's
+    assert stamps == sorted(stamps)
+    assert not _marked(run_trace.build_report(db, "feat-a"))
+
+
+@pytest.mark.parametrize("method", ROUTING)
+def test_a_routing_call_that_waits_for_another_writer_is_not_marked(jumping, monkeypatch, method):
+    _tick(monkeypatch)
+    ctl, holder = Controller(jumping, root=jumping.parent), Controller(jumping)
+    waiting = threading.Event()
+    _on_statement(monkeypatch, ctl, lambda sql: sql.startswith(("BEGIN IMMEDIATE", "INSERT")) and waiting.set())
+    with holder._connect() as other:
+        other.execute("BEGIN IMMEDIATE")
+        call = threading.Thread(target=ROUTING[method], args=(ctl,))
+        call.start()
+        assert waiting.wait(20)
+        _journal_other(other, holder)
+        other.execute("COMMIT")
+    call.join(60)
+    assert not call.is_alive()
+    _assert_no_mark(jumping)
+
+
+@pytest.mark.parametrize("method", ROUTING)
+def test_another_writer_cannot_get_between_the_statements_of_a_routing_call(jumping, monkeypatch, method):
+    _tick(monkeypatch)
+    ctl, holder = Controller(jumping, root=jumping.parent), Controller(jumping)
+    wrote: list[bool] = []
+
+    def write_other() -> None:
+        with contextlib.closing(sqlite3.connect(jumping, timeout=0, isolation_level=None)) as other:
+            try:
+                other.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                return  # the routing call holds the lock
+            _journal_other(other, holder)
+            other.execute("COMMIT")
+            wrote.append(True)
+
+    _on_statement(monkeypatch, ctl,
+                  lambda sql: sql.startswith("INSERT INTO journal_events") and not wrote and write_other())
+    ROUTING[method](ctl)
+    if not wrote:
+        write_other()
+    assert wrote
+    _assert_no_mark(jumping)
+
+
+def _stored(db: Path) -> tuple:
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        return conn.execute("SELECT (SELECT COUNT(*) FROM model_selections), (SELECT COUNT(*) FROM journal_events), "
+                            "(SELECT revision FROM features WHERE feature_id = 'feat-a')").fetchone()
+
+
+@pytest.mark.parametrize("failing", ["INSERT ON journal_events", "UPDATE ON features"])
+@pytest.mark.parametrize("method", ROUTING)
+def test_a_crash_inside_a_routing_call_leaves_nothing(jumping, method, failing):
+    ctl = Controller(jumping, root=jumping.parent)
+    with contextlib.closing(sqlite3.connect(jumping)) as conn, conn:
+        conn.execute(f"CREATE TRIGGER crash BEFORE {failing} BEGIN SELECT RAISE(ABORT, 'crash'); END")
+    before = _stored(jumping)
+    with pytest.raises(sqlite3.IntegrityError, match="crash"):
+        ROUTING[method](ctl)
+    assert _stored(jumping) == before
+
+
+@pytest.mark.parametrize("method", ROUTING)
+def test_a_replayed_routing_call_fails_and_leaves_nothing(jumping, method):
+    ctl = Controller(jumping, root=jumping.parent)
+    ROUTING[method](ctl)
+    before = _stored(jumping)
+    with pytest.raises(sqlite3.IntegrityError, match="idempotency_key" if method == "dispatch" else "UNIQUE"):
+        if method == "dispatch":
+            ROUTING[method](ctl)
+        else:  # its default key names the new selection, so only a caller's key repeats
+            ctl.resolve_milestone_routing("feat-a", "M1", idempotency_key=_events(jumping)[-1]["idempotency_key"])
+    assert _stored(jumping) == before
+
+
+def test_a_refused_routing_call_leaves_only_its_refusal(jumping):
+    ctl = Controller(jumping, root=jumping.parent)
+    before = _stored(jumping)
+    with pytest.raises(ControllerError) as refused:
+        ctl.resolve_milestone_routing("feat-a", "M1", requested_model="no-such-model")
+    assert refused.value.code == "unauthorized_model"
+    assert _stored(jumping) == before
+    assert [e["label"] for e in run_trace.build_report(jumping, "feat-a")["timeline"]
+            if e["kind"] == "refusal"] == ["unauthorized_model"]
 
 
 def test_without_a_jump_the_report_is_what_it_was(jumping, monkeypatch):

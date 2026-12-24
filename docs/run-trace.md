@@ -96,8 +96,12 @@ stamps, because the machine's clock can jump:
   event and before the next one.
 - Every other row is placed between journal entries by its stamp. It is compared
   with stamps that never go back: the highest stamp so far in its own table and
-  in the journal. A journal entry comes first when the two are equal. Between
-  jumps this is by time; around a jump the place of such a row is an estimate.
+  in the journal. A journal entry comes first when the two are equal. Without a
+  jump this is by time; around a jump the place of such a row is an estimate.
+  After a stamp that was ahead, later rows of that table without a journal
+  position stay at that highest stamp until the clock passes it: with a refusal
+  stamped 12:00 while ahead, one stamped 11:07 after the clock was set back is
+  listed after a journal entry of 11:10.
 
 An entry whose stamp is earlier than that of the entry before it from the same
 source (the journal, or one table) is marked `clock-back` in the text and has
