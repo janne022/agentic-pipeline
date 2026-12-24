@@ -285,6 +285,26 @@ def test_a_folder_that_cannot_be_listed_but_written_is_accepted(target, capsys):
     assert (folder / "pull_request_template.md").is_file()
 
 
+def test_a_folder_that_cannot_be_entered_is_the_one_named(target, monkeypatch):
+    closed = target / ".apipe"
+    (closed / "graph").mkdir(parents=True)
+    real_lstat, real_access = os.lstat, os.access
+
+    def lstat(path, *a, **kw):
+        if Path(path).parent == closed:
+            raise PermissionError("locked")
+        return real_lstat(path, *a, **kw)
+
+    def access(path, mode, **kw):
+        return Path(path) != closed and real_access(path, mode, **kw)
+
+    monkeypatch.setattr(folder_links.os, "lstat", lstat)
+    monkeypatch.setattr(folder_links.os, "access", access)
+    found = folder_links.leading_outside(target, [".apipe/graph/_"])
+    monkeypatch.undo()
+    assert found == (".apipe", "not readable")
+
+
 @pytest.mark.parametrize("long, short", [
     ("\\\\?\\UNC\\server\\share\\repo", "\\\\server\\share\\repo"),
     ("\\\\?\\C:\\repo", "C:\\repo"),

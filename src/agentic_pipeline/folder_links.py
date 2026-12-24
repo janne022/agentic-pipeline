@@ -55,6 +55,9 @@ def leading_outside(target: Path, files: Iterable[str]) -> tuple[str, str] | Non
             except (FileNotFoundError, NotADirectoryError):
                 break  # not there: nothing below it either
             except OSError:
+                above = "/".join(parts[:i - 1])
+                if above and not os.access(target / above, os.X_OK):
+                    here = above  # that folder is what cannot be entered
                 return here, "not readable"
             if is_link(st):
                 try:
