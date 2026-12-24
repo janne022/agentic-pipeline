@@ -7,9 +7,9 @@ covers:
   - src/agentic_pipeline/agent_render.py
   - src/agentic_pipeline/opencode_adapter.py
 file_hashes:
-  - c8d1f5e27f99 src/agentic_pipeline/agent_render.py
+  - 5d7874a1346b src/agentic_pipeline/agent_render.py
   - 4a465c1f97f4 src/agentic_pipeline/opencode_adapter.py
-fingerprint: sha256:45f97c972adf7b29a9ce9c13c97ce72324027312c6548858ceb5c369a50018e8
+fingerprint: sha256:ba04ec681fe12ae231fffd15a103713b577faf67cdd5a8704e353940cb99ff7a
 ---
 
 # OpenCode integration
@@ -273,6 +273,10 @@ names are rendered; the routing policy picks the model by tier.
 matches the manifest (0 when clean, 2 for an unreadable config). `--allow-agent`
 (repeatable) stops NAME being reported as `unknown`; a built-in role name is
 still checked for `missing` and `misconfigured`.
+
+A read-only `opencode.json` is renewed and stays read-only, also on Windows. A
+read-only Claude role file that would change is refused with its path (exit 2)
+before anything is written.
 
 For opencode, `init` keeps the key order of your `opencode.json` (new keys are
 appended; an up-to-date file stays byte-identical) and writes it atomically
