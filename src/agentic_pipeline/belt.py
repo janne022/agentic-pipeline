@@ -562,7 +562,7 @@ class Belt:
                                    f"(feature_state={feature['feature_state']})")
             out = self._step(feature)
             if out is not None:
-                return dataclasses.replace(out, notes=notes, feature_id=feature_id)
+                return dataclasses.replace(out, notes=(*notes, *out.notes), feature_id=feature_id)
 
     # -- write-ahead state --------------------------------------------------
     def _path(self) -> Path:
@@ -1944,11 +1944,15 @@ class Belt:
         head = f["head_sha"]
         verdict = self.merge.decide(pr, head)
         decided = RunResult("merge_decision", merge_verdict=verdict)
-        if verdict.get("decision") != MERGEABLE or not self._auto_at_start.on:
+        if not self._auto_at_start.on:
             return decided
+        if verdict.get("decision") != MERGEABLE:
+            unmet = "; ".join(f"{c.get('name')}: {c.get('evidence')}"
+                              for c in verdict.get("conditions") or [] if not c.get("met"))
+            return self._unmerged(decided, f"the decision is {verdict.get('decision')}: {unmet}")
         policy = self.auto_merge()  # read again: switched off or pointed elsewhere since the start, nothing merges
         if not policy.on or policy.base != self._auto_at_start.base:
-            return decided
+            return self._unmerged(decided, "release.auto_merge or the default branch changed during the run")
         if int(pr) != f.get("pr_number"):
             return self._stop("owner_decision", None,
                               f"the decision is about PR #{pr}, the controller's PR is #{f.get('pr_number')}; "
@@ -1967,6 +1971,12 @@ class Belt:
         return self._landing(self.ctl.get_feature(self.fid))
 
     # -- auto merge (#829) ------------------------------------------------------
+    def _unmerged(self, decided: RunResult, why: str) -> RunResult:
+        """A run that was to merge ends with the decision: say so, why, and how to go on."""
+        return dataclasses.replace(decided, notes=(
+            f"nothing was merged: {why}. Run the same command again (apipe run --feature {self.fid}) when CI "
+            f"has finished, after removing any other cause; this run does not wait for it",))
+
     def _merged(self, f: dict, landing_sha: str) -> RunResult:
         return RunResult("merged", landing={"pr": f.get("pr_number"), "head_sha": f["head_sha"],
                                             "landing_sha": landing_sha})
@@ -2035,7 +2045,8 @@ class Belt:
                 "owner_decision", None,
                 f"the merge of PR #{pr} at {head[:12]} was requested and its outcome is not known: {why}. It is not "
                 f"merged again",
-                f"check PR #{pr} on GitHub; if it did not merge, run: {controller} resolve-unmerged --feature "
+                f"check PR #{pr} on GitHub; if it did not merge and is neither queued nor armed for auto-merge, "
+                f"run: {controller} resolve-unmerged --feature "
                 f"{self.fid} --expected-revision {f['revision']} --approver <owner-name> --idempotency-key <new-key>; "
                 f"if it merges later, run apipe run again")
         try:

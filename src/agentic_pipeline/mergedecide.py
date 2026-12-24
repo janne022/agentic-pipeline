@@ -28,13 +28,17 @@ condition's evidence is recomputed per call.
 
 from __future__ import annotations
 
+import base64
 import json
+import posixpath
 import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 from urllib.parse import quote
+
+import yaml
 
 from . import cievidence, gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
 from .manifest import DEFAULT_OWNER_PATHS
@@ -623,7 +627,9 @@ def merge_exec(
     merge nobody watches) a diff on a path that the base also changed since the
     branch left it is refused too: the rebased file would differ from the
     reviewed one, and the landing could not be verified. It also leaves
-    ``owner_paths`` (``release.owner_paths``; None is the default list) to the owner.
+    ``owner_paths`` (``release.owner_paths``; None is the default list) to the owner,
+    and whatever the list says, a file that a gate command of the base's manifest
+    names (``_gate_words``, which states the limit of that rule).
 
     ``needs_owner`` marks a refusal that another run cannot get past.
 
@@ -725,6 +731,24 @@ def merge_exec(
 
     if expected_base is not None:
         try:
+            words = {word.casefold() for word in _gate_commands(repo, actual_base)}
+        except SourceError as exc:
+            out["refused"] = (f"the gate commands on {actual_base} are unreadable, so a change to a gate's script "
+                              f"cannot be ruled out: {exc}; nothing was merged")
+            return out
+        scripts = [p for p in enforcement["paths"]  # a named file, or a link in place of a folder above one
+                   if p.casefold() in words or any(w.startswith(p.casefold() + "/") for w in words)]
+        if scripts:
+            out["needs_owner"] = True
+            out["refused"] = (
+                f"a gate command of .apipe/pipeline.yaml on {actual_base} names "
+                f"{', '.join(scripts[:5])}{f' and {len(scripts) - 5} more' if len(scripts) > 5 else ''}: "
+                f"the owner merges a change to a gate; nothing was merged"
+            )
+            return out
+
+    if expected_base is not None:
+        try:
             both = _changed_on_both(repo, number, before, actual_base)
         except SourceError as exc:
             out["refused"] = f"what {actual_base} changed since the branch left it is unreadable: {exc}"
@@ -747,7 +771,8 @@ def merge_exec(
         return out
 
     # From here the merge command has been started (#771). It is never repeated, and "refused"
-    # needs a successful read that shows the PR is not merged; anything less is unknown.
+    # needs GitHub's own refusal and a successful read that shows the PR is not merged; anything less
+    # is unknown, because GitHub may still perform the merge: queued or auto-merge armed (#829).
     failed = ""  # why the command did not report success
     unfinished = False  # it did not end by itself, so GitHub may still perform it
     enough = None  # reads that show "not merged" after which a plain refusal is reported (#789)
@@ -783,12 +808,10 @@ def merge_exec(
         return _unknown(f"{failed or f'gh pr merge {number} exited 0'}; "
                         f"the PR state could not be read afterwards ({exc})")
     if landed is None:
-        if unfinished:
-            return _unknown(f"{failed}; a re-read did not show PR #{number} as merged")
-        out["refused"] = failed or (
-            f"merge command exited 0 but the PR state never advanced off "
-            f"head {before[:12]} within the poll budget"
-        )
+        if enough is None:  # nothing proves a refusal
+            return _unknown(f"{failed or f'gh pr merge {number} exited 0'}; a re-read did not show PR "
+                            f"#{number} as merged (it may be queued or armed for auto-merge)")
+        out["refused"] = failed
         return out
 
     out["land_sha"] = landed  # the PR is merged: every exit from here names the commit
@@ -936,10 +959,48 @@ def _left_to_owner(paths: list[str], owner_paths: Sequence[str]) -> list[str]:
     def named(path: str, entry: str) -> bool:
         if entry.endswith("/"):  # a folder from the root, or a link in its place
             return path.startswith(entry) or path == entry[:-1]
-        return (path if "/" in entry else path.rsplit("/", 1)[-1]) == entry
+        # a file name or an exact path; also a folder from the root written without its slash
+        return (path if "/" in entry else path.rsplit("/", 1)[-1]) == entry or path.startswith(entry + "/")
 
     return [path for path in paths if _is_enforcement_path(path.casefold())
             or any(named(path.casefold(), entry) for entry in entries)]
+
+
+def _gate_words(manifest: dict) -> set[str]:
+    """The words of every gate command of ``manifest``, read as paths from the root and from the gate's
+    ``workdir`` (#829). A file of a diff that is one of them belongs to a gate.
+
+    The limit: this reads words. It does not see what such a script imports or calls, nor a file reached
+    by a pattern, as a module (``python -m``), after a ``cd`` or through a variable."""
+    gates = manifest.get("gates") or {}
+    if not isinstance(gates, dict):
+        raise SourceError("gates: is not a mapping")
+    words: set[str] = set()
+    for gate in gates.values():
+        if not isinstance(gate, dict):
+            continue
+        workdir = gate.get("workdir")
+        folders = ["."] + ([workdir] if isinstance(workdir, str) else [])
+        for key, command in gate.items():  # cmd, gen_cmd, check_cmd
+            if not str(key).endswith("cmd") or not isinstance(command, str):
+                continue
+            for word in filter(None, re.split(r"""[\s"'`=;&|()<>]+""", command)):
+                words.update(posixpath.normpath(posixpath.join(folder, word)) for folder in folders)
+    return words - {"."}
+
+
+def _gate_commands(repo: str, base: str) -> set[str]:
+    """``_gate_words`` of the manifest on branch ``base``, read live; ``SourceError`` unless it can be read."""
+    data = mergeauth.gh_api(f"repos/{repo}/contents/.apipe/pipeline.yaml?ref={quote(base, safe='')}")
+    if not isinstance(data, dict) or data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
+        raise SourceError("GitHub did not return the content of .apipe/pipeline.yaml")
+    try:
+        manifest = yaml.safe_load(base64.b64decode(data["content"]).decode("utf-8"))
+    except (ValueError, yaml.YAMLError) as exc:
+        raise SourceError(f".apipe/pipeline.yaml cannot be parsed: {type(exc).__name__}") from exc
+    if not isinstance(manifest, dict):
+        raise SourceError(".apipe/pipeline.yaml is not a mapping")
+    return _gate_words(manifest)
 
 
 def enforcement_diff_paths(

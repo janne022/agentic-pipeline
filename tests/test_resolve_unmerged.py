@@ -353,8 +353,10 @@ def test_any_other_ending_reads_all_rounds(tmp_path, monkeypatch, returncode, me
     merge_exec, views = _counted(monkeypatch, head, _done(returncode, stderr=message), [OPEN])
     with pytest.raises(ControllerError) as exc:
         _submit(ctrl, head, merge_exec)
-    assert exc.value.code == "release_merge_refused", exc.value
+    assert exc.value.code == "release_merge_unresolved", exc.value  # #829: GitHub may still perform it
     assert len(views) == 10
+    assert ctrl.get_feature(FEATURE)["feature_state"] == "MERGING"
+    assert "RELEASE_MERGE_REFUSED" not in _events(ctrl)
 
 
 def test_an_ordinary_refusal_still_records_a_merge_a_read_shows(tmp_path, monkeypatch):

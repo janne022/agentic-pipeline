@@ -6,6 +6,7 @@ real. GitHub is a fake behind ``gh_run.run``, the gate ladder and the conflict c
 """
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import sqlite3
@@ -57,6 +58,8 @@ class _Remote:
         self.ci = ("completed", "success")
         self.on_merge = None  # replaces what the merge command does
         self.main_changed = []  # what main changed since the branch left it
+        self.base_manifest = "version: 1\n"  # .apipe/pipeline.yaml on the base branch
+        self.armed = None  # GitHub's autoMergeRequest
 
     def answer(self, argv):
         text = " ".join(argv)
@@ -78,6 +81,9 @@ class _Remote:
             if not argv[2].endswith("/branches/main"):  # the PR's branch is deleted after a merge
                 return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
             return done({"commit": {"sha": TIP}})
+        if argv[1] == "api" and argv[2] == f"repos/{TEST_REPO}/contents/.apipe/pipeline.yaml?ref=main":
+            content = base64.encodebytes(self.base_manifest.encode()).decode()
+            return done({"encoding": "base64", "content": content})
         if f"/compare/{self.head}...main" in text:
             return done({"ahead_by": len(self.main_changed), "files": [dict(row) for row in self.main_changed]})
         if "/compare/" in text:
@@ -95,7 +101,7 @@ class _Remote:
             state = "MERGED" if self.merged else self.pr_state
             return done({"state": state, "mergedAt": "t" if self.merged else None,
                          "mergeCommit": {"oid": LANDED} if self.merged else None,
-                         "headRefOid": self.head, "autoMergeRequest": None})
+                         "headRefOid": self.head, "autoMergeRequest": self.armed})
         if "mergeStateStatus" in text:
             return done({"mergeable": self.status[0], "mergeStateStatus": self.status[1]})
         if "/jobs" in text:
@@ -369,6 +375,7 @@ def test_a_setting_switched_off_during_the_run_does_not_merge(station, monkeypat
     monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
     code, out, _ = s.run()
     assert out["outcome"] == "merge_decision" and s.github.merges == []
+    _says_nothing_was_merged(out, "changed during the run")
 
 
 def _negative_review_record(s: Station) -> None:
@@ -417,6 +424,22 @@ def test_a_decision_that_is_not_mergeable_ends_as_before(station, case):
     assert code == 0 and out["outcome"] == "merge_decision", out
     assert out["merge_verdict"]["decision"] != mergedecide.MERGEABLE
     assert s.github.merges == [] and "RELEASE_MERGE_REQUESTED" not in s.events()
+    _says_nothing_was_merged(out, out["merge_verdict"]["decision"])
+    unmet = [c for c in out["merge_verdict"]["conditions"] if not c["met"]]
+    assert unmet and all(c["name"] in out["notes"][-1] for c in unmet), out["notes"]
+
+
+def _says_nothing_was_merged(out: dict, why: str) -> None:
+    note = out["notes"][-1]
+    assert "nothing was merged" in note and why in note, out["notes"]
+    assert f"apipe run --feature {FID}" in note and "CI" in note, note
+
+
+def test_without_the_setting_a_not_yet_decision_says_nothing_about_merging(station):
+    s = station(OFF)
+    s.github.ci = ("in_progress", None)
+    code, out, _ = s.run()
+    assert code == 0 and not any("merged" in note for note in out["notes"]), out["notes"]
 
 
 def _refused(s: Station, code: int, out: dict, needle: str) -> None:
@@ -520,6 +543,42 @@ def test_a_timeout_of_a_merge_that_happened_is_verified(station):
     code, out, _ = s.run()
     _merged(s, code, out)
     assert len(s.github.merges) == 1
+
+
+def _queued(argv):
+    return subprocess.CompletedProcess(argv, 0, "", "Pull request will be added to the merge queue")
+
+
+def _bad_gateway(argv):
+    return subprocess.CompletedProcess(argv, 1, "", "HTTP 502: Bad Gateway")
+
+
+@pytest.mark.parametrize("merge, armed", [(_queued, None), (_queued, {"mergeMethod": "REBASE"}), (_bad_gateway, None)],
+                         ids=["queued", "auto-merge-armed", "exit-1"])
+def test_a_merge_that_github_may_still_perform_is_unresolved_not_refused(station, merge, armed):
+    s = station()
+    s.github.on_merge, s.github.armed = merge, armed
+    for _ in range(2):
+        code, out, _ = s.run()
+        _resolve_stop(s, code, out)
+        summary = out["decision"]["evidence"]["summary"]
+        assert "not known" in summary and "nothing was merged" not in summary, summary
+    assert len(s.github.merges) == 1 and "RELEASE_MERGE_REFUSED" not in s.events()
+
+    s.github.merged = True  # GitHub performs it later
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
+
+
+def test_an_armed_auto_merge_cannot_be_resolved_as_unmerged(station):
+    s = station()
+    s.github.on_merge, s.github.armed = _queued, {"mergeMethod": "REBASE"}
+    _resolve_stop(s, *s.run()[:2])
+    with pytest.raises(belt.ControllerError, match="release_unmerged_unproven"):
+        s.ctrl.resolve_unmerged(FID, expected_revision=s.ctrl.get_feature(FID)["revision"], approver="owner",
+                                idempotency_key="resolve", sleep=lambda _: None)
+    assert s.state == "MERGING"
 
 
 def test_an_unreadable_pr_after_a_restart_stops(station, monkeypatch):
@@ -714,6 +773,7 @@ def test_a_default_branch_changed_during_the_run_does_not_merge(station, monkeyp
     monkeypatch.setattr(belt_claude.ClaudeMerge, "decide", decide)
     code, out, _ = s.run()
     assert out["outcome"] == "merge_decision" and s.github.merges == []
+    _says_nothing_was_merged(out, "changed during the run")
 
 
 # -- release.owner_paths: what the merge nobody watches leaves to the owner -------
@@ -808,6 +868,107 @@ def test_an_own_list_replaces_the_default(station, path):
     _touch(s, path)
     code, out, _ = s.run()
     _merged(s, code, out)
+
+
+NO_SLASH = ON + "  owner_paths: ['.claude/skills', 'docs', 'src/policy']\n"
+
+
+@pytest.mark.parametrize("path", [".claude/skills/a/SKILL.md", ".Claude/Skills/a.md", "docs/deep/a.md",
+                                  "src/policy/rules.py"])
+def test_a_folder_without_the_trailing_slash_protects_its_files(station, path):
+    s = station(NO_SLASH)
+    _touch(s, path)
+    _left(s, path)
+
+
+@pytest.mark.parametrize("path", [".claude/skills-old/a.md", "lib/src/policy/a.py", "docsite/a.md"])
+def test_a_folder_without_the_trailing_slash_protects_nothing_else(station, path):
+    s = station(NO_SLASH)
+    _touch(s, path)
+    code, out, _ = s.run()
+    _merged(s, code, out)
+
+
+# -- a file that a gate command names, on the base's manifest ---------------------
+
+GATES = """version: 1
+gates:
+  unit:
+    cmd: "PYTHONPATH=src uv run python tools/run.py --config=./ci/conf.toml -- pytest 'tests/*.py'"
+  lint:
+    cmd: "./check.sh&&echo ok >report.txt"
+    workdir: web
+  contract_drift:
+    spec: api.json
+    gen_cmd: "sh gen/make.sh"
+    check_cmd: "sh gen/check.sh"
+"""
+
+
+def _left_as_a_gate_file(s: Station, path: str) -> None:
+    code, out, _ = s.run()
+    _refused(s, code, out, "gate command")
+    assert path in out["decision"]["evidence"]["summary"], out["decision"]
+    assert "the owner checks" in out["decision"]["needed"]
+
+
+@pytest.mark.parametrize("path", ["tools/run.py", "Tools/Run.py", "ci/conf.toml", "web/check.sh", "gen/make.sh",
+                                  "gen/check.sh", "tools"])
+def test_a_file_a_gate_command_names_is_left_to_the_owner_with_an_empty_list(station, path):
+    s = station(NONE_LEFT)
+    s.github.base_manifest = GATES
+    _touch(s, path)
+    _left_as_a_gate_file(s, path)
+
+
+def test_a_gate_file_renamed_away_is_left_to_the_owner(station):
+    s = station(NONE_LEFT)
+    s.github.base_manifest = GATES
+    s.github.files = [{"filename": "attic/run.py", "previous_filename": "tools/run.py", "status": "renamed"}]
+    _left_as_a_gate_file(s, "tools/run.py")
+
+
+@pytest.mark.parametrize("path", ["tools/other.py", "api.py", "tests/test_a.py", "lib/tools/run.py"])
+def test_a_file_no_gate_command_names_is_merged(station, path):
+    """Also what such a script imports, and what only a pattern of the command matches: the rule's limit."""
+    s = station(NONE_LEFT)
+    s.github.base_manifest = GATES
+    _touch(s, path)
+    code, out, _ = s.run()
+    _merged(s, code, out)
+
+
+@pytest.mark.parametrize("answer", [
+    (1, ""), (0, "{}"), (0, '{"encoding": "none", "content": ""}'),
+    (0, json.dumps({"encoding": "base64", "content": base64.b64encode(b"gates: [").decode()})),
+    (0, json.dumps({"encoding": "base64", "content": base64.b64encode(b"- a list").decode()})),
+    (0, json.dumps({"encoding": "base64", "content": base64.b64encode(b"gates: [unit]").decode()})),
+], ids=["http-error", "no-content", "too-large", "bad-yaml", "not-a-mapping", "gates-not-a-mapping"])
+def test_gate_commands_that_cannot_be_read_on_the_base_are_not_merged(station, answer):
+    s = station()
+    real = s.github.answer
+
+    def fake(argv):
+        if "contents/.apipe/pipeline.yaml?ref=main" in " ".join(argv):
+            return subprocess.CompletedProcess(argv, answer[0], answer[1], "HTTP 500")
+        return real(argv)
+
+    s.github.answer = fake
+    _refused(s, *s.run()[:2], needle="gate commands")
+
+
+def test_every_script_this_repositorys_gates_name_is_in_owner_paths():
+    """A new gate script must be added to ``release.owner_paths``, so that the list says what is left."""
+    repo = Path(__file__).resolve().parents[2]
+    manifest = load_validate(repo / ".apipe" / "pipeline.yaml")
+    words = mergedecide._gate_words(manifest.raw)
+    scripts = sorted(w for w in words if (repo / w).is_file())
+    assert {"tools/affected_tests.py", "tools/graph_cache.py", "scripts/doc-stale.py"} <= set(scripts)
+    assert mergedecide._left_to_owner(scripts, manifest.release_owner_paths) == scripts
+    entries = manifest.release_owner_paths
+    assert set(DEFAULTS) <= set(entries)
+    for entry in set(entries) - set(DEFAULTS):  # a misspelt entry protects nothing
+        assert (repo / entry).is_dir() if entry.endswith("/") else (repo / entry).is_file(), entry
 
 
 def test_the_list_in_the_candidate_worktree_counts_for_nothing(station):
