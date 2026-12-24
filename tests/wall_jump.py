@@ -1,34 +1,27 @@
-"""A wall clock that a helper thread keeps moving, as on 24 December: an hour slow, then right again (#854)."""
+"""A wall clock that goes forward by an hour with every read: any lifetime timed by it is over at the check (#854)."""
 from __future__ import annotations
 
-import contextlib
 import itertools
-import threading
 import time
 
+from agentic_pipeline.ci_admission import CIAdmissionAuthority
 
-@contextlib.contextmanager
-def jumping_wall_clock(monkeypatch):
-    """``time.time`` jumps by an hour both ways while the block runs; yields the offsets the program has read."""
-    real, stop, offset, seen = time.time, threading.Event(), [0.0], set()
 
-    def move():
-        for value in itertools.cycle((-3600.0, 0.0, 3600.0, 0.0)):
-            offset[0] = value
-            if stop.wait(0.001):
-                return
+def jump_wall_clock_on_every_read(monkeypatch, *authorities):
+    """``time.time`` is an hour further ahead at each read, also where an authority holds it as its clock.
+
+    ``authorities`` are the ones built before this call; later ones take the class default.
+    """
+    real, reads = time.time, itertools.count(1)
 
     def wall():
-        value = offset[0]
-        seen.add(value)
-        return real() + value
+        return real() + 3600.0 * next(reads)
 
-    mover = threading.Thread(target=move, daemon=True)
-    with monkeypatch.context() as patch:
-        patch.setattr(time, "time", wall)
-        mover.start()
-        try:
-            yield seen
-        finally:
-            stop.set()
-            mover.join()
+    monkeypatch.setattr(time, "time", wall)
+    # A ``clock=time.time`` default is bound when the class is made: patching the module alone does not reach it.
+    defaults = CIAdmissionAuthority.__init__.__kwdefaults__
+    if defaults["clock"] is real:
+        monkeypatch.setitem(defaults, "clock", wall)
+    for authority in authorities:
+        if authority._clock is real:
+            monkeypatch.setattr(authority, "_clock", wall)

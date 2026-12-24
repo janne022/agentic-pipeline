@@ -13,9 +13,9 @@ import pytest
 from agentic_pipeline import gh_run
 from agentic_pipeline.controller import ControllerError
 from test_release_boundary import (
-    CLOSED, FEATURE, LANDED, NETWORK, OPEN, TIMEOUT, FakeMerge, _done, _eligible, _events, _real_merge, _submit,
+    AUTH, CLOSED, FEATURE, LANDED, NETWORK, OPEN, TIMEOUT, FakeMerge, _done, _eligible, _events, _real_merge, _submit,
 )
-from wall_jump import jumping_wall_clock
+from wall_jump import jump_wall_clock_on_every_read
 
 RESOLVED = "RELEASE_UNMERGED_RESOLVED"  # g0:allow:secrets #789 public event enum, not a credential
 
@@ -146,13 +146,10 @@ def test_anything_but_successful_unmerged_reads_changes_nothing(tmp_path, monkey
     _refused(ctrl, "release_unmerged_unproven")
 
 
-def test_an_unproven_read_passes_twenty_times_while_the_wall_clock_jumps(tmp_path, monkeypatch):
+def test_an_unproven_read_passes_while_the_wall_clock_jumps(tmp_path, monkeypatch):
     """#854: the CI credential of the fixture was "expired" by a wall-clock jump."""
-    with jumping_wall_clock(monkeypatch) as seen:
-        for attempt in range(20):
-            (tmp_path / str(attempt)).mkdir()
-            test_anything_but_successful_unmerged_reads_changes_nothing(tmp_path / str(attempt), monkeypatch, "timeout")
-    assert len(seen) > 1
+    jump_wall_clock_on_every_read(monkeypatch, AUTH)
+    test_anything_but_successful_unmerged_reads_changes_nothing(tmp_path, monkeypatch, "timeout")
 
 
 def test_the_reads_go_through_the_timed_gh_path(tmp_path, monkeypatch):
