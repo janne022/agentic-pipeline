@@ -1,0 +1,46 @@
+{
+  "$description": "The whole desktop app (#840, #842). Proposed, not approved. W3C DTCG. Only what the app adds to floor.tokens.json; a generator reads floor.tokens.json first, then this file. Hand-written to mirror design/app/index.html; Penpot was not reachable. color.dark and color.light have identical keys.",
+  "color": {
+    "$type": "color",
+    "dark": {
+      "draft": { "$value": "#c8b6ff", "$description": "Everything that is a draft: canvas frame, badge, gallery card. Never used for a run state." },
+      "draft-tint": { "$value": "#2f2d3e", "$description": "Draft banner and hatch." },
+      "diff-add-tint": { "$value": "#2d3732", "$description": "Same value as tint.done. An added line also starts with +." },
+      "diff-remove-tint": { "$value": "#393031", "$description": "Same value as tint.failed. A removed line also starts with -." },
+      "scrim": { "$value": "#000000a6", "$description": "Behind the desk sheet, dialogs and the command palette." }
+    },
+    "light": {
+      "draft": { "$value": "#5b3db5" },
+      "draft-tint": { "$value": "#efecf8" },
+      "diff-add-tint": { "$value": "#eaf0e9" },
+      "diff-remove-tint": { "$value": "#f6e9e8" },
+      "scrim": { "$value": "#0000008c" }
+    }
+  },
+  "size": {
+    "$type": "dimension",
+    "editor-node-width": { "$value": "184px" },
+    "editor-node-head": { "$value": "56px" },
+    "editor-outcome-row": { "$value": "44px" },
+    "editor-column": { "$value": "256px", "$description": "Node plus a 72 px gutter. Arrows run only in gutters and channels." },
+    "editor-arrow-lane": { "$value": "12px" },
+    "inspector-width": { "$value": "340px" },
+    "sheet-width": { "$value": "400px" },
+    "palette-width": { "$value": "560px" },
+    "dialog-width": { "$value": "720px" },
+    "thumbnail-height": { "$value": "112px" },
+    "brand-name-from": { "$value": "1260px", "$description": "Below this the title bar shows the logo only and the connection as an icon." }
+  },
+  "border-width": {
+    "$type": "dimension",
+    "draft-frame": { "$value": "3px", "$description": "Dashed. A published flow has a 1 px solid frame." }
+  },
+  "motion": {
+    "duration": {
+      "$type": "duration",
+      "station-takes": { "$value": "240ms", "$description": "A station grows once when work arrives." },
+      "replay-step": { "$value": "600ms", "$description": "One arrow of a replayed trail or a dry run. Never repeats." },
+      "loading-sweep": { "$value": "1400ms", "$description": "The only repeating motion, and only while something is loading." }
+    }
+  }
+}

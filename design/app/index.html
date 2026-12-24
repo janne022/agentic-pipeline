@@ -1,0 +1,1377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agentic-pipeline - app design</title>
+<style>
+/* Values mirror design/tokens/floor.tokens.json and app.tokens.json */
+:root{
+  color-scheme:dark;
+  --bg:#15181a;--surface:#1e2225;--raised:#272c30;--line:#3a4147;--dot:#2c3236;--edge:#66717a;
+  --text:#ecebe6;--muted:#aeb4b9;--focus:#9ecbff;--desk:#ffd24a;--desk-ink:#1d1700;--draft:#c8b6ff;--draft-t:#2f2d3e;--scrim:#000000a6;
+  --queued:#bfc3c8;--running:#5fd8b2;--ci:#8cbcff;--quiet:#a9c9bb;--stalled:#ffa766;--owner:#ffd45c;--failed:#ff938a;--tooling:#eba3e6;--done:#98cf8e;--cancelled:#a9adb4;
+  --queued-t:#313539;--running-t:#263836;--ci-t:#2b343f;--quiet-t:#2f3637;--stalled-t:#39322d;--owner-t:#39372c;--failed-t:#393031;--tooling-t:#37323c;--done-t:#2d3732;--cancelled-t:#2f3336;
+}
+@media (prefers-color-scheme:light){:root:not([data-theme=dark]){
+  color-scheme:light;
+  --bg:#eceff0;--surface:#ffffff;--raised:#f4f6f7;--line:#c5ccd1;--dot:#cfd5d9;--edge:#747e86;
+  --text:#1b2024;--muted:#4d555c;--focus:#1657b0;--desk:#ffd84d;--desk-ink:#1d1700;--draft:#5b3db5;--draft-t:#efecf8;--scrim:#0000008c;
+  --queued:#50575e;--running:#08684f;--ci:#1d539f;--quiet:#42624f;--stalled:#8f4500;--owner:#725000;--failed:#a3231a;--tooling:#852785;--done:#2b6423;--cancelled:#565d64;
+  --queued-t:#eeeeef;--running-t:#e6f0ed;--ci-t:#e8eef5;--quiet-t:#ecefed;--stalled-t:#f4ece6;--owner-t:#f1eee6;--failed-t:#f6e9e8;--tooling-t:#f3e9f3;--done-t:#eaf0e9;--cancelled-t:#eeeff0;
+}}
+:root[data-theme=light]{
+  color-scheme:light;
+  --bg:#eceff0;--surface:#ffffff;--raised:#f4f6f7;--line:#c5ccd1;--dot:#cfd5d9;--edge:#747e86;
+  --text:#1b2024;--muted:#4d555c;--focus:#1657b0;--desk:#ffd84d;--desk-ink:#1d1700;--draft:#5b3db5;--draft-t:#efecf8;--scrim:#0000008c;
+  --queued:#50575e;--running:#08684f;--ci:#1d539f;--quiet:#42624f;--stalled:#8f4500;--owner:#725000;--failed:#a3231a;--tooling:#852785;--done:#2b6423;--cancelled:#565d64;
+  --queued-t:#eeeeef;--running-t:#e6f0ed;--ci-t:#e8eef5;--quiet-t:#ecefed;--stalled-t:#f4ece6;--owner-t:#f1eee6;--failed-t:#f6e9e8;--tooling-t:#f3e9f3;--done-t:#eaf0e9;--cancelled-t:#eeeff0;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow-wrap:break-word}
+h1,h2,h3,p,ul,ol,dl,dd,pre,fieldset,legend{margin:0;padding:0}
+fieldset{border:0;min-width:0}
+ul,ol{list-style:none}
+h2{font-size:19px;line-height:1.3;font-weight:700}
+h3{font-size:16px;line-height:1.35;font-weight:600}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:default;color:var(--muted);border-style:dashed}
+code,pre{font-family:"Cascadia Mono",Consolas,monospace;font-size:13px}
+input[type=text],input[type=search],select,textarea{min-height:44px;width:100%;min-width:0;border:1px solid var(--edge);border-radius:8px;background:var(--surface);padding:0 10px;font-size:14px}
+textarea{padding:8px 10px;min-height:88px;resize:vertical}
+input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:0;accent-color:var(--focus);flex:none}
+label.chk{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px}
+.field{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.field>select,.field>input,.field>textarea{color:var(--text)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.queued{--c:var(--queued);--t:var(--queued-t)}.running{--c:var(--running);--t:var(--running-t)}.ci{--c:var(--ci);--t:var(--ci-t)}.quiet{--c:var(--quiet);--t:var(--quiet-t)}.stalled{--c:var(--stalled);--t:var(--stalled-t)}.owner{--c:var(--owner);--t:var(--owner-t)}.failed{--c:var(--failed);--t:var(--failed-t)}.tooling{--c:var(--tooling);--t:var(--tooling-t)}.done{--c:var(--done);--t:var(--done-t)}.cancelled{--c:var(--cancelled);--t:var(--cancelled-t)}
+.st{display:inline-flex;align-items:center;gap:6px;color:var(--c);font-weight:600;font-size:13px;line-height:1.4;white-space:nowrap}
+.meta{font-size:13px;color:var(--muted)}
+.muted{color:var(--muted)}
+.tag{display:inline-flex;align-items:center;gap:6px;border:1px dashed var(--edge);border-radius:6px;padding:0 6px;font-size:13px;color:var(--muted);white-space:nowrap}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:2px 8px;font-size:13px;font-weight:700;white-space:nowrap;border:1.5px solid var(--edge)}
+.badge.draft{border:2px dashed var(--draft);color:var(--draft);background:var(--draft-t)}
+
+/* ---------- window chrome ---------- */
+.app{display:flex;flex-direction:column;height:100vh}
+.tbar{height:45px;flex:none;display:flex;align-items:stretch;background:var(--surface);border-bottom:1px solid var(--line);user-select:none;min-width:0}
+.brand{display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px;font-weight:700;white-space:nowrap}
+.brand .i{width:18px;height:18px}
+.tabs{display:flex;align-items:stretch}
+.tabs button{display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--muted);font-weight:600;font-size:14px;padding:0 9px;min-width:48px;justify-content:center;border-bottom:3px solid transparent;border-top:3px solid transparent;white-space:nowrap}
+.tabs button[aria-current=page]{color:var(--text);border-bottom-color:var(--text)}
+.tabs .n{font-size:13px;background:var(--raised);border-radius:9px;padding:0 6px}
+.tabs .run{border-left:1px solid var(--line)}
+.drag{flex:1;min-width:8px}
+.deskbtn{align-self:center;height:44px;min-width:56px;border:1px solid var(--edge);border-radius:8px;background:none;display:flex;gap:6px;align-items:center;justify-content:center;padding:0 10px;font-weight:700;font-size:14px;white-space:nowrap}
+.deskbtn.on{background:var(--desk);color:var(--desk-ink);border-color:var(--desk)}
+.conn{display:flex;align-items:center;gap:6px;padding:0 8px;font-size:13px;color:var(--muted);white-space:nowrap}
+.conn.bad{color:var(--stalled);font-weight:600}
+.tool{border:0;background:none;min-width:44px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 8px;font-size:13px;color:var(--muted)}
+.tool:hover{background:var(--raised);color:var(--text)}
+.proto-btn{align-self:center;height:44px;min-width:44px;border:1px dashed var(--edge);border-radius:8px;background:none;color:var(--muted);font-size:13px;padding:0 8px;margin:0 4px}
+.cap{display:flex}
+.cap button{width:46px;border:0;background:none;display:grid;place-items:center}
+.cap button:hover{background:var(--raised)}
+.cap button.close:hover{background:#c42b1c;color:#fff}
+.cap svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
+.wideonly{display:none}
+.side .wideonly,.wide .wideonly{display:inline}
+.proto{position:fixed;z-index:60;top:48px;right:8px;width:380px;max-width:calc(100vw - 16px);max-height:calc(100vh - 56px);overflow:auto;background:var(--raised);border:1px dashed var(--edge);border-radius:12px;padding:12px;display:grid;gap:10px;font-size:13px}
+.proto div{display:flex;flex-wrap:wrap;gap:4px}
+.proto b{width:100%}
+.proto button{min-height:44px;min-width:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.proto button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+.banner{flex:none;display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:2px 16px;border-bottom:2px dashed var(--stalled);background:var(--stalled-t);color:var(--text)}
+.banner .i{color:var(--stalled)}
+.banner p{flex:1;min-width:240px}
+
+/* ---------- layout ---------- */
+.content{flex:1;min-height:0;display:grid;gap:12px;padding:12px;grid-template-columns:296px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.col{min-width:0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.col>*{flex:none}
+.wide .content{grid-template-columns:340px minmax(0,1fr) 340px}
+.band .content{display:flex;flex-direction:column;overflow:auto}
+.band .content>*{flex:none}
+.content.one{display:flex;flex-direction:column;overflow:auto}
+.content.one>*{flex:none}
+.content.one>.fill{flex:1 0 auto}
+.split{display:grid;gap:12px;grid-template-columns:minmax(0,1fr) 340px;align-items:start}
+.band .split{grid-template-columns:minmax(0,1fr)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;min-width:0}
+.head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:6px 16px;min-height:56px;border-bottom:1px solid var(--line)}
+.empty{padding:24px 16px;display:grid;gap:12px;justify-items:start}
+.row{display:flex;justify-content:space-between;gap:8px 12px;align-items:center;flex-wrap:wrap}
+.acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;min-width:44px;padding:0 14px;border-radius:8px;border:1px solid var(--edge);background:var(--surface);font-weight:600;font-size:14px;white-space:nowrap}
+.btn.primary{background:var(--text);border-color:var(--text);color:var(--bg)}
+.btn.primary:disabled{background:none;color:var(--muted);border-color:var(--edge)}
+.btn:hover:not(:disabled){filter:brightness(1.08)}
+.seg{display:flex;gap:2px;background:var(--bg);border-radius:10px;padding:2px;flex-wrap:wrap}
+.seg button{min-height:44px;min-width:44px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--muted);font-weight:600;font-size:14px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--raised);color:var(--text);box-shadow:inset 0 0 0 1px var(--edge)}
+.skeleton{height:4px;background:var(--line);overflow:hidden;border-radius:2px;width:100%}
+.skeleton i{display:block;height:100%;width:30%;background:var(--running);animation:sweep 1400ms ease-in-out infinite}
+@keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+.ghost{height:56px;border:1px dashed var(--line);border-radius:10px;width:100%}
+.alert{border:1.5px solid var(--failed);background:var(--failed-t);border-radius:12px;padding:12px 16px;display:grid;gap:8px;justify-items:start}
+.note{padding:10px 16px;border-top:1px dashed var(--edge);font-size:13px}
+
+/* ---------- desk ---------- */
+.desk{overflow:hidden}
+.desk>.dh{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:14px 16px;min-height:56px}
+.desk.on{border-color:var(--desk)}
+.desk.on>.dh{background:var(--desk);color:var(--desk-ink)}
+.desk .item{padding:14px 16px;border-top:1px solid var(--line);display:grid;gap:6px}
+.desk .item.first{background:var(--owner-t)}
+.desk .item p{font-size:14px}
+.bandbar{display:flex;align-items:stretch}
+.bandbar .lab{background:var(--desk);color:var(--desk-ink);padding:10px 16px;display:grid;align-content:center;border-radius:13px 0 0 13px;min-width:116px}
+.bandbar .mid{flex:1;min-width:0;padding:10px 16px;display:grid;gap:2px;align-content:center}
+.bandbar .acts{padding:10px 12px 10px 0;flex-wrap:nowrap}
+
+/* ---------- overlays ---------- */
+.scrim{position:fixed;inset:45px 0 0 0;background:var(--scrim);z-index:30}
+.sheet{position:fixed;z-index:31;top:45px;right:0;bottom:0;width:400px;max-width:100vw;background:var(--bg);border-left:1px solid var(--edge);padding:12px;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.sheet>*{flex:none}
+.dialog{position:fixed;z-index:31;top:60px;left:50%;transform:translateX(-50%);width:720px;max-width:calc(100vw - 24px);max-height:calc(100vh - 72px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.dialog>.dbody{overflow:auto;padding:12px 16px;display:grid;gap:12px;align-content:start;min-height:0}
+.dialog>.dfoot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line)}
+.cmds button{display:flex;justify-content:space-between;gap:12px;align-items:center;width:100%;min-height:44px;border:0;background:none;border-radius:8px;padding:0 10px;text-align:left;font-size:14px}
+.cmds button[aria-selected=true]{background:var(--raised);box-shadow:inset 0 0 0 1px var(--edge)}
+kbd{font:13px "Cascadia Mono",Consolas,monospace;border:1px solid var(--edge);border-radius:4px;padding:0 6px;color:var(--muted);white-space:nowrap}
+.diff{background:var(--bg);border-radius:8px;padding:8px 0;overflow:auto;max-height:340px}
+.diff div{font:13px/1.55 "Cascadia Mono",Consolas,monospace;padding:0 12px;white-space:pre}
+.diff .add{background:var(--done-t)}.diff .del{background:var(--failed-t)}.diff .skip{color:var(--muted)}
+.plain{border:2px solid var(--stalled);background:var(--stalled-t);border-radius:10px;padding:10px 12px;display:flex;gap:10px;align-items:start;font-size:14px}
+.plain .i{color:var(--stalled);margin-top:3px}
+
+/* ---------- floor canvas ---------- */
+.canvas-wrap{overflow:auto;border-radius:0 0 13px 13px;background:var(--bg) radial-gradient(var(--dot) 1.3px,transparent 1.4px) 0 0/20px 20px}
+.sizer{position:relative;margin:0 auto}
+.canvas{position:absolute;left:0;top:0;width:908px;height:398px;transform-origin:0 0}
+.canvas>svg,.eg>svg{position:absolute;inset:0;overflow:visible}
+.e{fill:none;stroke:var(--edge);stroke-width:1.8}
+.e.alt{stroke-dasharray:3 5}
+.e.back{stroke-dasharray:8 4}
+.e.lit{stroke:var(--done);stroke-width:3.5}
+.e.loop{stroke:var(--failed);stroke-width:3.5}
+.e.now{stroke:var(--owner);stroke-width:3.5;stroke-dasharray:9 7}
+.e.sel{stroke:var(--focus);stroke-width:3}
+.e.miss{stroke:var(--stalled);stroke-width:2.5;stroke-dasharray:3 4}
+.arrow{fill:var(--edge)}
+.el{position:absolute;font-size:13px;line-height:1.25;color:var(--muted);text-align:center;white-space:nowrap;background:var(--bg);border-radius:6px;padding:1px 4px;transform:translate(-50%,-50%)}
+.el.above{transform:translate(-50%,-100%)}
+.el.hot{color:var(--text);font-weight:600}
+.node{position:absolute;background:var(--surface);border:1.5px solid var(--edge);padding:8px 10px;display:flex;flex-direction:column;gap:1px}
+.node.process{border-radius:4px;border-top-width:6px}
+.node.agent{border-radius:28px;padding:11px 14px 10px}
+.node.cur{border-color:var(--c);border-width:2.5px;box-shadow:0 0 0 4px var(--t)}
+.node.process.cur{border-top-width:6px}
+.node.take,.sn.take{animation:take 240ms cubic-bezier(.2,0,0,1) 1}
+@keyframes take{50%{transform:scale(1.06)}}
+.kind{display:flex;gap:6px;align-items:center;font-size:13px;line-height:1.3;color:var(--muted);white-space:nowrap}
+.node h3{white-space:nowrap}
+.node .sub{font-size:13px;color:var(--muted);line-height:1.3;margin-top:1px}
+.chips{display:flex;gap:6px;margin-top:auto}
+.chip{flex:1;min-width:0;height:44px;display:flex;align-items:center;justify-content:center;gap:5px;border-radius:10px;border:1.5px solid var(--c);background:var(--t);color:var(--c);font-weight:700;font-size:13px;padding:0 4px;white-space:nowrap}
+.chip.owner{background:var(--desk);color:var(--desk-ink);border-color:var(--desk)}
+.passes{display:flex;gap:5px;margin-top:auto;align-items:center}
+.passes span{width:26px;height:26px;display:grid;place-items:center;border-radius:7px;border:1.5px solid var(--c);color:var(--c);background:var(--t)}
+.passes span.stale{border-style:dashed;border-color:var(--edge);color:var(--muted);background:none}
+.meter{display:flex;gap:5px;align-items:center;margin-top:auto;font-size:13px;font-weight:700;min-height:26px}
+.meter i{width:22px;height:10px;border-radius:6px;background:var(--stalled)}
+.end{position:absolute;width:166px;height:40px;border-radius:20px;border:1.5px dashed var(--edge);display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600;background:var(--surface)}
+.end.lit{background:var(--desk);color:var(--desk-ink);border:2px solid var(--desk)}
+.handle{position:absolute;width:9px;height:9px;margin:-4.5px;background:var(--bg);border:1.5px solid var(--edge)}
+.handle.round{border-radius:50%}
+.token{position:absolute;left:0;top:0;width:16px;height:16px;border-radius:50%;background:var(--running);border:2px solid var(--bg);offset-rotate:0deg;z-index:3;pointer-events:none}
+.legend{position:absolute;left:8px;top:364px;display:flex;gap:16px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;gap:8px;align-items:center}
+.sq,.pill{display:inline-block;width:20px;height:13px;border:1.5px solid var(--edge)}
+.sq{border-top-width:4px;border-radius:2px}.pill{border-radius:8px}
+
+/* ---------- lists ---------- */
+.dock{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;align-items:start}
+.phead{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 16px 8px}
+.list li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;padding:5px 16px;border-top:1px solid var(--line);align-items:center}
+.list .t{font-weight:600;font-size:14px;line-height:1.4}
+.list .m{grid-column:1/-1;font-size:13px;color:var(--muted)}
+.stations li{padding:12px 16px;border-top:1px solid var(--line);display:grid;gap:6px}
+.stations li:first-child{border-top:0}
+.stations .n{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.stations .n b{display:inline-flex;gap:8px;align-items:center;min-width:170px}
+.outs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.lanes{padding:10px 16px 12px;display:grid;gap:4px}
+.lane{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;align-items:center;font-size:13px;line-height:1.35}
+.lane>span{display:flex;gap:8px;align-items:center;color:var(--c)}
+.lane>span em{font-style:normal;color:var(--text);white-space:nowrap}
+.track{position:relative;height:18px;background:var(--bg);border-radius:4px}
+.track i{position:absolute;top:2px;bottom:2px;background:var(--c);border-radius:3px;min-width:3px}
+.hist li{display:grid;grid-template-columns:44px 16px minmax(0,1fr);gap:8px;padding:9px 16px;border-top:1px solid var(--line);align-items:start;font-size:14px;line-height:1.45}
+.hist time{color:var(--muted);font-variant-numeric:tabular-nums;font-size:13px}
+.hist .i{margin-top:2px;color:var(--c)}
+.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;padding:12px 16px;font-size:14px;border-top:1px solid var(--line)}
+.facts dt{color:var(--muted)}
+.runhead{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center}
+.runhead h2{font-size:24px;line-height:1.25;letter-spacing:-.01em}
+.runhead>div:first-child{flex:1 1 360px;min-width:0}
+
+/* ---------- queue ---------- */
+.bays{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:12px}
+.bay{border:1.5px solid var(--c,var(--edge));background:var(--t,transparent);border-radius:12px 12px 4px 4px;border-bottom-width:6px;padding:10px 12px;display:grid;gap:4px;align-content:start;text-align:left;min-height:112px}
+.bay.free{border-style:dashed;place-content:center;justify-items:center;color:var(--muted)}
+.qrow{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:2px 12px;align-items:center;width:100%;min-height:64px;padding:8px 16px;border:0;border-top:1px solid var(--line);background:none;text-align:left}
+.qrow[aria-pressed=true]{background:var(--raised);box-shadow:inset 0 0 0 2px var(--edge)}
+.qrow .pos{grid-row:span 2;width:32px;height:32px;border-radius:50%;border:1.5px solid var(--edge);display:grid;place-items:center;font-weight:700;font-size:14px}
+.qrow .t{font-weight:600;font-size:14px}
+.qrow .w{grid-column:2/-1;font-size:13px;color:var(--muted)}
+.chain{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+
+/* ---------- flows gallery ---------- */
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px;padding:12px}
+.fcard{display:grid;gap:8px;text-align:left;border:1px solid var(--edge);border-radius:12px;background:var(--surface);padding:12px 14px;align-content:start}
+.fcard:hover{background:var(--raised)}
+.fcard.draft{border:3px dashed var(--draft);padding:10px 12px}
+.fcard .thumb{background:var(--bg);border-radius:8px;height:112px;width:100%;display:block}
+.thumb .nd{fill:var(--surface);stroke:var(--edge);stroke-width:1.2px;vector-effect:non-scaling-stroke}
+.thumb .bar{fill:var(--edge)}
+.thumb .new{stroke:var(--draft);stroke-width:2.5px}
+.thumb path{fill:none;stroke:var(--edge);stroke-width:1.2px;vector-effect:non-scaling-stroke}
+.thumb path.back{stroke-dasharray:5 3}
+
+/* ---------- editor ---------- */
+.ed{flex:1;min-height:0;display:flex;flex-direction:column}
+.edbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+.edbar h2{white-space:nowrap}
+.ribbon{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;padding:4px 12px;font-size:14px;border-bottom:3px dashed var(--draft);background:var(--draft-t)}
+.ribbon.pub{border-bottom:1px solid var(--line);background:var(--surface)}
+.problems{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:4px 12px;min-height:53px;border-bottom:1px solid var(--line);font-size:13px;max-height:104px;overflow:auto;flex:none}
+.problems .btn{font-size:13px;border-color:var(--stalled);white-space:normal;text-align:left}
+.edmain{flex:1;min-height:0;display:flex;position:relative}
+.edcanvas{flex:1;min-width:0;min-height:0;overflow:auto;background:var(--bg) radial-gradient(var(--dot) 1.3px,transparent 1.4px) 0 0/20px 20px}
+.edcanvas.isdraft{background:repeating-linear-gradient(135deg,transparent 0 28px,color-mix(in srgb,var(--draft-t) 55%,transparent) 28px 34px),var(--bg);outline:3px dashed var(--draft);outline-offset:-6px}
+.eg{position:relative;margin:0 auto}
+.side-panel{width:340px;flex:none;overflow:auto;background:var(--surface);border-left:1px solid var(--edge);padding:0 14px 14px;display:flex;flex-direction:column;gap:12px}
+.side-panel>*{flex:none}
+.band .side-panel{width:320px}
+.sp-head{position:sticky;top:0;background:var(--surface);display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0 6px;z-index:2;border-bottom:1px solid var(--line)}
+.group{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:10px}
+.lock{display:flex;gap:8px;align-items:start;font-size:13px}
+.lock .i{margin-top:2px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sn{position:absolute;width:184px;background:var(--surface);border:1.5px solid var(--edge);display:flex;flex-direction:column}
+.sn.process{border-radius:4px;border-top-width:6px}
+.sn.agent{border-radius:24px}
+.sn.sel{outline:3px solid var(--focus);outline-offset:2px}
+.sn.target{box-shadow:0 0 0 4px var(--focus)}
+.sn.bad{border-color:var(--stalled)}
+.sn.new{border-color:var(--draft);border-width:2.5px;border-top-width:2.5px}
+.sn.process.new{border-top-width:6px}
+.sn.cur{border-color:var(--owner);border-width:2.5px;box-shadow:0 0 0 5px var(--owner-t)}
+.sn.process.cur{border-top-width:6px}
+.sn.been{border-color:var(--done)}
+.sn-h{height:54px;flex:none;border:0;background:none;text-align:left;padding:4px 14px 0;border-radius:inherit;display:grid;align-content:center;touch-action:none}
+.sn-h b{font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden}
+.oc{height:44px;flex:none;border:0;border-top:1px solid var(--line);background:none;text-align:left;padding:0 26px 0 14px;display:grid;align-content:center;font-size:13px;line-height:1.25;position:relative;white-space:nowrap}
+.oc b{font-weight:600}
+.oc span{color:var(--muted)}
+.oc.miss{background:var(--stalled-t)}
+.oc.miss span{color:var(--stalled);font-weight:700}
+.oc.on{background:var(--raised);box-shadow:inset 0 0 0 2px var(--focus)}
+.oc.picked{background:var(--done-t)}
+.oc i{position:absolute;right:-6px;top:16px;width:11px;height:11px;background:var(--bg);border:2px solid var(--edge)}
+.sn.agent .oc i{border-radius:50%}
+.sn-f{padding:3px 14px 5px;border-top:1px solid var(--line);font-size:13px;line-height:18px;color:var(--muted);white-space:nowrap}
+.sn-end{position:absolute;width:184px;height:44px;border-radius:22px;border:1.5px dashed var(--edge);background:var(--surface);display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600}
+.sn-end.target{box-shadow:0 0 0 4px var(--focus)}
+.sn-end.cur{border:2px solid var(--done)}
+.sn-end.cur[data-node=desk]{background:var(--desk);color:var(--desk-ink);border-color:var(--desk)}
+.sn-end.sel{outline:3px solid var(--focus)}
+.drybar{border-top:2px solid var(--owner);background:var(--surface);padding:8px 12px;display:grid;gap:6px;max-height:42%;overflow:auto;flex:none}
+.guide{position:absolute;left:12px;bottom:18px;z-index:4;width:320px;max-height:calc(100% - 36px);overflow:auto;background:var(--raised);border:1px dashed var(--edge);border-radius:12px;padding:6px 12px 8px;display:grid;gap:4px;font-size:13px;box-shadow:0 8px 24px rgb(0 0 0/.25)}
+.guide li .st{white-space:normal}
+.guide ol{display:grid;gap:2px}
+.hasguide .edcanvas{padding-bottom:96px}
+.addbar{display:flex;gap:4px;align-items:center;flex-wrap:wrap;padding:4px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.addbar .btn{padding:0 8px;gap:6px;font-size:13px}
+
+/* ---------- tables, insights, settings ---------- */
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{text-align:left;font-size:13px;color:var(--muted);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line)}
+.tbl td{padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.tbl tr.diffrow td{background:var(--owner-t)}
+.scrollx{overflow:auto}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line)}
+.filters select{width:auto}
+.filters input[type=search]{width:220px}
+.tlink{display:block;width:100%;min-height:44px;border:0;background:none;text-align:left;font-weight:600;padding:0;border-radius:6px}
+.tlink:hover{text-decoration:underline}
+.bar-row{display:grid;grid-template-columns:130px minmax(0,1fr) 72px;gap:12px;align-items:center;padding:4px 16px;border-top:1px solid var(--line);font-size:14px}
+.bar-track{height:18px;background:var(--bg);border-radius:4px}
+.bar-track i{display:block;height:100%;background:var(--edge);border-radius:4px}
+.num{min-height:44px;min-width:64px;border:1px solid var(--edge);border-radius:8px;background:var(--surface);font-weight:700;font-size:16px;font-variant-numeric:tabular-nums}
+.num[aria-pressed=true]{background:var(--text);color:var(--bg)}
+.crumbs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:14px}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px;align-items:start}
+.srow{display:flex;justify-content:space-between;gap:8px 16px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line)}
+.srow>div:first-child{flex:1 1 220px;min-width:0}
+.switch{min-width:64px;min-height:44px;border-radius:22px;border:1.5px solid var(--edge);background:none;font-weight:700;font-size:13px}
+.switch[aria-checked=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+pre.file{background:var(--bg);border-radius:8px;padding:10px 12px;overflow:auto;width:100%}
+
+.still *{animation:none!important}
+.paused *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.token{display:none}}
+#report{position:fixed;inset:0;z-index:99;background:var(--bg);color:var(--text);overflow:auto;padding:16px}
+#report pre{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="queued" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="2.4 2.4"/></symbol>
+  <symbol id="running" viewBox="0 0 16 16"><path d="M5 3.5 12.5 8 5 12.5z"/></symbol>
+  <symbol id="ci" viewBox="0 0 16 16"><path d="M4 2h8M4 14h8M5 2c0 4 6 4 6 6s-6 2-6 6M11 2c0 4-6 4-6 6s6 2 6 6"/></symbol>
+  <symbol id="quiet" viewBox="0 0 16 16"><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3 4.5 4.5 0 0 0 13 9.5z"/></symbol>
+  <symbol id="stalled" viewBox="0 0 16 16"><path d="M1.5 8h3l1.5-4 2 8 1.5-4h5"/></symbol>
+  <symbol id="owner" viewBox="0 0 16 16"><path d="M8 1.5 14.5 8 8 14.5 1.5 8z"/><path d="M8 5v3.5M8 11v.1"/></symbol>
+  <symbol id="failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="m5.7 5.7 4.6 4.6M10.3 5.7 5.7 10.3"/></symbol>
+  <symbol id="tooling" viewBox="0 0 16 16"><path d="M10 2.2a3.6 3.6 0 0 0-3.5 4.6L2.3 11a1.5 1.5 0 0 0 2.1 2.1l4.2-4.2a3.6 3.6 0 0 0 4.6-4.3L11 6.8 9.2 5l2.2-2.2A4 4 0 0 0 10 2.2z"/></symbol>
+  <symbol id="done" viewBox="0 0 16 16"><path d="m3 8.5 3.2 3.2L13 4.5"/></symbol>
+  <symbol id="cancelled" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="M3.6 12.4 12.4 3.6"/></symbol>
+  <symbol id="agent" viewBox="0 0 16 16"><circle cx="8" cy="5" r="3"/><path d="M2.5 14c.5-3 2.8-4.5 5.5-4.5s5 1.5 5.5 4.5"/></symbol>
+  <symbol id="process" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/><path d="M6 1v2M10 1v2M6 13v2M10 13v2M1 6h2M1 10h2M13 6h2M13 10h2"/></symbol>
+  <symbol id="logo" viewBox="0 0 16 16"><rect x="1" y="2" width="6" height="5" rx="2.5"/><rect x="9" y="9" width="6" height="5" rx=".5"/><path d="M7 4.5h2.5a2 2 0 0 1 2 2V9"/></symbol>
+  <symbol id="pin" viewBox="0 0 16 16"><path d="M5.5 2h5l-.5 4.5 2 2.5H4l2-2.5zM8 9v5"/></symbol>
+  <symbol id="search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></symbol>
+  <symbol id="lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+</svg>
+<div id="root"></div>
+
+<script>
+window.onerror=function(m,s,l,c){var d=document.createElement('pre');d.id='report';d.textContent='SCRIPT ERROR '+m+' at '+l+':'+c;document.body.appendChild(d)};
+</script>
+<script>
+(function(){
+"use strict";
+
+/* ================= state ================= */
+var TABS=[['floor','Floor'],['queue','Queue'],['flows','Flows'],['runs','Runs'],['insights','Insights'],['settings','Settings']];
+var DEF={tab:'floor',state:'normal',theme:'system',proto:'0',view:'graph',flow:'feature',pop:'',check:'',ed:'',ver:'',sel:'',dlg:'',desk:'',run:'651',q:'826',metric:'',cas:'',cmp:'',small:''};
+var S=Object.assign({},DEF);
+var UI={connect:null,dry:null,guide:false,sawDiff:false,dryDone:false,published:false,fState:'all',fFlow:'all',fText:'',cmd:'',cmdAt:0,check:false,
+  set:{notify:true,top:true,start:false,theme:'system'},opener:''};
+
+var W={queued:'Queued',running:'Running',ci:'Waiting for CI',quiet:'Quiet, healthy',stalled:'Stalled',owner:'Waiting for you',failed:'Failed',tooling:'Tooling failed',done:'Done',cancelled:'Cancelled'};
+function $(s,r){return (r||document).querySelector(s)}
+function $$(s,r){return [].slice.call((r||document).querySelectorAll(s))}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function ic(id){return '<svg class="i" aria-hidden="true"><use href="#'+id+'"/></svg>'}
+function st(k,t){return '<span class="st '+k+'">'+ic(k)+(t||W[k])+'</span>'}
+function btn(a,x,label,cls,more){return '<button class="'+(cls||'btn')+'" data-a="'+a+'" data-x="'+(x===undefined?'':x)+'" '+(more||'')+'>'+label+'</button>'}
+function down(){return S.state==='down'}
+function starting(){return S.state==='loading'}
+function noRuns(){return S.state==='empty'||S.state==='loading'}
+function dur(m){if(down())m-=14;return m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min'}
+
+/* ================= example data ================= */
+var T651='Refuse an approval a fenced VERDICT/HEAD disagrees with';
+var NEED=[
+ {id:'651',k:'owner',age:74,t:T651,why:'Merge decision says not yet: the check on the PC failed, pnpm not found.',act:'Decide issue #838.'},
+ {id:'779',k:'failed',age:125,t:'Bound the decision query output',short:'Tests fail after repair 2 of 2.',why:'Tests still fail after repair 2 of 2.',act:'Change the spec or stop it.'},
+ {id:'771',k:'tooling',age:48,t:'Cache the graph snapshot between gate steps',short:'No space on the CI runner.',why:'CI could not run: no space left on the runner. The change was not judged.',act:'Free disk, rerun CI.'},
+ {id:'805',k:'stalled',age:34,t:'Show the worktree hold in the stall reason',short:'No worker lease.',why:'No progress for 34 min and no worker lease.',act:'Check apipe run.'}];
+var RUN=[
+ {id:'812',k:'running',t:'Fold repeated schedule events',at:'Worker',flow:'Feature',m:'Worker, try 2 of 3, progress 2 min ago'},
+ {id:'798',k:'ci',t:'Name the missing required check',at:'CI',flow:'Backend feature',m:'CI, 8 of 11 checks, 9 min (controller record)'},
+ {id:'820',k:'quiet',t:'Record the review round in the journal',at:'Repair',flow:'Feature',m:'Repair 1 of 2, silent 26 min, lease valid'}];
+var QUEUE=[
+ {id:'826',t:'Refuse duplicate keys in the gate manifest',flow:'Feature',first:'Contract',why:'All 3 writing slots are in use. Starts when one is free.',by:'',blocks:'834'},
+ {id:'831',t:'Trace escaped defects to a station',flow:'Backend feature',first:'Contract',why:'Second in line for a writing slot.',by:'',blocks:''},
+ {id:'833',t:'Document the repair budget',flow:'Feature',first:'Contract',why:'Waits for #805, which is stalled.',by:'805',blocks:''}];
+var QMORE=[['834','Show queue position','826'],['836','Tidy gate names',''],['837','Explain a held worktree',''],['839','Cursor for event polling',''],['844','Name the release lock',''],['845','Speed up the first graph build',''],['846','Say why a gate was skipped',''],['847','Fold identical findings',''],['848','Component gallery page',''],['849','Retry the runner on no disk',''],['850','Label follow-up issues',''],['851','Warn on unknown manifest keys',''],['852','Keep the journal small',''],['853','One verdict format','']];
+var FIN=[
+ {id:'475',k:'done',t:'Split the installed rules block',m:'Merged 11:20, no repairs'},
+ {id:'823',k:'done',t:'Allow a second repair',m:'Merged yesterday, 1 repair'},
+ {id:'790',k:'cancelled',t:'Count empty schedules per feature',m:'Replaced by #812, yesterday'}];
+var RUNS=[
+ ['812','running','Fold repeated schedule events','Feature','today 13:12','44 min',0],
+ ['820','quiet','Record the review round in the journal','Feature','today 11:40','2 h 16 min',1],
+ ['798','ci','Name the missing required check','Backend feature','today 12:58','58 min',0],
+ ['651','owner',T651,'Feature','today 09:02','4 h 54 min',2],
+ ['805','stalled','Show the worktree hold in the stall reason','Feature','today 12:20','1 h 36 min',0],
+ ['779','failed','Bound the decision query output','Backend feature','today 08:05','5 h 51 min',2],
+ ['771','tooling','Cache the graph snapshot between gate steps','Feature','today 11:05','2 h 51 min',0],
+ ['475','done','Split the installed rules block','Feature','today 09:30','1 h 50 min',0],
+ ['823','done','Allow a second repair','Feature','yesterday 15:10','2 h 05 min',1],
+ ['790','cancelled','Count empty schedules per feature','Bug','yesterday 14:00','22 min',0],
+ ['R-14','done','Which runner images carry pnpm','Research','yesterday 10:15','31 min',0],
+ ['764','done','Refuse a push without a refspec','Bug','Monday 16:40','48 min',0]];
+
+/* ================= flows ================= */
+function end(id,t,c,r){return {id:id,k:'end',type:'end',t:t,c:c,r:r,out:[],rep:true,visits:{max:0},retry:{max:0,on:[]}}}
+function stn(id,type,t,c,r,out,x){
+  var agent=type==='agent'||type==='review';
+  return Object.assign({id:id,k:agent?'agent':'process',type:type,t:t,c:c,r:r,out:out,
+    role:type==='review'?'qa-judge':type==='agent'?'backend-worker':'',cmd:'',task:'',in:[],rep:type!=='merge'&&type!=='question',tl:type==='merge'||type==='question'?'none':'30 min',
+    visits:{max:0,then:'desk'},retry:{max:0,on:[],then:'desk'},tf:'',un:''},x||{});
+}
+var LIMIT2={visits:{max:2,then:'desk'},in:['findings']};
+function featureLike(role,extra){
+  return {start:'contract',st:[
+    stn('contract','question','Contract',0,0,[['approved','worker'],['refused','stop']],{task:'You approve the requirements and tests.'}),
+    stn('worker','agent','Worker',1,0,[['done',extra?extra[0].id:'tests']],{role:role,task:'Write the change.',in:['contract']}),
+  ].concat(extra||[],[
+    stn('tests','script',extra?'Browser tests':'Tests',extra?3:2,0,[['passed','ci'],['failed','repair']],{cmd:extra?'npx playwright test':'uv run pytest -q',in:['worktree']}),
+    stn('ci','ci','CI',extra?4:3,0,[['passed','review'],['failed','repair']],{task:'The required checks of the repository.'}),
+    stn('review','review','Review',extra?5:4,0,[['approved','merge'],['changes requested','repair']],{task:'Judge the exact commit.',in:['contract','diff']}),
+    end('stop','Stop',0,1),end('desk','Your desk',1,1),
+    stn('repair','agent','Repair',2,1,[['done','tests']],Object.assign({role:role,task:'Fix the findings.'},LIMIT2)),
+    stn('merge','merge','Merge',extra?4:3,1,[['merged','merged'],['not yet','desk']]),
+    end('merged','Merged',extra?5:4,1)])};
+}
+function bugFlow(){
+  return {start:'reproduce',st:[
+    stn('reproduce','agent','Reproduce',0,0,[['reproduced','fix'],['cannot','desk']],{task:'Write a test that fails because of the bug.',in:['report']}),
+    stn('fix','agent','Fix',1,0,[['done','ci']],{task:'Fix the bug. Do not weaken the test.',in:['failing test'],visits:{max:2,then:'desk'}}),
+    stn('ci','ci','CI',3,0,[['passed','review'],['failed','fix']]),
+    stn('review','review','Review',4,0,[['approved','merge'],['changes requested','fix']],{in:['diff','report']}),
+    end('desk','Your desk',0,1),
+    stn('merge','merge','Merge',3,1,[['merged','merged'],['not yet','desk']]),
+    end('merged','Merged',4,1)]};
+}
+function researchFlow(){
+  return {start:'ask',st:[
+    stn('ask','question','Question',0,0,[['asked','split']],{task:'You write the question.'}),
+    stn('split','flow','Split',1,0,[['branch a','web'],['branch b','code']],{task:'Both branches run.',visits:{max:3,then:'desk'},rep:true}),
+    stn('web','agent','Search web',2,0,[['done','join']],{role:'researcher'}),
+    stn('code','agent','Read code',2,1,[['done','join']],{role:'researcher'}),
+    stn('join','flow','Join',3,0,[['all','judge']],{task:'Waits for all branches.'}),
+    stn('judge','agent','Judge',4,0,[['sound','note'],['gaps','split']],{role:'researcher',task:'Look for gaps.'}),
+    stn('note','script','Publish note',5,0,[['passed','out'],['failed','desk']],{cmd:'python notes.py'}),
+    end('desk','Your desk',4,1),end('out','Done',5,1)]};
+}
+var clone=function(o){return JSON.parse(JSON.stringify(o))};
+function freshFlows(){
+  var be=featureLike('backend-worker'), bed=clone(be);
+  bed.st.forEach(function(s){
+    if(s.id==='worker')s.out=[['done','schema']];
+    if(s.c>=2)s.c++;
+  });
+  bed.st.push(stn('schema','script','Schema check',2,0,[['passed','tests'],['failed','repair']],{cmd:'python scripts/check_schema.py',in:['worktree'],fresh:true}));
+  return [
+    {id:'feature',name:'Feature',desc:'Contract to merge, with two repairs.',v:4,pub:featureLike('backend-worker'),draft:null},
+    {id:'frontend',name:'Frontend feature',desc:'Adds a lint and browser tests.',v:2,pub:featureLike('frontend-worker',[stn('lint','script','Design lint',2,0,[['passed','tests'],['failed','repair']],{cmd:'npx impeccable detect --json'})]),draft:null},
+    {id:'backend',name:'Backend feature',desc:'The planner proposes a schema check.',v:3,pub:be,draft:bed,by:'planner, through MCP, today 12:05',changes:'Adds the station Schema check. Worker done now leads to it.'},
+    {id:'bug',name:'Bug',desc:'Reproduce first, then fix.',v:1,pub:bugFlow(),draft:null},
+    {id:'research',name:'Research',desc:'Two branches, never merges.',v:2,pub:researchFlow(),draft:null}];
+}
+var FLOWS=freshFlows();
+function flow(id){return FLOWS.filter(function(f){return f.id===id})[0]}
+function curF(){var f=flow(S.ed);if(!f)return null;return (S.ver==='draft'&&f.draft)?f.draft:(f.pub||f.draft)}
+function isDraft(){var f=flow(S.ed);return !!(f&&f.draft&&(S.ver==='draft'||!f.pub))}
+function byId(F,id){return F.st.filter(function(s){return s.id===id})[0]}
+function bigFlow(){
+  var st_=[],i,n=16;
+  for(i=0;i<n;i++)st_.push(stn('s'+i,i%3===0?'agent':i%3===1?'script':'ci','Step '+(i+1),i%8,Math.floor(i/8),i<n-1?[['passed','s'+(i+1)],['failed',i>1?'s'+(i-2):'desk']]:[['passed','out'],['failed','desk']],{cmd:'python step.py',visits:{max:2,then:'desk'}}));
+  st_.push(end('desk','Your desk',0,2),end('out','Done',7,2));
+  return {start:'s0',st:st_};
+}
+
+/* ================= validation ================= */
+function reaches(F,skip){
+  var seen={},q=[F.start];
+  while(q.length){var id=q.shift();if(seen[id])continue;seen[id]=1;var s=byId(F,id);if(!s||skip(s))continue;
+    if(s.type==='merge')return true;s.out.forEach(function(o){if(o[1])q.push(o[1])})}
+  return false;
+}
+function inCycle(F,id,bounded){
+  var seen={},q=byId(F,id).out.map(function(o){return o[1]});
+  while(q.length){var x=q.shift();if(!x||seen[x])continue;var s=byId(F,x);if(!s||(bounded&&s.visits.max>0))continue;if(x===id)return true;seen[x]=1;s.out.forEach(function(o){q.push(o[1])})}
+  return false;
+}
+function validate(F){
+  var e=[],loop=null;
+  F.st.forEach(function(s){
+    if(s.k==='end')return;
+    s.out.forEach(function(o){if(!o[1])e.push({s:s.id,o:o[0],m:s.t+': "'+o[0]+'" has no arrow'})});
+    if(s.type==='script'&&!s.cmd)e.push({s:s.id,m:s.t+': no script chosen'});
+    if(s.retry.max>0&&!s.retry.on.length)e.push({s:s.id,m:s.t+': retry has no outcome'});
+    if((s.retry.max>0||inCycle(F,s.id))&&!s.rep)e.push({s:s.id,m:s.t+': runs again but is not repeatable'});
+    if(!loop&&s.visits.max===0&&inCycle(F,s.id,true))loop=s;
+  });
+  if(loop)e.push({s:loop.id,m:'A loop through '+loop.t+' has no limit'});
+  var seen={},q=[F.start];while(q.length){var id=q.shift();if(seen[id])continue;seen[id]=1;var s=byId(F,id);if(!s)continue;s.out.forEach(function(o){if(o[1])q.push(o[1])});if(s.visits.max)q.push(s.visits.then);if(s.retry.max)q.push(s.retry.then)}
+  F.st.forEach(function(s){if(s.k!=='end'&&!seen[s.id])e.push({s:s.id,m:s.t+': no arrow leads here'})});
+  return e;
+}
+function warnings(F){
+  var w=[];
+  if(reaches(F,function(s){return s.type==='review'}))w.push('This flow can merge without a review.');
+  if(reaches(F,function(s){return s.type==='ci'}))w.push('This flow can merge without CI.');
+  return w;
+}
+
+/* ================= layout: column grid, arrows only in gutters and channels ================= */
+var NW=184,HEAD=56,ROW=44,COL=256,X0=40;
+function footLines(s){var a=[];if(s.visits&&s.visits.max)a.push('at most '+s.visits.max+' visits');if(s.retry&&s.retry.max)a.push('retry '+s.retry.max+'x, then '+'stop or move');if(s.type==='merge')a.push('built in: 4 checks');return a}
+function height(s){if(s.k==='end')return 44;var n=footLines(s).length;return HEAD+s.out.length*ROW+(n?n*18+9:0)+3}
+function layout(F){
+  var rows=[],maxC=0;
+  F.st.forEach(function(s){rows[s.r]=Math.max(rows[s.r]||0,height(s));maxC=Math.max(maxC,s.c)});
+  var pos={},E=[],lanes=[];
+  F.st.forEach(function(s){
+    if(s.k==='end')return;
+    s.out.forEach(function(o,i){
+      var t=o[1]&&byId(F,o[1]),e={s:s,i:i,o:o[0],t:t,direct:t&&t.c===s.c+1};
+      if(t&&!e.direct){e.row=Math.max(s.r,t.r);lanes[e.row]=(lanes[e.row]||0);e.lane=lanes[e.row]++}
+      E.push(e);
+    });
+  });
+  var y=[],acc=16,r;
+  for(r=0;r<rows.length;r++){y[r]=acc;acc+=(rows[r]||0)+28+(lanes[r]||0)*12}
+  F.st.forEach(function(s){pos[s.id]={x:X0+s.c*COL,y:y[s.r],h:height(s)}});
+  var k=0;
+  E.forEach(function(e){
+    var p=pos[e.s.id],sx=p.x+NW,sy=p.y+HEAD+e.i*ROW+22;
+    if(!e.t){e.d='M'+sx+' '+sy+'h30';return}
+    var q=pos[e.t.id],tx=q.x-2,ty=q.y+(e.t.k==='end'?22:30);
+    e.back=e.t.c<=e.s.c;
+    if(e.direct){var gx=sx+12+(e.i*12)%36;e.d='M'+sx+' '+sy+'H'+gx+'V'+ty+'H'+tx}
+    else{var g=sx+10+(k*7)%30,ch=y[e.row]+rows[e.row]+18+e.lane*12,ix=q.x-10-(k*5)%20;k++;
+      e.d='M'+sx+' '+sy+'H'+g+'V'+ch+'H'+ix+'V'+ty+'H'+tx}
+  });
+  return {pos:pos,edges:E,W:X0+maxC*COL+NW+56,H:acc};
+}
+function marker(id){return '<defs><marker id="'+id+'" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path class="arrow" d="M0 0 10 5 0 10z"/></marker></defs>'}
+
+function thumb(F,draftNew){
+  var L=layout(F);
+  var s='<svg class="thumb" viewBox="0 0 '+L.W+' '+L.H+'" preserveAspectRatio="xMidYMid meet" aria-hidden="true">';
+  L.edges.forEach(function(e){if(e.t)s+='<path class="'+(e.back?'back':'')+'" d="'+e.d+'"/>'});
+  F.st.forEach(function(n){var p=L.pos[n.id];
+    s+='<rect class="nd'+(draftNew&&n.fresh?' new':'')+'" x="'+p.x+'" y="'+p.y+'" width="'+NW+'" height="'+p.h+'" rx="'+(n.k==='process'?6:n.k==='agent'?44:22)+'"'+(n.k==='end'?' stroke-dasharray="4 3"':'')+'/>';
+    if(n.k==='process')s+='<rect class="bar" x="'+p.x+'" y="'+p.y+'" width="'+NW+'" height="14" rx="4"/>';
+  });
+  return s+'</svg>';
+}
+
+/* ================= the editor graph ================= */
+function graph(F,opt){
+  var L=layout(F),d=UI.dry,errs=opt.edit?validate(F):[],s='<svg width="'+L.W+'" height="'+L.H+'" aria-hidden="true">'+marker('am');
+  L.edges.forEach(function(e,n){
+    var key=e.s.id+'/'+e.o,cls=!e.t?'miss':(d&&d.path.indexOf(key)>=0)?'lit':(S.sel===e.s.id)?'sel':e.back?'back':'';
+    s+='<path class="e '+cls+'" data-key="'+esc(key)+'" d="'+e.d+'"'+(e.t?' marker-end="url(#am)"':'')+'/>';
+  });
+  s+='</svg>';
+  F.st.forEach(function(n){
+    var p=L.pos[n.id],bad=errs.some(function(x){return x.s===n.id});
+    var cls=(S.sel===n.id?' sel':'')+(UI.connect&&UI.connect.s!==n.id?' target':'')+(d&&d.cur===n.id?' cur':d&&d.seen[n.id]?' been':'');
+    var pos='left:'+p.x+'px;top:'+p.y+'px';
+    if(n.k==='end'){s+='<button class="sn-end'+cls+'" data-a="node" data-x="'+n.id+'" data-node="'+n.id+'" style="'+pos+'">'+ic(n.id==='desk'?'owner':n.id==='stop'?'cancelled':'done')+esc(n.t)+'</button>';return}
+    s+='<div class="sn '+n.k+cls+(bad?' bad':'')+(isDraft()&&n.fresh?' new':'')+'" data-node="'+n.id+'" role="group" aria-label="'+esc(n.t)+', '+n.k+'" style="'+pos+'">';
+    s+='<button class="sn-h" data-a="node" data-x="'+n.id+'" data-drag="'+n.id+'"><span class="kind">'+ic(n.k)+(n.k==='agent'?'agent':n.type==='ci'?'process: CI':'process')+(isDraft()&&n.fresh?', new':'')+'</span><b>'+esc(n.t)+'</b></button>';
+    n.out.forEach(function(o,i){
+      var t=o[1]&&byId(F,o[1]),on=UI.connect&&UI.connect.s===n.id&&UI.connect.i===i,picked=d&&d.path.indexOf(n.id+'/'+o[0])>=0;
+      var inner='<b>'+esc(o[0])+'</b><span>'+(t?'to '+esc(t.t):'no arrow')+'</span><i></i>';
+      s+=opt.edit?'<button class="oc'+(t?'':' miss')+(on?' on':'')+(picked?' picked':'')+'" data-a="port" data-x="'+n.id+':'+i+'" aria-label="'+esc(n.t+', outcome '+o[0]+', '+(t?'leads to '+t.t+'. Change the arrow':'no arrow. Connect it'))+'">'+inner+'</button>'
+        :'<div class="oc'+(t?'':' miss')+(picked?' picked':'')+'">'+inner+'</div>';
+    });
+    var f=footLines(n);
+    if(f.length)s+='<div class="sn-f">'+f.map(function(x){return x.replace('then stop or move','then '+esc((byId(F,n.retry.then)||{t:'stop'}).t))}).join('<br>')+'</div>';
+    s+='</div>';
+  });
+  return '<div class="eg" style="width:'+L.W+'px;height:'+L.H+'px">'+s+'</div>';
+}
+
+/* the same content as a list */
+function targetSelect(F,s,i,val,field,edit){
+  return '<select data-f="'+field+'" data-x="'+s.id+':'+i+'" '+(edit?'':'disabled')+'><option value="">'+(field==='target'?'no arrow':'stop the run (default)')+'</option>'+F.st.filter(function(t){return t.id!==s.id}).map(function(t){return '<option value="'+t.id+'"'+(val===t.id?' selected':'')+'>'+esc(t.t)+'</option>'}).join('')+'</select>';
+}
+function flowList(F,edit){
+  return '<ol class="stations panel" style="margin:12px">'+F.st.filter(function(s){return s.k!=='end'}).map(function(s){
+    return '<li><div class="n"><b>'+ic(s.k)+esc(s.t)+'</b><span class="meta">'+s.k+(s.role?', '+s.role:'')+(footLines(s).length?', '+footLines(s).join(', ').replace('stop or move',esc((byId(F,s.retry.then)||{t:'stop'}).t)):'')+'</span>'+btn('node',s.id,edit?'Edit station':'Details')+'</div><div class="outs">'+
+      s.out.map(function(o,i){return '<label class="field">'+(o[1]?'':'<span class="st stalled">'+ic('stalled')+'Missing: </span>')+'"'+esc(o[0])+'" leads to'+targetSelect(F,s,i,o[1],'target',edit)+'</label>'}).join('')+'</div></li>';
+  }).join('')+'</ol>';
+}
+
+/* ================= station creator ================= */
+var ROLES={'backend-worker':['Read the repository','Write in its own worktree','Run commands there'],'frontend-worker':['Read the repository','Write in its own worktree','Run commands and a browser'],'qa-judge':['Read the repository','Run commands','Told not to write; no sandbox enforces it'],'planner':['Read the repository','Propose drafts'],'researcher':['Read the repository','Read the web','Write no code']};
+var TYPES=[['agent','Agent'],['review','Review'],['script','Script'],['ci','CI'],['question','Ask you'],['wait','Wait'],['merge','Merge'],['flow','Sub-flow'],['end','End']];
+var OUTS={agent:['done'],review:['approved','changes requested'],script:['passed','failed'],ci:['passed','failed'],question:['yes','no'],wait:['done','timed out'],merge:['merged','not yet'],flow:['done','failed'],end:[]};
+function opt(v,cur,label){return '<option value="'+v+'"'+(v===cur?' selected':'')+'>'+(label||v)+'</option>'}
+function inspector(F,edit){
+  var s=byId(F,S.sel);if(!s)return '';
+  var dis=edit?'':'disabled';
+  var head='<div class="sp-head"><h2>'+(s.k==='end'?'End':'Station')+'</h2>'+btn('close','','Close')+'</div>';
+  if(!edit)head+='<p class="meta">This is the published flow. '+btn('mkdraft','','Change it in a draft')+'</p>';
+  if(s.k==='end')return '<aside class="side-panel" aria-label="End">'+head+'<p><b>'+esc(s.t)+'</b></p><p class="meta">A run that reaches an end is over, or waits on your desk.</p>'+(edit?btn('del',s.id,'Remove end'):'')+'</aside>';
+  var h=head+'<label class="field">Name<input type="text" maxlength="16" data-f="t" data-x="'+s.id+'" value="'+esc(s.t)+'" '+dis+'></label>';
+  h+='<fieldset class="two"><legend class="meta">Kind</legend><label class="chk"><input type="radio" name="kind" data-f="kind" value="process" '+(s.k==='process'?'checked':'')+' '+dis+'>Process</label><label class="chk"><input type="radio" name="kind" data-f="kind" value="agent" '+(s.k==='agent'?'checked':'')+' '+dis+'>Agent</label></fieldset>';
+  if(s.k==='agent'){
+    h+='<label class="field">Role<select data-f="role" '+dis+'>'+Object.keys(ROLES).map(function(r){return opt(r,s.role)}).join('')+'</select></label>';
+    h+='<div class="group"><h3>What it may do</h3>'+(ROLES[s.role]||[]).map(function(x){return '<p class="lock">'+ic('done')+x+'</p>'}).join('')+'<p class="lock">'+ic('lock')+'No merge rights and no GitHub credentials. Built in.</p><p class="meta">Access comes from the role. Change the role file to change it.</p></div>';
+    h+='<label class="field">Task<textarea data-f="task" '+dis+'>'+esc(s.task)+'</textarea></label>';
+  }else{
+    h+='<label class="field">What it is<select data-f="type" '+dis+'>'+[['script','Script'],['ci','CI'],['question','Question to you'],['wait','Wait'],['merge','Merge'],['flow','Another flow']].map(function(t){return opt(t[0],s.type,t[1])}).join('')+'</select></label>';
+    if(s.type==='script')h+='<label class="field">Script (a command, inputs arrive as files)<input type="text" data-f="cmd" value="'+esc(s.cmd)+'" placeholder="uv run pytest -q" '+dis+'></label><p class="meta">Runs as its own process, without credentials.</p>';
+    else if(s.type!=='merge')h+='<p class="meta">'+esc(s.task||({ci:'Waits for the required checks of the repository.',question:'Asks you and waits.',wait:'Waits for a time or a state.',flow:'Runs another published flow.'})[s.type])+'</p>';
+  }
+  if(s.type==='merge')h+='<div class="group"><h3>Built into merging</h3>'+['Safety checks: secrets, dangerous database commands, lazy code','Merges the exact commit that was checked','Changes to the line itself wait for you','The branch rules your repository has on GitHub'].map(function(x){return '<p class="lock">'+ic('lock')+x+'</p>'}).join('')+'<p class="meta">These are not stations. No flow can remove them.</p></div>';
+  h+='<div class="group"><h3>Inputs</h3><div class="acts">'+(s.in.length?s.in.map(function(x,i){return btn('rmin',i,esc(x)+' &times;','btn','aria-label="Remove input '+esc(x)+'" '+dis)}).join(''):'<span class="meta">None</span>')+'</div><label class="field">Add input<select data-f="addin" '+dis+'><option value="">Choose</option>'+['contract','report','worktree','diff','findings','failing test'].filter(function(x){return s.in.indexOf(x)<0}).map(function(x){return opt(x,'')}).join('')+'</select></label></div>';
+  h+='<div class="group"><h3>Outcomes and arrows</h3>'+s.out.map(function(o,i){return '<label class="field">'+(o[1]?'':'<span class="st stalled">'+ic('stalled')+'No arrow yet</span>')+'"'+esc(o[0])+'" leads to'+targetSelect(F,s,i,o[1],'target',edit)+'</label>'}).join('')+
+    '<label class="field">"tooling failed" leads to'+targetSelect(F,s,0,s.tf,'tf',edit)+'</label><label class="field">"unknown" leads to'+targetSelect(F,s,0,s.un,'un',edit)+'</label>'+
+    (edit?'<div class="two"><input type="text" id="newout" maxlength="18" aria-label="Name of a new outcome" placeholder="New outcome">'+btn('addout','','Add outcome')+'</div>':'')+'</div>';
+  h+='<div class="group"><h3>Repeat and limits</h3><label class="chk"><input type="checkbox" data-f="rep" '+(s.rep?'checked':'')+' '+dis+'>Repeatable: safe to run again</label>';
+  h+='<div class="two"><label class="field">Visits per run, at most<select data-f="vmax" '+dis+'>'+[0,1,2,3,5].map(function(n){return '<option value="'+n+'"'+(n===s.visits.max?' selected':'')+'>'+(n||'no limit')+'</option>'}).join('')+'</select></label><label class="field">Then<select data-f="vthen" '+dis+'>'+F.st.filter(function(t){return t.id!==s.id}).map(function(t){return opt(t.id,s.visits.then,esc(t.t))}).join('')+'</select></label></div>';
+  h+='<div class="two"><label class="field">Retry, how often<select data-f="rmax" '+(edit&&s.rep?'':'disabled')+'>'+[0,1,2,3].map(function(n){return '<option value="'+n+'"'+(n===s.retry.max?' selected':'')+'>'+(n?n+' times':'never')+'</option>'}).join('')+'</select></label><label class="field">When used up<select data-f="rthen" '+(edit&&s.retry.max?'':'disabled')+'>'+F.st.filter(function(t){return t.id!==s.id}).map(function(t){return opt(t.id,s.retry.then,esc(t.t))}).join('')+'</select></label></div>';
+  if(!s.rep)h+='<p class="meta">Not repeatable, so it is never retried by itself.</p>';
+  if(s.retry.max)h+='<fieldset><legend class="meta">Retry when the outcome is</legend>'+s.out.map(function(o){return o[0]}).concat(['tooling failed']).map(function(o){return '<label class="chk"><input type="checkbox" data-f="ron" value="'+esc(o)+'" '+(s.retry.on.indexOf(o)>=0?'checked':'')+' '+dis+'>'+esc(o)+'</label>'}).join('')+'</fieldset>';
+  h+='<label class="field">Time limit<select data-f="tl" '+dis+'>'+['none','10 min','30 min','1 h','4 h'].map(function(x){return opt(x,s.tl)}).join('')+'</select></label></div>';
+  if(edit)h+='<div class="group"><h3>Place</h3><div class="acts">'+[['left','Left'],['right','Right'],['up','Up'],['down','Down']].map(function(m){return btn('move',m[0],m[1])}).join('')+'</div><p class="meta">Or drag the title, or press <kbd>Shift</kbd> with an arrow key.</p>'+btn('del',s.id,'Remove station')+'</div>';
+  return '<aside class="side-panel" aria-label="Station '+esc(s.t)+'">'+h+'</aside>';
+}
+
+/* ================= text form and difference ================= */
+function yaml(F,name){
+  var L=['flow: '+name,'start: '+F.start,'stations:'];
+  F.st.forEach(function(s){
+    if(s.k==='end')return;
+    L.push('  - id: '+s.id,'    name: '+s.t,'    kind: '+s.k);
+    if(s.k==='process')L.push('    type: '+s.type);else L.push('    role: '+s.role);
+    if(s.cmd)L.push('    run: '+s.cmd);
+    if(s.task)L.push('    task: '+s.task);
+    if(s.in.length)L.push('    inputs: ['+s.in.join(', ')+']');
+    L.push('    time_limit: '+s.tl,'    repeatable: '+s.rep);
+    if(s.visits.max)L.push('    visits: {max: '+s.visits.max+', then: '+s.visits.then+'}');
+    if(s.retry.max)L.push('    retry: {max: '+s.retry.max+', on: ['+s.retry.on.join(', ')+'], then: '+s.retry.then+'}');
+    L.push('    outcomes:');
+    s.out.forEach(function(o){L.push('      '+o[0]+': '+(o[1]||'(no arrow)'))});
+    if(s.tf)L.push('      tooling failed: '+s.tf);
+    if(s.un)L.push('      unknown: '+s.un);
+  });
+  return L;
+}
+function lineDiff(a,b){
+  var n=a.length,m=b.length,T=[],i,j;
+  for(i=n;i>=0;i--){T[i]=[];for(j=m;j>=0;j--)T[i][j]=(i===n||j===m)?0:a[i]===b[j]?T[i+1][j+1]+1:Math.max(T[i+1][j],T[i][j+1])}
+  var out=[];i=0;j=0;
+  while(i<n||j<m){
+    if(i<n&&j<m&&a[i]===b[j]){out.push([' ',a[i]]);i++;j++}
+    else if(j<m&&(i===n||T[i][j+1]>=T[i+1][j])){out.push(['+',b[j]]);j++}
+    else {out.push(['-',a[i]]);i++}
+  }
+  return out;
+}
+function diffHtml(f){
+  var d=lineDiff(f.pub?yaml(f.pub,f.id):[],yaml(f.draft||f.pub,f.id));
+  var keep=d.map(function(x,i){return d.slice(Math.max(0,i-2),i+3).some(function(y){return y[0]!==' '})});
+  var h='',skipped=0,add=0,del=0;
+  d.forEach(function(x,i){
+    if(x[0]==='+')add++;if(x[0]==='-')del++;
+    if(!keep[i]){skipped++;return}
+    if(skipped){h+='<div class="skip">   ... '+skipped+' lines the same</div>';skipped=0}
+    h+='<div class="'+(x[0]==='+'?'add':x[0]==='-'?'del':'')+'">'+x[0]+' '+esc(x[1])+'</div>';
+  });
+  if(skipped)h+='<div class="skip">   ... '+skipped+' lines the same</div>';
+  if(!add&&!del)h='<div>No difference.</div>';
+  return '<p class="meta">'+add+' lines added, '+del+' removed. Positions are not part of the flow.</p><div class="diff" tabindex="0" role="region" aria-label="Text difference">'+h+'</div>';
+}
+
+/* ================= guide (builds the Bug flow) ================= */
+function guideSteps(){
+  var f=flow('bug'),F=f.draft||f.pub,n=F.st.filter(function(s){return s.type==='script'})[0],fix=byId(F,'fix');
+  var to=function(i){return n&&n.out[i]&&n.out[i][1]};
+  return [
+   ['Make a draft of Bug',!!f.draft||UI.published],
+   ['Add a Script station',!!n],
+   ['Name it and give it a script',!!(n&&n.cmd&&n.t!=='New script')],
+   ['Fix "done" leads to the new station',!!(n&&fix&&fix.out[0][1]===n.id)],
+   ['New station "passed" leads to CI',to(0)==='ci'],
+   ['New station "failed" leads back to Fix',to(1)==='fix'],
+   ['New station: retry on "tooling failed"',!!(n&&n.retry.max&&n.retry.on.length)],
+   ['Dry run to an end',UI.dryDone],
+   ['Look at the text difference',UI.sawDiff],
+   ['Publish',UI.published]];
+}
+function guide(){
+  if(S.ed!=='bug')return '';
+  var g=guideSteps(),done=g.filter(function(x){return x[1]}).length,next=g.filter(function(x){return !x[1]})[0];
+  return '<div class="guide" role="region" aria-label="Prototype guide: add a proof step to Bug"><div class="row"><b>Prototype guide, '+done+' of '+g.length+'</b>'+btn('guide','',UI.guide?'Hide':'All steps')+'</div><span>'+(next?'Next: '+next[0]:'Built and published.')+'</span>'+(UI.guide?'<ol>'+g.map(function(x){return '<li class="'+(x[1]?'done':'queued')+'">'+st(x[1]?'done':'queued',(x[1]?'Done: ':'Open: ')+x[0])+'</li>'}).join('')+'</ol>':'')+'</div>';
+}
+
+/* ================= dry run ================= */
+function dryBar(F){
+  var d=UI.dry;if(!d)return '';
+  var s=byId(F,d.cur),choices='';
+  if(d.stop)choices='<p><b>'+d.stop+'</b></p>';
+  else if(s.k==='end')choices='<p><b>Ends at '+esc(s.t)+'.</b></p>';
+  else choices='<div class="acts"><span>At <b>'+esc(s.t)+'</b>, say the outcome is</span>'+s.out.map(function(o){return btn('dry',o[0],esc(o[0]))}).join('')+btn('dry','tooling failed','tooling failed')+'</div>';
+  return '<div class="drybar" role="region" aria-label="Dry run"><div class="row"><h3>Dry run: nothing runs</h3><div class="acts">'+btn('drystart','','Start again')+btn('dryend','','End dry run')+'</div></div>'+choices+'<p class="meta" role="status">'+d.log.slice(-4).map(esc).join(' &rarr; ')+'</p></div>';
+}
+function dryStep(o){
+  var F=curF(),d=UI.dry,s=byId(F,d.cur),to,key=s.id+'/'+o,out=s.out.filter(function(x){return x[0]===o})[0];
+  if(s.retry.max&&s.retry.on.indexOf(o)>=0){
+    d.tries[s.id]=(d.tries[s.id]||0)+1;
+    if(d.tries[s.id]<=s.retry.max){d.log.push(s.t+': '+o+', retry '+d.tries[s.id]+' of '+s.retry.max);return render()}
+    to=s.retry.then;d.log.push(s.t+': '+o+', retries used up');
+  }else{
+    to=out?out[1]:(o==='tooling failed'?s.tf:'');
+    if(!to){d.stop=out?'Stops here: "'+o+'" has no arrow.':'"'+o+'" stops the run, as it does unless an arrow says otherwise.';d.log.push(s.t+': '+o);if(!out)UI.dryDone=true;return render()}
+    d.log.push(s.t+': '+o);
+  }
+  var t=byId(F,to);d.visits[to]=(d.visits[to]||0)+1;
+  if(t.visits&&t.visits.max&&d.visits[to]>t.visits.max){d.log.push(t.t+' visited '+t.visits.max+' times already');to=t.visits.then;t=byId(F,to)}
+  d.path.push(key);d.seen[s.id]=1;d.cur=to;
+  if(t.k==='end'){d.log.push('end: '+t.t);UI.dryDone=true}
+  render();travel($('path[data-key="'+key+'"]'),$('.eg'),$('[data-node="'+to+'"]'));
+}
+
+/* ================= motion: once, only for a handoff ================= */
+function still(){return down()||document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches}
+function travel(path,box,node,done){
+  if(!path||!box||still()){if(done)done();return}
+  var t=document.createElement('i');t.className='token';t.style.offsetPath="path('"+path.getAttribute('d')+"')";box.appendChild(t);
+  t.animate([{offsetDistance:'0%'},{offsetDistance:'100%'}],{duration:600,easing:'cubic-bezier(.2,0,0,1)',fill:'forwards'}).onfinish=function(){t.remove();if(node)node.classList.add('take');if(done)done()};
+}
+function replay(){
+  var seq=[['e1','worker'],['e2','tests'],['e3','ci'],['e4','review'],['e8','repair'],['e6','tests'],['e3','ci'],['e4','review'],['e8','repair'],['e6','tests'],['e3','ci'],['e4','review'],['e9','merge'],['e11','']];
+  var i=0;(function next(){var s=seq[i++];if(!s)return;var c=$('.canvas');if(!c)return;travel(document.getElementById(s[0]),c,s[1]&&$('[data-st="'+s[1]+'"]',c),next)})();
+}
+
+/* ================= floor (the finished Floor) ================= */
+function need(){return noRuns()||S.state==='one'?[]:NEED}
+function running(){return noRuns()?[]:S.state==='one'?[RUN[0]]:RUN}
+var FEAT={nodes:[
+  ['contract','process','Contract',8,16,'You approve it',[[174,76]]],
+  ['worker','agent','Worker',250,16,'Writes the change',[[250,76],[416,76]]],
+  ['tests','process','Tests',492,16,'Runs the suite',[[492,76],[658,76],[535,136],[615,136]]],
+  ['ci','process','CI',734,16,'Required checks',[[734,76],[764,136],[850,136]]],
+  ['review','agent','Review',734,232,'Independent verdict',[[850,232],[734,292],[817,352]]],
+  ['repair','agent','Repair',492,232,'Fixes findings',[[535,232],[615,232],[642,232],[658,292]]],
+  ['merge','process','Merge decision',250,232,'Checks all evidence',[[333,352],[250,264],[250,324]]]],
+ /* id, path, label, lx, ly, above, run state, count */
+ edges:[
+  ['e1','M174 76H248','approved',212,71,1,'lit'],['e2','M416 76H490','done',454,71,1,'lit'],['e3','M658 76H732','passed',696,71,1,'lit',' 3x'],
+  ['e4','M850 136V230','passed',850,184,0,'lit',' 3x'],['e5','M535 136V230','failed',535,184,0,'alt'],['e6','M615 232V138','done',615,184,0,'lit',' 2x'],
+  ['e7','M764 136V204H642V230','failed',710,204,0,'alt'],['e8','M734 292H660','changes<br>requested',696,286,1,'loop','<br>2x'],
+  ['e9','M817 352V378H333V354','approved',575,378,0,'lit'],['e10','M250 264H176','merge',212,259,1,'alt'],['e11','M250 324H176','not yet',212,319,1,'now']]};
+var PASS={
+ contract:['Approved, 14 tests',[['done']]],worker:['39 min, try 1',[['done']]],tests:['14 of 14, 2 stale',[['done',1],['done',1],['done']]],
+ ci:['11 of 11, 2 stale',[['done',1],['done',1],['done']]],review:['Approved, record',[['failed'],['failed'],['done']]],repair:['Both repairs used'],merge:['pnpm not found']};
+function runsAt(){
+  if(noRuns())return {};
+  if(S.state==='one')return {worker:[['running','812']]};
+  var r={contract:[['queued','3 queued']],worker:[['running','812']],tests:[['stalled','805']],ci:[['ci','798'],['tooling','771']],repair:[['quiet','820'],['failed','779']],merge:[['owner','651']]};
+  if(S.state==='full'){r.contract=[['queued','17 queued']];r.worker=[['running','812'],['running','841'],['quiet','842'],['queued','843']];r.tests=[['stalled','805'],['running','844'],['running','845']]}
+  return r;
+}
+function chip(c){
+  if(c[0]==='queued'&&/queued/.test(c[1]))return btn('tab','queue',ic(c[0])+c[1],'chip queued');
+  return btn('run',c[1],ic(c[0])+c[1],'chip '+c[0],'aria-label="Run '+c[1]+', '+W[c[0]]+'" title="#'+c[1]+', '+W[c[0]]+'"');
+}
+function canvas(run){
+  var at=runsAt(),paths='',labels='',nodes='',handles='';
+  FEAT.edges.forEach(function(e){
+    var cls=run?e[6]:(e[0]==='e5'||e[0]==='e7'?'alt':'');
+    paths+='<path id="'+e[0]+'" class="e '+cls+'" d="'+e[1]+'" marker-end="url(#af)"/>';
+    labels+='<span class="el'+(e[5]?' above':'')+(run&&cls!=='alt'?' hot':'')+'" data-e="'+e[0]+'" style="left:'+e[3]+'px;top:'+e[4]+'px">'+e[2]+(run&&e[7]?e[7]:'')+'</span>';
+  });
+  FEAT.nodes.forEach(function(n){
+    var id=n[0],kind=n[1],body='';
+    if(run){
+      var p=PASS[id];body='<p class="sub">'+p[0]+'</p>'+(p[1]?'<div class="passes">'+p[1].map(function(x){return '<span class="'+x[0]+(x[1]?' stale':'')+'" role="img" aria-label="'+W[x[0]]+(x[1]?', old head':'')+'" title="'+(x[1]?'Stale: result for an older head':W[x[0]])+'">'+ic(x[0])+'</span>'}).join('')+'</div>':id==='repair'?'<div class="meter"><i></i><i></i>2 of 2 used</div>':'<div class="chips"><span class="chip owner" style="height:32px">'+ic('owner')+'Your move</span></div>');
+    }else{
+      var l=at[id]||[];
+      if(!l.length)body='<p class="sub">'+n[5]+'</p>';
+      else if(l.length<3)body='<div class="chips">'+l.map(chip).join('')+'</div>';
+      else body='<div class="chips">'+chip(l[0])+btn('pop',id,'+'+(l.length-1),'chip queued','aria-expanded="'+(S.pop===id)+'" aria-label="'+(l.length-1)+' more runs at this station"')+'</div>';
+    }
+    nodes+='<div class="node '+kind+(run&&id==='merge'?' cur owner':'')+'" data-st="'+id+'" role="group" aria-label="'+n[2]+', '+kind+'" style="left:'+n[3]+'px;top:'+n[4]+'px;width:166px;height:120px"><div class="kind">'+ic(kind)+kind+(id==='repair'&&!run?', at most 2':'')+'</div><h3>'+n[2]+'</h3>'+body+'</div>';
+    n[6].forEach(function(h){handles+='<i class="handle'+(kind==='agent'?' round':'')+'" style="left:'+h[0]+'px;top:'+h[1]+'px"></i>'});
+  });
+  nodes+='<div class="end" style="left:8px;top:244px">'+ic('done')+'Merged</div><div class="end'+(run||need().length?' lit':'')+'" style="left:8px;top:304px">'+ic('owner')+'Your desk</div>';
+  var pop='',pl=!run&&S.pop&&at[S.pop];
+  if(pl&&pl.length>2){var n=FEAT.nodes.filter(function(x){return x[0]===S.pop})[0];
+    pop='<div class="panel" role="dialog" aria-label="Runs at '+n[2]+'" style="position:absolute;z-index:4;left:'+n[3]+'px;top:'+(n[4]+128)+'px;width:240px;padding:4px;display:grid;gap:2px;border-color:var(--edge)">'+pl.map(function(c){return btn('run',c[1],'#'+c[1]+' '+st(c[0]),'btn')}).join('')+'</div>';
+  }
+  if(!run&&running().length)nodes+=btn('handoff','','Replay','btn','style="position:absolute;left:830px;top:353px;width:74px;padding:0" aria-label="Show the latest handoff travel: 812 to Worker, 13:54" title="Latest handoff: #812 to Worker, 13:54"');
+  return '<div class="canvas-wrap" data-canvas><div class="sizer"><div class="canvas"><svg width="908" height="396" viewBox="0 0 908 396" aria-hidden="true">'+marker('af')+paths+'</svg>'+labels+nodes+handles+'<div class="legend"><span><i class="sq"></i>square: process</span><span><i class="pill"></i>round: agent</span></div>'+pop+'</div></div></div>';
+}
+function floorList(){
+  var at=runsAt();
+  var rows=[['process','Contract','approved: Worker','contract'],['agent','Worker','done: Tests','worker'],['process','Tests','passed: CI. failed: Repair','tests'],['process','CI','passed: Review. failed: Repair','ci'],['agent','Review','approved: Merge decision. changes requested: Repair','review'],['agent','Repair','done: Tests. At most 2 times, then your desk','repair'],['process','Merge decision','merge: Merged. not yet: your desk','merge']];
+  return '<ol class="stations">'+rows.map(function(r){return '<li><div class="n"><b>'+ic(r[0])+r[1]+'</b><span class="meta">'+r[0]+'</span>'+(at[r[3]]||[]).map(function(c){return /queued/.test(c[1])?btn('tab','queue',c[1]):btn('run',c[1],'#'+c[1]+' '+st(c[0]))}).join('')+'</div><p class="meta">'+r[2]+'</p></li>'}).join('')+'</ol>';
+}
+function deskPanel(){
+  var n=need();
+  if(starting())return '<section class="panel desk" aria-label="Your desk"><div class="dh"><h2>Your desk</h2></div><div class="item"><b>Not known yet</b><p>WSL is still starting. This is not the same as nothing to do.</p></div></section>';
+  if(!n.length)return '<section class="panel desk" aria-label="Your desk"><div class="dh"><h2>Your desk</h2></div><div class="item">'+st('done','Nothing needs you')+'<p>This turns yellow, and Windows tells you, when something does.</p></div>'+(S.state==='one'?'<div class="item"><span class="meta">Meanwhile</span><h3>#812 '+RUN[0].t+'</h3>'+st('running')+'<p class="muted">'+RUN[0].m+'</p>'+btn('run','812','Open run')+'</div>':'')+'</section>';
+  return '<section class="panel desk on" aria-label="Your desk"><div class="dh"><h2>Your desk</h2><h2>'+n.length+'</h2></div><ul>'+n.map(function(x,i){return '<li class="item'+(i?'':' first')+'"><div class="row">'+st(x.k)+'<span class="meta">'+dur(x.age)+(down()?', as of 13:42':'')+'</span></div>'+(i?'<h3>'+btn('run',x.id,'#'+x.id+' '+x.t,'tlink')+'</h3><p>'+x.short+' <b>Do: '+x.act+'</b></p>':'<h3>#'+x.id+' '+x.t+'</h3><p>'+x.why+' <b>Do: '+x.act+'</b></p><div>'+btn('run',x.id,'Open run','btn primary')+'</div>')+'</li>'}).join('')+'</ul>'+(S.state==='error'?'<p class="note">#760 cannot be read (journal record 41 is not valid). The others are shown as usual.</p>':'')+'</section>';
+}
+function deskBand(){
+  var n=need();
+  if(!n.length)return '<section class="panel empty" aria-label="Your desk" style="padding:10px 16px"><p>'+(starting()?'<b>Not known yet.</b> WSL is still starting.':'<b>Nothing needs you.</b> '+(S.state==='one'?'One run is at Worker: #812.':'No runs yet.'))+'</p></section>';
+  var x=n[0];
+  return '<section class="panel bandbar" aria-label="Your desk" style="border-color:var(--desk)"><div class="lab"><h2>Your desk</h2><span class="meta" style="color:inherit">'+n.length+' need you</span></div><div class="mid"><div class="acts">'+st(x.k)+'<span class="meta">'+dur(x.age)+'</span></div><h3>#'+x.id+' '+x.t+'</h3><p class="meta">pnpm not found on the PC. <b style="color:var(--text)">Do: '+x.act+'</b></p></div><div class="acts">'+btn('run',x.id,'Open run','btn primary')+btn('desk','',(n.length-1)+' more')+'</div></section>';
+}
+function qCount(){return noRuns()||S.state==='one'?0:S.state==='full'?17:3}
+function floorPanel(band){
+  var res=S.flow==='research',q=qCount();
+  var head='<div class="head"><h2>'+(res?'Research':'Feature line')+'</h2>'+(starting()?'<span class="meta">Queue not known yet</span>':btn('tab','queue','Queue '+q+(q?', next #826':'')))+'<div class="acts"><div class="seg" role="group" aria-label="Flow">'+[['feature','Feature'],['research','Research']].map(function(x){return btn('set','flow:'+x[0],x[1],'','aria-pressed="'+(S.flow===x[0])+'"')}).join('')+'</div><div class="seg" role="group" aria-label="Show as">'+[['graph','Graph'],['list','List']].map(function(x){return btn('set','view:'+x[0],x[1],'','aria-pressed="'+(S.view===x[0])+'"')}).join('')+'</div></div></div>';
+  var body=res?(S.view==='list'?flowList(researchFlow(),false):'<div class="edcanvas" style="max-height:440px">'+graph(researchFlow(),{edit:false})+'</div>'):(S.view==='list'?floorList():canvas(false));
+  var start=starting()?'<div class="empty" role="status"><div class="skeleton"><i></i></div><p><b>WSL is starting.</b> The flow is drawn from the last session; runs appear when the pipeline answers.</p></div>':'';
+  return '<section class="panel" aria-label="Flow">'+head+start+body+'</section>';
+}
+function li(x,k){return '<li><span class="t">#'+x.id+' '+x.t+'</span>'+st(k||x.k)+'<span class="m">'+(x.m||x.why)+'</span></li>'}
+function sidePanel(title,note,items,emptyText,attr){return '<section class="panel" '+(attr||'')+' aria-label="'+title+'"><div class="phead"><h2>'+title+'</h2><span class="meta">'+note+'</span></div><ul class="list">'+(items||'<li><span class="m">'+emptyText+'</span></li>')+'</ul></section>'}
+function queuePanel(){return sidePanel('Queue','next first',qCount()?QUEUE.map(function(x){return li(x,'queued')}).join(''):'',starting()?'Not known yet.':'Nothing waits.','data-queue')}
+function finPanel(){return sidePanel('Recently finished','',noRuns()||S.state==='one'?'':FIN.map(function(x){return li(x)}).join(''),starting()?'Not known yet.':'Nothing finished yet.')}
+function floorView(size){
+  var below=S.state==='empty'?'<section class="panel empty"><h2>No runs yet</h2><p>Start one with <code>apipe run</code>. Runs appear at their station, inside a flow or not.</p></section>':'<div class="dock">'+queuePanel()+finPanel()+'</div>';
+  if(size==='band')return deskBand()+floorPanel(true)+below;
+  if(size==='wide')return '<div class="col">'+deskPanel()+'</div><div class="col">'+floorPanel()+sidePanel('Running now',running().length,running().map(function(x){return li(x)}).join(''),'Nothing runs.')+latest()+'</div><div class="col">'+queuePanel()+finPanel()+'</div>';
+  return '<div class="col">'+deskPanel()+'</div><div class="col">'+floorPanel()+below+'</div>';
+}
+function latest(){
+  var E=noRuns()?[]:[['13:54','running','#812 Worker reported progress.'],['13:47','ci','#798 CI: 8 of 11 checks passed.'],['13:30','quiet','#820 Repair 1 of 2 started to run its tests.'],['13:22','stalled','#805 marked stalled: no worker lease.']];
+  if(down())E=E.slice(2);
+  return '<section class="panel" aria-label="Latest events"><div class="phead"><h2>Latest events</h2><span class="meta">newest first</span></div><ol class="hist">'+(E.length?E.map(function(e){return '<li class="'+e[1]+'"><time>'+e[0]+'</time>'+ic(e[1])+'<div>'+e[2]+'</div></li>'}).join(''):'<li class="queued"><time></time><span></span><div class="muted">Nothing yet.</div></li>')+'</ol></section>';
+}
+
+/* ================= shared states of the other tabs ================= */
+function loading(what){return '<section class="panel empty" role="status"><div class="skeleton"><i></i></div><p><b>Loading '+what+'.</b> WSL is starting; nothing is known yet.</p><div class="ghost"></div><div class="ghost"></div><div class="ghost"></div></section>'}
+function errorBox(title,text){return '<div class="alert" role="alert">'+st('failed',title)+'<p>'+text+'</p>'+btn('set','state:normal','Try again')+'</div>'}
+function emptyBox(title,text,action){return '<section class="panel empty"><h2>'+title+'</h2><p>'+text+'</p>'+(action||'')+'</section>'}
+function one(inner){return '<div class="content one" role="main">'+inner+'</div>'}
+
+/* ================= queue ================= */
+function queueList(){
+  var l=QUEUE.slice();
+  if(S.state==='full')l=l.concat(QMORE.map(function(x){return {id:x[0],t:x[1],flow:'Feature',first:'Contract',why:x[2]?'Waits for #'+x[2]+'.':'Waits for a writing slot.',by:x[2],blocks:''}}));
+  return l;
+}
+function queueView(){
+  if(starting())return one(loading('the queue'));
+  if(S.state==='empty')return one(emptyBox('Nothing waits','All 3 writing slots are free. A run queued with <code>apipe run</code> appears here with the reason it waits.'));
+  var l=queueList(),q=l.filter(function(x){return x.id===S.q})[0]||l[0];
+  var bays='<section class="panel" aria-label="Writing slots"><div class="head"><h2>Running at once: 3 of 3 slots in use</h2><span class="meta">Set in the pipeline file. Read-only runs take no slot.</span></div><div class="bays">'+RUN.map(function(r){return '<button class="bay '+r.k+'" data-a="run" data-x="'+r.id+'"><span class="row">'+st(r.k)+'<span class="meta">'+r.flow+'</span></span><h3>#'+r.id+' '+r.t+'</h3><span class="meta">'+r.m+'</span></button>'}).join('')+'</div></section>';
+  var list='<section class="panel" data-queue aria-label="Waiting, in order"><div class="head"><h2>Waiting, in order: '+l.length+'</h2><span class="meta">first in, first started</span></div>'+(S.state==='error'?'<div style="padding:12px">'+errorBox('#760 cannot be read','Journal record 41 is not valid. It is left out of the order; the rest is correct.')+'</div>':'')+'<ol>'+l.map(function(x,i){return '<li><button class="qrow" data-a="set" data-x="q:'+x.id+'" aria-pressed="'+(x===q)+'"><span class="pos">'+(i+1)+'</span><span class="t">#'+x.id+' '+x.t+'</span>'+(x.by?st('stalled','Blocked by #'+x.by):st('queued','Waits for a slot'))+'<span class="w">'+x.flow+', starts at '+x.first+'. '+x.why+'</span></button></li>'}).join('')+'</ol></section>';
+  var det='<section class="panel" aria-label="Selected: '+q.id+'"><div class="phead"><h2>#'+q.id+'</h2><span class="tag">'+q.flow+'</span></div><dl class="facts"><dt>Why it waits</dt><dd>'+q.why+'</dd><dt>Starts at</dt><dd>'+ic('process')+' '+q.first+'</dd><dt>Blocked by</dt><dd>'+(q.by?'<span class="chain">'+(q.by==='805'?btn('run','805','#805')+st('stalled'):'#'+q.by)+'</span>':'Nothing')+'</dd><dt>It blocks</dt><dd>'+(q.blocks?'#'+q.blocks:'Nothing')+'</dd></dl><div class="note"><div class="acts"><button class="btn" disabled>Move up</button><button class="btn" disabled>Move down</button><button class="btn" disabled>Start now</button></div><p class="meta">Later: changing the order and starting are not part of this version.</p></div></section>';
+  return one(bays+'<div class="split">'+list+det+'</div>');
+}
+
+/* ================= flows ================= */
+function flowsView(size){
+  if(S.ed)return editor(size);
+  if(starting())return one(loading('flows'));
+  if(S.state==='empty')return one(emptyBox('No flows yet','Start from one of the five starters, or draw your own.','<div class="acts">'+['Feature','Frontend feature','Backend feature','Bug','Research'].map(function(n){return btn('set','state:normal',n)}).join('')+btn('blank','','New blank flow','btn primary')+'</div>'));
+  var list=FLOWS;
+  if(S.state==='full'){list=FLOWS.concat(Array.apply(null,Array(19)).map(function(_,i){var b=FLOWS[i%5];return {id:b.id,name:b.name+' copy '+(i+1),desc:b.desc,v:1,pub:b.pub,draft:null}}))}
+  var cards=list.map(function(f){
+    var F=f.draft||f.pub,d=!!f.draft,n=F.st.filter(function(s){return s.k!=='end'});
+    return '<button class="fcard'+(d?' draft':'')+'" data-a="open" data-x="'+f.id+'"><span class="row"><h3>'+esc(f.name)+'</h3>'+(d?'<span class="badge draft">DRAFT, not running</span>':'<span class="badge">'+ic('done')+'Published v'+f.v+'</span>')+'</span>'+thumb(F,d)+'<span class="meta">'+n.length+' stations: '+n.map(function(s){return esc(s.t)}).join(', ')+'</span><span class="meta">'+f.desc+(d&&f.by?' <b style="color:var(--draft)">By '+f.by+'. '+f.changes+'</b>':'')+'</span></button>';
+  }).join('');
+  return one((S.state==='error'?errorBox('One flow file cannot be read','<code>.apipe/flows/release.yaml</code>, line 14: duplicate key <code>outcomes</code>. It is not shown and cannot start. The others are fine.'):'')+'<section class="panel fill" aria-label="Flows"><div class="head"><h2>Flows: '+list.length+'</h2><span class="meta">Square is a process, round is an agent. A dashed line goes back.</span>'+btn('blank','','New blank flow','btn primary')+'</div><div class="gallery">'+cards+'</div></section>');
+}
+function editor(size){
+  var f=flow(S.ed);if(!f){S.ed='';return flowsView(size)}
+  if(starting())return one(loading('the flow'));
+  var F=S.state==='full'?bigFlow():S.state==='empty'?{start:'',st:[]}:curF(),draft=isDraft(),edit=draft&&!down()&&S.state!=='full'&&S.state!=='error';
+  var errs=F.st.length?validate(F):[],warns=F.st.length?warnings(F):[];
+  var h='<div class="ed" role="main"><div class="edbar">'+btn('back','','&larr; Flows')+'<h2>'+esc(f.name)+'</h2>'+(draft?'<span class="badge draft">DRAFT</span>':'<span class="badge">'+ic('done')+'Published v'+f.v+'</span>')+'<div class="seg" role="group" aria-label="Show as">'+[['graph','Graph'],['list','List']].map(function(x){return btn('set','view:'+x[0],x[1],'','aria-pressed="'+(S.view===x[0])+'"')}).join('')+'</div><span style="flex:1"></span><div class="acts">';
+  h+=btn('drystart','','Dry run','btn',F.st.length?'':'disabled')+btn('dlg','diff','Difference','btn',f.draft?'':'disabled');
+  h+=draft?btn('dlg','publish','Publish'+(errs.length?', '+errs.length+' missing':''),'btn primary',down()?'disabled':''):btn('mkdraft','',f.draft?'Open the draft':'Change in a draft','btn primary',down()?'disabled':'');
+  h+='</div></div>';
+  if(draft)h+='<div class="ribbon"><span style="flex:1 1 320px;min-width:0;font-size:13px"><b style="font-size:14px">This is a draft. Nothing runs it.</b><br>'+(f.by?'Proposed by '+f.by+'. '+f.changes:f.pub?'Your changes to v'+f.v+'. New runs still use v'+f.v+'.':'Not published yet.')+'</span>'+(f.pub?btn('set','ver:pub','See published'):'')+btn('discard','','Discard draft')+'</div>';
+  else h+='<div class="ribbon pub">'+ic('lock')+'<span>Published v'+f.v+': this is what runs. It cannot be changed here.</span></div>';
+  if(S.state==='error')h+='<div style="padding:8px 12px">'+errorBox('The draft file cannot be read','Line 22 is not valid YAML. The published flow is shown and still runs.')+'</div>';
+  var gd=S.state!=='full'&&S.state!=='empty'?guide():'';
+  if(edit){
+    h+='<div class="addbar" role="toolbar" aria-label="Add a station"><b>Add</b>'+TYPES.map(function(t){return btn('add',t[0],ic(t[0]==='agent'||t[0]==='review'?'agent':t[0]==='end'?'cancelled':'process')+t[1])}).join('')+'</div>';
+    if(UI.connect){var cs=byId(F,UI.connect.s);h+='<div class="problems" role="status"><b>Connecting '+esc(cs.t)+' "'+esc(cs.out[UI.connect.i][0])+'"</b><span>Click the station it leads to, or use the arrow keys and Enter.</span>'+btn('cancel','','Cancel (Esc)')+(cs.out[UI.connect.i][1]?btn('unlink','','Remove arrow'):'')+'</div>'}
+    else if(!errs.length)h+='<div class="problems" role="status">'+st('done','Nothing is missing')+'</div>';
+    else h+='<div class="problems" role="status">'+st('stalled','Missing:')+errs.slice(0,2).map(function(e){return btn('fix',e.s,esc(e.m))}).join('')+(errs.length>2?btn('dlg','publish','All '+errs.length):'')+'</div>';
+  }
+  if(warns.length&&F.st.length)h+='<div class="problems">'+ic('owner')+'<b>'+warns.join(' ')+'</b><span>You may publish it. The built-in safety checks still run.</span></div>';
+  h+='<div class="edmain'+(gd?' hasguide':'')+'"><div style="flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative">'+(UI.dry?'':gd);
+  if(!F.st.length)h+='<div class="edcanvas'+(draft?' isdraft':'')+'"><div class="empty" style="margin:24px;background:var(--surface);border-radius:12px"><h2>An empty flow</h2><p>Add a station. The first one is where a run starts.</p></div></div>';
+  else h+='<div class="edcanvas'+(draft?' isdraft':'')+'" tabindex="-1">'+(S.view==='list'?flowList(F,edit):graph(F,{edit:edit}))+'</div>';
+  h+=dryBar(F)+'</div>'+(S.sel&&F.st.length?inspector(F,edit):'')+'</div></div>';
+  return h;
+}
+
+/* ================= runs and one run ================= */
+function runRows(){
+  var l=RUNS;
+  if(S.state==='full')l=RUNS.concat(Array.apply(null,Array(38)).map(function(_,i){return [String(760-i),'done','Earlier example change '+(i+1),i%3?'Feature':'Bug','last week','1 h 0'+(i%9)+' min',i%2]}));
+  return l.filter(function(r){return (UI.fState==='all'||r[1]===UI.fState)&&(UI.fFlow==='all'||r[3]===UI.fFlow)&&(!UI.fText||(r[0]+' '+r[2]).toLowerCase().indexOf(UI.fText.toLowerCase())>=0)});
+}
+function cmpIds(){return S.cmp?S.cmp.split(','):[]}
+function runsView(){
+  if(starting())return one(loading('runs'));
+  if(S.state==='empty')return one(emptyBox('No runs yet','History starts with the first <code>apipe run</code>.'));
+  if(S.state==='error')return one(errorBox('The history cannot be read','The controller database is locked by another process. Nothing is lost.'));
+  if(S.pop==='compare')return compareView();
+  var rows=runRows(),sel=cmpIds();
+  var f='<div class="filters"><label class="sr" for="ftext">Search title or number</label><input type="search" id="ftext" data-f="fText" placeholder="Search title or number" value="'+esc(UI.fText)+'"><label class="sr" for="fstate">State</label><select id="fstate" data-f="fState">'+opt('all',UI.fState,'All states')+Object.keys(W).map(function(k){return opt(k,UI.fState,W[k])}).join('')+'</select><label class="sr" for="fflow">Flow</label><select id="fflow" data-f="fFlow">'+opt('all',UI.fFlow,'All flows')+FLOWS.map(function(x){return opt(x.name,UI.fFlow)}).join('')+'</select><span style="flex:1"></span><span class="meta">'+(sel.length?sel.length+' of 2 chosen':'Tick two runs to compare')+'</span>'+btn('compare','','Compare','btn primary',sel.length===2?'':'disabled')+'</div>';
+  var t=rows.length?'<div class="scrollx"><table class="tbl"><thead><tr><th><span class="sr">Compare</span></th><th>Run</th><th>State</th><th>Flow</th><th>Started</th><th>Took</th><th>Sent back</th></tr></thead><tbody>'+rows.map(function(r){return '<tr><td><label class="chk" style="justify-content:center;min-width:44px"><input type="checkbox" data-f="cmp" value="'+r[0]+'" '+(sel.indexOf(r[0])>=0?'checked':'')+' aria-label="Compare '+r[0]+'"></label></td><td>'+btn('run',r[0],(/R/.test(r[0])?'':'#')+r[0]+' '+esc(r[2]),'tlink')+'</td><td>'+st(r[1])+'</td><td>'+r[3]+'</td><td class="meta">'+r[4]+'</td><td class="meta">'+r[5]+'</td><td>'+(r[6]||'<span class="muted">0</span>')+'</td></tr>'}).join('')+'</tbody></table></div>'+(S.state==='full'?'<div class="note">Showing '+rows.length+' of 240. <button class="btn">Load 50 more</button></div>':''):'<div class="empty"><p>No run matches these filters.</p>'+btn('clearf','','Clear filters')+'</div>';
+  return one('<section class="panel fill" aria-label="Run history"><div class="head"><h2>Runs</h2><span class="meta">history, newest first</span></div>'+f+t+'</section>');
+}
+function compareView(){
+  var ids=cmpIds(),a=RUNS.filter(function(r){return r[0]===ids[0]})[0]||RUNS[3],b=RUNS.filter(function(r){return r[0]===ids[1]})[0]||RUNS[7];
+  function info(r){var rep=r[6];return {Contract:'approved, 6 min',Worker:'1 try, '+(r[0]==='651'?'39':'31')+' min',Tests:(rep+1)+' passes',CI:(rep+1)+' passes, '+(r[0]==='651'?'47':'22')+' min',Review:rep?rep+' changes requested, then approved':'approved first time',Repair:rep?rep+' of 2 used':'not used','Merge decision':r[1]==='done'?'merged':r[1]==='owner'?'not yet: pnpm not found':W[r[1]]}}
+  var x=info(a),y=info(b);
+  var head=function(r){return '#'+r[0]+' '+st(r[1])};
+  var rows=Object.keys(x).map(function(k){var d=x[k]!==y[k];return '<tr class="'+(d?'diffrow':'')+'"><td><b>'+k+'</b></td><td>'+x[k]+'</td><td>'+y[k]+'</td><td>'+(d?'<span class="tag" style="color:var(--text)">differs</span>':'<span class="muted">same</span>')+'</td></tr>'}).join('');
+  return one('<section class="panel" aria-label="Compare two runs"><div class="head">'+btn('uncompare','','&larr; Runs')+'<h2>Compare two runs</h2><span class="meta">'+a[3]+' flow</span></div><div class="scrollx"><table class="tbl"><thead><tr><th>Station</th><th>'+head(a)+'</th><th>'+head(b)+'</th><th></th></tr></thead><tbody><tr><td><b>Title</b></td><td>'+esc(a[2])+'</td><td>'+esc(b[2])+'</td><td></td></tr><tr class="diffrow"><td><b>Took</b></td><td>'+a[5]+'</td><td>'+b[5]+'</td><td><span class="tag" style="color:var(--text)">differs</span></td></tr>'+rows+'</tbody></table></div></section>');
+}
+function moveFull(){return '<section class="panel desk on" aria-label="Your move"><div class="dh"><h2>Your move</h2><b>'+dur(74)+'</b></div><div class="item first">'+st('owner')+'<h3>Decide issue #838</h3><p>Merge decision: not yet. The check on the PC failed, <code>pnpm</code> not found. CI and review are green.</p><div class="acts"><button class="btn primary">Open issue #838</button><button class="btn">Open PR #743</button></div><p class="meta">This app only shows. It cannot approve or merge.</p></div></section>'}
+function hist(){
+  var H=[['13:47','owner','Merge decision checked again, no change.',1],['12:42','owner','Merge decision: not yet. Check on the PC failed, pnpm not found.'],['12:41','done','Review approved head <code>a41c9e2</code> (controller record).'],['12:27','done','CI passed, 11 checks, head <code>a41c9e2</code> (controller record).'],['12:01','done','Tests passed, 14 of 14.'],['11:58','done','Repair 2 of 2 finished.'],['11:33','failed','Review: changes requested. An unclosed fence hid the real HEAD line.'],['11:16','done','CI passed for <code>7d10b3c</code>. <span class="tag">stale: old head</span>'],['10:47','done','Repair 1 of 2 finished.'],['10:24','failed','Review: changes requested. A tilde fence was not seen as a fence.'],['09:41','done','Worker finished, try 1.'],['09:02','queued','Run started with 14 contract tests.']];
+  return '<section class="panel" aria-label="What happened"><div class="phead"><h2>What happened</h2><span class="meta">newest first</span></div><ol class="hist">'+H.map(function(h){return '<li class="'+h[1]+'"><time>'+h[0]+'</time>'+ic(h[1])+'<div>'+h[2]+(h[3]?'<br>'+(S.pop==='fold'?'<p class="meta">12:47, 13:02, 13:17, 13:32, 13:47</p>':'')+btn('pop','fold','5 times since 12:47','btn','aria-expanded="'+(S.pop==='fold')+'"'):'')+'</div></li>'}).join('')+'</ol><div class="note"><button class="btn">Load full history</button></div></section>';
+}
+function lanes(){
+  var total=294;
+  function blocks(a){return a.map(function(b){return '<i style="left:'+(b[0]/total*100)+'%;width:calc('+(b[1]/total*100)+'% - 2px)"></i>'}).join('')}
+  var L=[['running','agent','Agents working','1 h 41 min',[[0,39],[82,23],[151,25]]],['ci','ci','Tests and CI','1 h 26 min',[[39,28],[105,29],[176,29]]],['failed','failed','Sent back by review','32 min',[[67,15],[134,17]]],['done','done','Review that approved','14 min',[[205,15]]],['owner','owner','Waiting for you',dur(74),[[220,74]]]];
+  return '<div class="lanes" role="group" aria-label="Where the time went"><div class="row"><h3>Where 4 h 54 min went</h3><span class="meta">09:02 to 13:56</span></div>'+L.map(function(l){return '<div class="lane '+l[0]+'"><span>'+ic(l[1])+'<em>'+l[2]+', '+l[3]+'</em></span><div class="track">'+blocks(l[4])+'</div></div>'}).join('')+'</div>';
+}
+function facts(){return '<section class="panel" aria-label="Recorded facts"><div class="phead"><h2>Recorded facts</h2></div><dl class="facts"><dt>Last progress</dt><dd>'+dur(74)+' ago</dd><dt>Worker lease</dt><dd>None recorded</dd><dt>Worktree hold</dt><dd>None</dd><dt>Milestones</dt><dd>1 of 1 verified</dd><dt>CI (controller record)</dt><dd>Passed for head <code>a41c9e2</code></dd><dt>Review (controller record)</dt><dd>Approved for head <code>a41c9e2</code></dd><dt>Traceability</dt><dd>14 verified, 0 missing</dd></dl></section>'}
+function runView(size){
+  if(starting())return one(loading('the run'));
+  if(S.state==='empty')return one(emptyBox('No run to show','Start one with <code>apipe run</code>.',btn('tab','runs','Runs')));
+  if(S.state==='error')return one(errorBox('#'+S.run+' cannot be read','Journal record 41 is not valid. The other runs are not affected.'));
+  var r=RUNS.filter(function(x){return x[0]===S.run})[0];
+  if(!r){var n=NEED.concat(RUN).filter(function(x){return x.id===S.run})[0];r=[S.run,n?n.k:'running',n?n.t:'Example run','Feature','today','',0]}
+  if(r[0]!=='651'){
+    return one('<section class="panel" aria-label="Run '+r[0]+'"><div class="runhead"><div><h2>#'+r[0]+' '+esc(r[2])+'</h2><p class="meta">'+r[3]+' flow, started '+r[4]+'</p></div>'+st(r[1])+'</div><ol class="stations">'+[['process','Contract','done','Approved'],['agent','Worker',r[1]==='running'?'running':'done','Try 1'],['process','Tests',r[1]==='stalled'?'stalled':r[1]==='running'?'queued':'done','Runs the suite'],['process','CI',r[1]==='ci'?'ci':r[1]==='tooling'?'tooling':r[1]==='done'?'done':'queued','Required checks (controller record)'],['agent','Review',r[1]==='done'?'done':'queued','Independent verdict (controller record)'],['process','Merge decision',r[1]==='done'?'done':'queued','Checks all evidence']].map(function(x){return '<li><div class="n"><b>'+ic(x[0])+x[1]+'</b><span class="meta">'+x[0]+'</span>'+st(x[2],x[2]==='queued'?'Not reached':'')+'</div><p class="meta">'+x[3]+'</p></li>'}).join('')+'</ol></section>');
+  }
+  var head='<div class="runhead"><div><h2>#651 '+T651+'</h2><p class="meta">issue-651-run4, PR #743, started 09:02, Feature flow</p></div><div class="acts">'+btn('replay','','Replay the trail')+'<div class="seg" role="group" aria-label="Show as">'+[['graph','Graph'],['list','List']].map(function(x){return btn('set','view:'+x[0],x[1],'','aria-pressed="'+(S.view===x[0])+'"')}).join('')+'</div></div></div>';
+  var list='<ol class="stations">'+[['process','Contract','done','Approved, 14 tests'],['agent','Worker','done','Try 1, 39 min'],['process','Tests','done','Passed 3 times, 14 of 14'],['process','CI','done','Passed 3 times; 2 are for old heads (stale)'],['agent','Review','done','Changes requested 2 times, then approved'],['agent','Repair','done','2 of 2 used'],['process','Merge decision','owner','Current step. Not yet: pnpm not found']].map(function(x){return '<li><div class="n"><b>'+ic(x[0])+x[1]+'</b><span class="meta">'+x[0]+'</span>'+st(x[2])+'</div><p class="meta">'+x[3]+'</p></li>'}).join('')+'</ol>';
+  var p='<section class="panel" aria-label="Run 651">'+head+(S.view==='list'?list:canvas(true))+lanes()+'</section>';
+  if(size==='band')return '<div class="content" role="main">'+moveFull()+p+hist()+facts()+'</div>';
+  if(size==='wide')return '<div class="content" role="main"><div class="col">'+moveFull()+facts()+'</div><div class="col">'+p+'</div><div class="col">'+hist()+'</div></div>';
+  return '<div class="content" role="main"><div class="col">'+moveFull()+hist()+'</div><div class="col">'+p+facts()+'</div></div>';
+}
+
+/* ================= insights ================= */
+var MET={
+ escaped:['Defects let through',[['Worker',9],['Tooling',4],['Spec',3],['Review',2],['Tests',2],['CI',1],['Planner',1]]],
+ inter:['Times you stepped in',[['Tooling',7],['Spec',4],['Merge decision',3],['Worker',2],['Review',1]]]};
+var CASES=[['Unclosed fence hid the real HEAD line','#651','Review','An agent parsed the first matching line, not the fenced block.','Sent back, repaired'],['Tilde fence not seen as a fence','#651','Review','Only backtick fences were handled.','Sent back, repaired'],['A test asserted the old message','#779','Tests','The message changed and the test was not updated.','Repaired'],['Lockfile not committed','#823','CI','The dependency changed without its lock.','Sent back'],['Spec left the error code open','#812','Review','The requirement did not name the exit code.','Owner decision'],['Runner out of disk','#771','CI','CI did not run at all.','Rerun']];
+function casesFor(m,i){var n=MET[m][1][i][1];return Array.apply(null,Array(n)).map(function(_,k){return CASES[(k+i)%CASES.length]})}
+function insightsView(){
+  if(starting())return one(loading('insights'));
+  if(S.state==='empty')return one(emptyBox('Not enough runs yet','Insights need finished runs with recorded findings. There are none.'));
+  if(S.state==='error')return one(errorBox('The analysis failed','<code>apipe analytics</code> stopped with an error. The runs themselves are fine.'));
+  var full=S.state==='full'?14:1;
+  if(S.cas){var p=S.cas.split('.'),c=casesFor(p[0],+p[1])[+p[2]],stn_=MET[p[0]][1][+p[1]][0];
+    return one('<nav class="crumbs" aria-label="Path">'+btn('set','cas:','Insights')+btn('uncase','','Cases: '+stn_)+'<span>Case '+(+p[2]+1)+'</span></nav><section class="panel" aria-label="One case"><div class="head"><h2>'+c[0]+'</h2>'+btn('run',c[1].slice(1),'Open run '+c[1])+'</div><dl class="facts"><dt>What it was</dt><dd>'+c[3]+'</dd><dt>Where it was found</dt><dd>'+c[2]+'</dd><dt>Station that should have caught it</dt><dd>'+stn_+'</dd><dt>How it was resolved</dt><dd>'+c[4]+'</dd><dt>Source</dt><dd>Finding recorded by the pipeline (controller record)</dd></dl></section>')}
+  if(S.metric){var q=S.metric.split('.'),cs=casesFor(q[0],+q[1]);
+    return one('<nav class="crumbs" aria-label="Path">'+btn('set','metric:','Insights')+'<span>Cases: '+MET[q[0]][1][+q[1]][0]+'</span></nav><section class="panel" aria-label="Cases"><div class="head"><h2>'+MET[q[0]][0]+', '+MET[q[0]][1][+q[1]][0]+': '+cs.length+' cases</h2></div><div class="scrollx"><table class="tbl"><thead><tr><th>Case</th><th>Run</th><th>Found at</th><th>Resolved</th></tr></thead><tbody>'+cs.map(function(c,k){return '<tr><td>'+btn('case',S.metric+'.'+k,c[0],'tlink')+'</td><td>'+c[1]+'</td><td>'+c[2]+'</td><td class="meta">'+c[4]+'</td></tr>'}).join('')+'</tbody></table></div></section>')}
+  function bars(m){var max=MET[m][1][0][1];return '<section class="panel" aria-label="'+MET[m][0]+'"><div class="phead"><h2>'+MET[m][0]+'</h2><span class="meta">by station, 30 days</span></div>'+MET[m][1].map(function(x,i){return '<div class="bar-row"><span>'+x[0]+'</span><span class="bar-track" aria-hidden="true"><i style="width:'+(x[1]/max*100)+'%"></i></span>'+btn('metric',m+'.'+i,String(x[1]*full),'num','aria-label="'+x[0]+', '+x[1]*full+' cases. Show them"')+'</div>'}).join('')+'</section>'}
+  var pats='<section class="panel" aria-label="Patterns"><div class="phead"><h2>Patterns that repeat</h2><span class="meta">two or more cases</span></div><ul class="list">'+[['Fenced blocks are read line by line','Worker','escaped.0'],['The runner runs out of disk','Tooling','inter.0'],['Exit codes are left open in the spec','Spec','escaped.2']].map(function(x){var k=x[2].split('.');return '<li><span class="t">'+x[0]+'</span>'+btn('metric',x[2],MET[k[0]][1][+k[1]][1]*full+' cases','num')+'<span class="m">Station: '+x[1]+'</span></li>'}).join('')+'</ul></section>';
+  return one('<div class="set">'+bars('escaped')+bars('inter')+pats+'</div><p class="meta">Choose a number to see its cases. A bad output is a station defect: fix the station.</p>');
+}
+
+/* ================= settings ================= */
+function sw(key,label){return '<button class="switch" role="switch" aria-checked="'+UI.set[key]+'" aria-label="'+label+'" data-a="sw" data-x="'+key+'">'+(UI.set[key]?'On':'Off')+'</button>'}
+function srow(t,d,ctl){return '<div class="srow"><div><b>'+t+'</b><p class="meta">'+d+'</p></div>'+ctl+'</div>'}
+function box(title,inner){return '<section class="panel" aria-label="'+title+'"><div class="phead"><h2>'+title+'</h2></div>'+inner+'</section>'}
+function settingsView(){
+  if(starting())return one(loading('settings'));
+  var err=S.state==='error'?errorBox('The pipeline file cannot be read','<code>.apipe/pipeline.yaml</code>: <code>release.enabled</code> must be true or false. Merging stays off until it is fixed.'):'';
+  var files=['.apipe/pipeline.yaml','.apipe/flows/**','.github/workflows/**','.claude/settings.json','.claude/agents/**','.mcp.json'];
+  if(S.state==='full')for(var i=1;i<=18;i++)files.push('services/example-'+i+'/deploy/**');
+  var empty=S.state==='empty';
+  var a=box('Pipeline',srow('WSL distro',empty?'None chosen. Choose where the pipeline runs.':'Where the controller and its journal live.','<select aria-label="WSL distro" style="width:220px">'+(empty?'<option>Choose a distro</option>':'')+'<option>Ubuntu-24.04</option><option>pipeline-runner</option></select>')+srow('Repository',empty?'None chosen.':'example-owner/example-repo, inside the distro','<button class="btn">'+(empty?'Choose repository':'Change')+'</button>'));
+  var b=box('Merging',srow('Auto-merge',(S.state==='error'?'Unknown.':'Off.')+' The app only shows this. You change it in the file.','<span class="badge">'+ic('lock')+(S.state==='error'?'Unknown':'Off')+'</span>')+'<div class="srow"><pre class="file">release:\n  enabled: false   # .apipe/pipeline.yaml</pre></div><div class="srow"><div><b>Left to you: '+(empty?0:files.length)+' paths</b><p class="meta">A change to these waits for you. No flow and no switch here can turn that off.</p>'+(empty?'':'<ul style="max-height:168px;overflow:auto" tabindex="0" aria-label="Files left to you">'+files.map(function(x){return '<li><code>'+x+'</code></li>'}).join('')+'</ul>')+'</div></div>');
+  var c=box('Window and Windows',srow('Notifications','When a run starts needing you. Never for running or finished work.',sw('notify','Notifications'))+srow('Small window always on top','380 by 640.',sw('top','Small window always on top'))+srow('Start with Windows','Starts in the tray.',sw('start','Start with Windows'))+srow('Theme','System follows Windows.','<div class="seg" role="group" aria-label="Theme">'+[['system','System'],['dark','Dark'],['light','Light']].map(function(x){return btn('theme',x[0],x[1],'','aria-pressed="'+(S.theme===x[0])+'"')}).join('')+'</div>')+srow('Keyboard','<kbd>1</kbd> to <kbd>6</kbd> tabs, <kbd>D</kbd> desk, <kbd>Ctrl K</kbd> commands',btn('dlg','help','All keys')));
+  var d=box('Version',srow('agentic-pipeline 0.5.0 (example)',down()?'Cannot check while disconnected.':S.pop==='checking'?'Checking for an update.':S.pop==='checked'?'This is the newest version.':'Not checked in this session.',btn('update','','Check for update','btn',down()||S.pop==='checking'?'disabled':''))+(S.pop==='checking'?'<div class="srow"><div class="skeleton" role="progressbar" aria-label="Checking"><i></i></div></div>':''));
+  return one(err+'<div class="set">'+a+b+c+d+'</div>');
+}
+
+/* ================= overlays ================= */
+function commands(){
+  var c=TABS.map(function(t,i){return ['Go to '+t[1],String(i+1),'tab',t[0]]});
+  c.push(['Open the desk','D','desk','']);
+  FLOWS.forEach(function(f){c.push(['Edit flow: '+f.name,'','open',f.id])});
+  RUNS.slice(0,7).forEach(function(r){c.push(['Open run #'+r[0]+' '+r[2],'','run',r[0]])});
+  c.push(['New blank flow','','blank',''],['Show keys','?','dlg','help']);
+  return c.filter(function(x){return x[0].toLowerCase().indexOf(UI.cmd.toLowerCase())>=0});
+}
+function cmdItems(){var l=commands();if(!l.length)return '<p class="meta">Nothing matches.</p>';return l.map(function(x,i){return '<button role="option" data-a="cmd" data-x="'+i+'" aria-selected="'+(i===UI.cmdAt)+'"><span>'+esc(x[0])+'</span>'+(x[1]?'<kbd>'+x[1]+'</kbd>':'')+'</button>'}).join('')}
+function dialog(){
+  if(!S.dlg)return '';
+  var f=flow(S.ed)||flow('backend'),t,body,foot=btn('closedlg','','Close');
+  if(S.dlg==='cmd')return '<div class="scrim" data-a="closedlg"></div><div class="dialog" role="dialog" aria-modal="true" aria-label="Commands"><div class="dbody"><input type="text" id="cmdin" role="combobox" aria-expanded="true" aria-controls="cmds" aria-label="Type a command" placeholder="Type a command or a run number" value="'+esc(UI.cmd)+'" autocomplete="off"><div class="cmds" id="cmds" role="listbox">'+cmdItems()+'</div></div></div>';
+  if(S.dlg==='help'){t='Keys';body=[['1 to 6','Floor, Queue, Flows, Runs, Insights, Settings'],['D','Your desk'],['Ctrl K','Command palette'],['Esc','Close, or cancel connecting'],['Tab, Enter','Everything on the canvas. On an outcome: Enter, arrows to the station, Enter'],['Shift + arrows','Move the chosen station'],['Delete','Remove the chosen station in a draft']].map(function(k){return '<div class="row"><kbd>'+k[0]+'</kbd><span>'+k[1]+'</span></div>'}).join('')}
+  else if(S.dlg==='diff'){t='Difference to the published flow';body=f.draft?diffHtml(f):'<p>There is no draft.</p>';foot+=btn('dlg','publish','Publish','btn primary')}
+  else{
+    var F=f.draft,errs=F?validate(F):[],w=F?warnings(F):[];t='Publish '+f.name+' v'+(f.v+1);
+    body=(errs.length?'<div class="alert">'+st('failed','Cannot be published: '+errs.length+' missing')+'<div class="acts">'+errs.map(function(e){return btn('fix',e.s,esc(e.m),'btn','style="white-space:normal;text-align:left"')}).join('')+'</div></div>':'<p>'+st('done','Nothing is missing')+'</p>')+
+      w.map(function(x){return '<div class="plain">'+ic('owner')+'<p><b>'+x+'</b> You may publish it like this.</p></div>'}).join('')+
+      '<p class="lock">'+ic('lock')+'Stays whatever you draw: safety checks, the exact commit, your say over changes to the line, the GitHub branch rules.</p>'+(F?diffHtml(f):'')+'<p class="meta">Publishing signs this text with your key. Runs that already started keep their version.</p>';
+    foot=btn('closedlg','','Not now')+btn('publish','','Sign and publish','btn primary',errs.length||!F?'disabled':'');
+  }
+  return '<div class="scrim" data-a="closedlg"></div><div class="dialog" role="dialog" aria-modal="true" aria-label="'+esc(t)+'"><div class="head"><h2>'+esc(t)+'</h2></div><div class="dbody">'+body+'</div><div class="dfoot">'+foot+'</div></div>';
+}
+function deskSheet(){return S.desk?'<div class="scrim" data-a="closedesk"></div><aside class="sheet" role="dialog" aria-modal="true" aria-label="Your desk">'+btn('closedesk','','Close (Esc)')+deskPanel()+'</aside>':''}
+
+/* ================= chrome ================= */
+function cap(){return '<div class="cap"><button aria-label="Minimise"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button><button aria-label="Maximise"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg></button><button class="close" aria-label="Close to tray"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0 0 10"/></svg></button></div>'}
+function titlebar(){
+  var n=need().length,q=qCount();
+  var conn=down()?['bad','stalled','Disconnected']:starting()?['','queued','Starting WSL']:['','done','Live, 13:56'];
+  var tabs=TABS.map(function(t){return '<button data-a="tab" data-x="'+t[0]+'"'+(S.tab===t[0]?' aria-current="page"':'')+'>'+t[1]+(t[0]==='queue'&&q?'<span class="n">'+q+'</span>':'')+'</button>'}).join('');
+  if(S.run)tabs+='<button class="run" data-a="tab" data-x="run"'+(S.tab==='run'?' aria-current="page"':'')+' aria-label="Open run '+S.run+'">#'+S.run+'</button>';
+  return '<header class="tbar"><div class="brand" data-tauri-drag-region>'+ic('logo')+'<span class="wideonly">agentic-pipeline</span></div><nav class="tabs" aria-label="Screens">'+tabs+'</nav><div class="drag" data-tauri-drag-region></div><button class="deskbtn'+(n?' on':'')+'" data-a="desk" aria-label="Your desk, '+(starting()?'not known yet':n+' need you')+'">'+ic('owner')+(starting()?'?':n)+'</button>'+btn('dlg','cmd',ic('search'),'tool','aria-label="Commands, Ctrl K" title="Commands (Ctrl K)"')+'<div class="conn '+conn[0]+'" role="img" aria-label="'+conn[2]+'" title="'+conn[2]+'">'+ic(conn[1])+'<span class="wideonly">'+conn[2]+'</span></div><button class="proto-btn" data-a="proto" aria-label="Prototype menu" aria-expanded="'+(S.proto==='1')+'">Proto</button>'+btn('small','',ic('pin'),'tool','aria-label="Open the small window" title="Small window, on top"')+cap()+'</header>';
+}
+function protoPanel(){
+  if(S.proto!=='1')return '';
+  function g(t,k,a){return '<div role="group" aria-label="'+t+'"><b>'+t+'</b>'+a.map(function(x){return btn(k==='theme'?'theme':'set',k==='theme'?x[0]:k+':'+x[0],x[1],'','aria-pressed="'+(S[k]===x[0])+'"')}).join('')+'</div>'}
+  return '<div class="proto">'+g('State of the open tab','state',[['normal','Normal'],['empty','Empty'],['loading','Loading'],['down','Disconnected'],['error','Error'],['full','Very full'],['one','One run']])+g('Theme','theme',[['system','System'],['dark','Dark'],['light','Light']])+'<div>'+btn('reset','','Reset flows and guide','')+btn('guidego','','Start the build guide','')+btn('checkrun','layout','Check layout','')+btn('checkrun','contrast','Check contrast','')+'</div><p><b>All data here is made up as an example.</b> Run numbers, titles, counts, times and flows are not real records.</p></div>';
+}
+function miniWindow(){
+  var n=need(),r=running();
+  function job(x,k,why){return '<li>'+btn('run',x.id,'<span><b>#'+x.id+'</b> '+x.t+'</span>'+st(k)+'<span class="meta">'+why+'</span>','btn','style="display:grid;justify-items:start;white-space:normal;text-align:left;width:100%;padding:8px 12px"')+'</li>'}
+  return '<div class="app"><header class="tbar"><div class="brand" style="flex:1">'+ic(n.length?'owner':'logo')+(starting()?'Starting':n.length?n.length+' need you':'Nothing needs you')+'</div>'+btn('small','','Main','tool')+cap()+'</header><div class="content one" role="main">'+(down()?errorBox('Disconnected from WSL','Data from 13:42.'):'')+(starting()?loading('runs'):'')+(n.length?'<section class="panel desk on"><div class="dh"><h2>Needs you</h2><h2>'+n.length+'</h2></div><ul>'+n.map(function(x){return job(x,x.k,x.act)}).join('')+'</ul></section>':'')+(r.length?'<section class="panel"><div class="phead"><h2>Running</h2></div><ul>'+r.map(function(x){return job(x,x.k,x.m)}).join('')+'</ul></section>':'')+(qCount()?btn('tab','queue','Queue '+qCount()+', next #826'):'')+'</div></div>';
+}
+
+/* ================= render ================= */
+function sizeClass(){var w=innerWidth;return w<560?'small':w<1260?'band':w<1600?'side':'wide'}
+function focusKey(e){if(!e||e===document.body)return '';return e.tagName+'|'+(e.id||'')+'|'+(e.getAttribute('data-a')||'')+'|'+(e.getAttribute('data-x')||'')+'|'+(e.getAttribute('data-f')||'')+'|'+(e.getAttribute('value')||'')}
+function findKey(k){return k&&$$('#root button,#root input,#root select,#root textarea').filter(function(e){return focusKey(e)===k})[0]}
+function render(focus){
+  var size=sizeClass(),root=document.documentElement;
+  if(S.theme==='system')root.removeAttribute('data-theme');else root.setAttribute('data-theme',S.theme);
+  var key=focus||focusKey(document.activeElement);
+  var keep=$$('.col,.content,.proto,.edcanvas,.side-panel,.sheet,.dbody,.canvas-wrap').map(function(e){return [e.className,e.scrollTop,e.scrollLeft]});
+  var cls='app '+size+(down()?' still':'')+(document.hidden?' paused':'');
+  var banner=down()?'<div class="banner" role="alert">'+ic('stalled')+'<p><b>Disconnected from WSL.</b> You see data from 13:42, 14 min old. Trying again every 5 seconds.</p><button class="btn">Retry now</button></div>':'';
+  var body;
+  if(size==='small'||S.small)body=miniWindow();
+  else{
+    var v=S.tab==='floor'?'<div class="content" role="main">'+floorView(size)+'</div>':S.tab==='queue'?queueView():S.tab==='flows'?flowsView(size):S.tab==='runs'?runsView():S.tab==='insights'?insightsView():S.tab==='settings'?settingsView():runView(size);
+    body='<div class="'+cls+'">'+titlebar()+banner+v+'</div>';
+  }
+  $('#root').innerHTML=body+deskSheet()+dialog()+protoPanel()+'<p class="sr" role="status" aria-live="polite">'+(need().length?need().length+' runs need you.':'')+'</p>';
+  var now=$$('.col,.content,.proto,.edcanvas,.side-panel,.sheet,.dbody,.canvas-wrap');
+  now.forEach(function(e,i){if(keep[i]&&keep[i][0]===e.className){e.scrollTop=keep[i][1];e.scrollLeft=keep[i][2]}});
+  var names={floor:'Floor',queue:'Queue',flows:'Flows',runs:'Runs',insights:'Insights',settings:'Settings',run:'Run '+S.run};
+  document.title=(down()?'Disconnected':need().length?'Waiting for you: #651':'Nothing needs you')+' - '+names[S.tab]+' - agentic-pipeline';
+  fit();
+  var f=findKey(key);if(f&&!f.disabled)f.focus({preventScroll:true});
+}
+/* the Floor canvas is never scaled below 1 */
+function fit(){
+  $$('[data-canvas]').forEach(function(w){
+    var k=Math.max(1,Math.min(1.35,w.clientWidth/908));
+    $('.canvas',w).style.transform='scale('+k+')';
+    var s=$('.sizer',w);s.style.width=908*k+'px';s.style.height=398*k+'px';
+  });
+}
+/* the stations an arrow may lead to, left to right, then top to bottom */
+function targets(){
+  if(!UI.connect)return [];
+  return $$('.eg [data-a=node]').filter(function(b){return b.dataset.x!==UI.connect.s}).sort(function(a,b){var x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left-y.left||x.top-y.top});
+}
+function reveal(id){var n=$('[data-node="'+id+'"]');if(n)n.scrollIntoView({block:'nearest',inline:'nearest'})}
+
+/* ================= actions ================= */
+function go(tab){S.tab=tab;S.pop='';S.desk='';S.dlg='';S.sel='';UI.connect=null;UI.dry=null;if(tab==='flows')S.ed=''}
+function openFlow(id,ver){S.tab='flows';S.ed=id;var f=flow(id);S.ver=ver||(f.draft?'draft':'pub');S.sel='';S.dlg='';S.view='graph';UI.connect=null;UI.dry=null}
+function mkdraft(){var f=flow(S.ed);if(!f.draft){f.draft=clone(f.pub);delete f.by}S.ver='draft'}
+function freeCell(F,c,r){while(F.st.some(function(s){return s.c===c&&s.r===r})){r++;if(r>2){r=0;c++}}return [c,r]}
+var seq=0;
+function addStation(type){
+  var F=curF(),sel=byId(F,S.sel),c=sel?sel.c+1:2,r=sel?sel.r:0,id=type+'_'+(++seq);
+  if(!F.st.length){c=0;r=0}
+  var cell=freeCell(F,c,r),s;
+  if(type==='end')s=end(id,'Stop',cell[0],cell[1]);
+  else{
+    var name={agent:'New agent',review:'Review 2',script:'New script',ci:'CI',question:'Ask me',wait:'Wait',merge:'Merge',flow:'Sub-flow'}[type];
+    s=stn(id,type,name,cell[0],cell[1],OUTS[type].map(function(o){return [o,'']}),{fresh:true});
+  }
+  F.st.push(s);if(!F.start)F.start=id;S.sel=id;S.view='graph';
+  render();reveal(id);var i=$('.side-panel input[data-f=t]');if(i){i.focus({preventScroll:true});i.select()}
+}
+function move(dir){
+  var F=curF(),s=byId(F,S.sel);if(!s||!isDraft())return;
+  var c=s.c+(dir==='left'?-1:dir==='right'?1:0),r=s.r+(dir==='up'?-1:dir==='down'?1:0);
+  if(c<0||r<0||r>3)return;
+  var o=F.st.filter(function(x){return x.c===c&&x.r===r})[0];if(o){o.c=s.c;o.r=s.r}
+  s.c=c;s.r=r;render();reveal(s.id);
+}
+function remove(id){
+  var F=curF();F.st=F.st.filter(function(s){return s.id!==id});
+  F.st.forEach(function(s){s.out.forEach(function(o){if(o[1]===id)o[1]=''});if(s.tf===id)s.tf='';if(s.un===id)s.un=''});
+  if(F.start===id)F.start=F.st[0]?F.st[0].id:'';
+  S.sel='';render();
+}
+function connectTo(id){
+  var F=curF(),c=UI.connect,s=byId(F,c.s);
+  if(id===c.s)return;
+  s.out[c.i][1]=id;UI.connect=null;
+  render('BUTTON||port|'+c.s+':'+c.i+'||');
+  var key=s.id+'/'+s.out[c.i][0];travel($('path[data-key="'+key+'"]'),$('.eg'),$('[data-node="'+id+'"]'));
+}
+var A={
+  tab:function(x){go(x);render()},
+  run:function(x){go('run');S.run=x;S.view='graph';render()},
+  desk:function(){S.desk=S.desk?'':'1';render(S.desk?'BUTTON||closedesk|||':'BUTTON||desk|||')},
+  closedesk:function(){S.desk='';render('BUTTON||desk|||')},
+  small:function(){S.small=S.small?'':'1';render()},
+  proto:function(){S.proto=S.proto==='1'?'0':'1';render()},
+  set:function(x){var i=x.indexOf(':');S[x.slice(0,i)]=x.slice(i+1);if(x.slice(0,i)==='state'){S.pop='';S.cas='';S.metric='';UI.connect=null;UI.dry=null}render()},
+  theme:function(x){S.theme=x;render()},
+  sw:function(x){UI.set[x]=!UI.set[x];render()},
+  pop:function(x){S.pop=S.pop===x?'':x;render()},
+  handoff:function(){travel(document.getElementById('e1'),$('.canvas'),$('[data-st=worker]'))},
+  replay:function(){if(S.view!=='graph'){S.view='graph';render()}replay()},
+  open:function(x){openFlow(x);render('BUTTON||back|||')},
+  back:function(){go('flows');render()},
+  blank:function(){var f=flow('blank');if(!f){f={id:'blank',name:'New flow',desc:'Your own.',v:0,pub:null,draft:{start:'',st:[]}};FLOWS.push(f)}openFlow('blank','draft');S.state='normal';render()},
+  mkdraft:function(){mkdraft();render('BUTTON||dlg|publish||')},
+  discard:function(){var f=flow(S.ed);if(f.pub){f.draft=null;S.ver='pub'}else{FLOWS.splice(FLOWS.indexOf(f),1);S.ed=''}S.sel='';render()},
+  node:function(x){if(UI.connect&&UI.connect.s!==x)return connectTo(x);S.sel=x;render();reveal(x)},
+  port:function(x){var p=x.split(':');UI.connect=(UI.connect&&UI.connect.s===p[0]&&UI.connect.i===+p[1])?null:{s:p[0],i:+p[1]};S.sel='';render();if(UI.connect&&UI.kbd){var t=targets()[0];if(t)t.focus()}},
+  cancel:function(){UI.connect=null;render()},
+  unlink:function(){var c=UI.connect;byId(curF(),c.s).out[c.i][1]='';UI.connect=null;render()},
+  close:function(){var id=S.sel;S.sel='';render('BUTTON||node|'+id+'||')},
+  add:function(x){addStation(x)},
+  del:function(x){remove(x)},
+  move:function(x){move(x)},
+  rmin:function(x){byId(curF(),S.sel).in.splice(+x,1);render()},
+  addout:function(){var v=$('#newout').value.trim().toLowerCase();if(v){byId(curF(),S.sel).out.push([v,'']);render()}},
+  fix:function(x){S.dlg='';S.sel=x;S.view='graph';render();reveal(x);var e=$('.side-panel select[data-f=target]');if(e)e.focus({preventScroll:true})},
+  guide:function(){UI.guide=!UI.guide;render()},
+  drystart:function(){var F=curF();UI.dry={cur:F.start,log:['start: '+byId(F,F.start).t],path:[],seen:{},visits:{},tries:{},stop:''};S.sel='';UI.connect=null;S.view='graph';render();var b=$('.drybar [data-a=dry]');if(b)b.focus();reveal(F.start)},
+  dry:function(x){dryStep(x);var b=$('.drybar [data-a=dry]')||$('.drybar [data-a=dryend]');if(b)b.focus({preventScroll:true});reveal(UI.dry.cur)},
+  dryend:function(){UI.dry=null;render('BUTTON||drystart|||')},
+  dlg:function(x){UI.opener=focusKey(document.activeElement);S.dlg=x;S.proto='0';if(x==='cmd'){UI.cmd='';UI.cmdAt=0}if((x==='diff'||x==='publish')&&flow(S.ed)&&flow(S.ed).draft)UI.sawDiff=true;render();var f=x==='cmd'?$('#cmdin'):$('.dialog .dfoot button');if(f)f.focus()},
+  closedlg:function(){S.dlg='';render(UI.opener)},
+  publish:function(){var f=flow(S.ed);f.pub=f.draft;f.draft=null;f.v++;delete f.by;f.pub.st.forEach(function(s){delete s.fresh});S.ver='pub';S.dlg='';UI.dry=null;S.sel='';if(f.id==='bug')UI.published=true;render('BUTTON||back|||')},
+  cmd:function(x){var c=commands()[+x];if(!c)return;S.dlg='';A[c[2]](c[3])},
+  compare:function(){S.pop='compare';render('BUTTON||uncompare|||')},
+  uncompare:function(){S.pop='';render()},
+  clearf:function(){UI.fState='all';UI.fFlow='all';UI.fText='';render()},
+  metric:function(x){S.metric=x;S.cas='';render('BUTTON||set|metric:||')},
+  case:function(x){S.cas=x;render('BUTTON||uncase|||')},
+  uncase:function(){S.cas='';render()},
+  update:function(){S.pop='checking';render();setTimeout(function(){if(S.pop==='checking'){S.pop='checked';render()}},1500)},
+  reset:function(){FLOWS=freshFlows();UI.dryDone=UI.sawDiff=UI.published=false;S.ed='';S.sel='';render()},
+  guidego:function(){A.reset();S.proto='0';S.state='normal';openFlow('bug','pub');UI.guide=false;render('BUTTON||mkdraft|||')},
+  checkrun:function(x){S.proto='0';x==='contrast'?report(contrast()):check()}
+};
+document.addEventListener('click',function(e){
+  if(dragged){dragged=false;return}
+  var t=e.target.closest('[data-a]');
+  UI.kbd=e.detail===0;
+  if(t&&!t.disabled&&A[t.dataset.a]){A[t.dataset.a](t.dataset.x);return}
+  if(S.pop&&S.pop!=='compare'&&S.pop!=='checking'&&!e.target.closest('[role=dialog]')&&!e.target.closest('button')){S.pop='';render()}
+});
+document.addEventListener('change',function(e){
+  var t=e.target,f=t.dataset.f;if(!f)return;
+  if(f==='fState'||f==='fFlow'){UI[f]=t.value;return render()}
+  if(f==='cmp'){var c=cmpIds().filter(function(x){return x!==t.value});if(t.checked)c.push(t.value);S.cmp=c.slice(-2).join(',');return render()}
+  if(f==='fText'||f==='t'||f==='cmd'||f==='task')return;
+  var F=curF();if(!F)return;
+  if(f==='target'||f==='tf'||f==='un'){
+    var p=t.dataset.x.split(':'),s0=byId(F,p[0]);
+    if(f==='target')s0.out[+p[1]][1]=t.value;else s0[f]=t.value;
+    return render();
+  }
+  var s=byId(F,S.sel);if(!s)return;
+  if(f==='role')s.role=t.value;
+  if(f==='kind'){s.k=t.value;s.type=t.value==='agent'?'agent':'script';if(t.value==='agent'&&!s.role)s.role='backend-worker'}
+  if(f==='type'){s.type=t.value;s.out=OUTS[t.value].map(function(o){return [o,'']})}
+  if(f==='addin'&&t.value)s.in.push(t.value);
+  if(f==='rep'){s.rep=t.checked;if(!s.rep)s.retry.max=0}
+  if(f==='vmax')s.visits.max=+t.value;
+  if(f==='vthen')s.visits.then=t.value;
+  if(f==='rmax'){s.retry.max=+t.value;if(s.retry.max&&!s.retry.on.length)s.retry.on=['tooling failed']}
+  if(f==='rthen')s.retry.then=t.value;
+  if(f==='ron')s.retry.on=t.checked?s.retry.on.concat(t.value):s.retry.on.filter(function(x){return x!==t.value});
+  if(f==='tl')s.tl=t.value;
+  render();
+});
+/* typing updates the model at once; the canvas redraws when the field is left by Enter or the next action */
+document.addEventListener('input',function(e){
+  var t=e.target,f=t.dataset.f;
+  if(t.id==='cmdin'){UI.cmd=t.value;UI.cmdAt=0;$('#cmds').innerHTML=cmdItems();return}
+  if(f==='fText'){UI.fText=t.value;var p=t.selectionStart;render('INPUT|ftext|||fText|');var n=$('#ftext');if(n){n.value=UI.fText;n.setSelectionRange(p,p)}return}
+  if(f!=='t'&&f!=='cmd'&&f!=='task')return;
+  var s=byId(curF(),S.sel);if(!s)return;
+  s[f]=t.value;
+  if(f==='t'){var b=$('[data-node="'+s.id+'"] .sn-h b');if(b)b.textContent=t.value}
+  clearTimeout(typed);
+  typed=setTimeout(function(){
+    var a=document.activeElement;if(!a||a.dataset.f!==f)return;
+    var p=a.selectionStart,q=a.selectionEnd;render();
+    var n=$('.side-panel [data-f='+f+']');if(n){n.focus({preventScroll:true});n.setSelectionRange(p,q)}
+  },500);
+});
+var typed=0;
+document.addEventListener('keydown',function(e){
+  var tag=(e.target.tagName||''),typing=tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT';
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();return A.dlg('cmd')}
+  if(S.dlg==='cmd'){
+    var n=commands().length;
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();UI.cmdAt=(UI.cmdAt+(e.key==='ArrowDown'?1:n-1))%Math.max(n,1);$('#cmds').innerHTML=cmdItems();var a=$('#cmds [aria-selected=true]');if(a)a.scrollIntoView({block:'nearest'});return}
+    if(e.key==='Enter'){e.preventDefault();return A.cmd(UI.cmdAt)}
+  }
+  if(e.key==='Escape'){
+    if(S.dlg)return A.closedlg();
+    if(S.desk)return A.closedesk();
+    if(S.proto==='1'){S.proto='0';return render()}
+    if(UI.connect)return A.cancel();
+    if(S.pop){S.pop='';return render()}
+    if(S.sel)return A.close();
+    if(UI.dry)return A.dryend();
+    return;
+  }
+  if(e.key==='Tab'&&(S.dlg||S.desk)){
+    var f=$$('.dialog button,.dialog input,.dialog [tabindex],.sheet button').filter(function(x){return !x.disabled});
+    if(!f.length)return;var i=f.indexOf(document.activeElement);
+    if(i<0||(!e.shiftKey&&i===f.length-1)){e.preventDefault();f[0].focus()}else if(e.shiftKey&&i===0){e.preventDefault();f[f.length-1].focus()}
+    return;
+  }
+  if(typing){
+    if(e.key==='Enter'&&tag==='INPUT'){if(e.target.id==='newout')A.addout();else if(e.target.dataset.f==='t'||e.target.dataset.f==='cmd')render()}
+    return;
+  }
+  if(e.ctrlKey||e.altKey||e.metaKey||S.dlg)return;
+  if(UI.connect&&/^Arrow/.test(e.key)){
+    e.preventDefault();var l=targets(),at=l.indexOf(document.activeElement),step=e.key==='ArrowRight'||e.key==='ArrowDown'?1:-1;
+    var next=l[(at+step+l.length)%l.length];next.focus();next.scrollIntoView({block:'nearest',inline:'nearest'});return;
+  }
+  if(S.ed&&S.sel&&e.shiftKey&&/^Arrow/.test(e.key)){e.preventDefault();return move(e.key.slice(5).toLowerCase())}
+  if(e.key==='Delete'&&S.ed&&S.sel&&isDraft())return remove(S.sel);
+  if(/^[1-6]$/.test(e.key)){go(TABS[+e.key-1][0]);return render('BUTTON||tab|'+S.tab+'||')}
+  if(e.key.toLowerCase()==='d')return A.desk();
+  if(e.key==='?')return A.dlg('help');
+});
+/* drag a station by its title to another grid cell */
+var drag=null,dragged=false;
+document.addEventListener('pointerdown',function(e){var h=e.target.closest('[data-drag]');if(h&&isDraft()&&!UI.connect)drag={id:h.dataset.drag,x:e.clientX,y:e.clientY}});
+document.addEventListener('pointerup',function(e){
+  if(!drag)return;var d=drag;drag=null;
+  var dc=Math.round((e.clientX-d.x)/COL),dr=Math.round((e.clientY-d.y)/220);
+  if(!dc&&!dr)return;
+  var F=curF(),s=byId(F,d.id),c=Math.max(0,s.c+dc),r=Math.max(0,Math.min(3,s.r+dr));
+  var o=F.st.filter(function(x){return x.c===c&&x.r===r})[0];if(o){o.c=s.c;o.r=s.r}
+  s.c=c;s.r=r;dragged=true;render();setTimeout(function(){dragged=false},0);
+});
+document.addEventListener('visibilitychange',function(){var a=$('.app');if(a)a.classList.toggle('paused',document.hidden)});
+addEventListener('resize',function(){if(!$('#report'))render()});
+
+/* ================= self check (design tool, not part of the product) ================= */
+function rect(e){return e.getBoundingClientRect()}
+function hit(a,b){return a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1}
+function label(e){return e.tagName.toLowerCase()+'.'+String(e.getAttribute('class')||'').split(' ').join('.')+' "'+(e.textContent||'').trim().slice(0,30)+'"'}
+function measure(){
+  var out=[],seen={};
+  function add(x){if(!seen[x]){seen[x]=1;out.push(x)}}
+  $$('#root *').forEach(function(e){
+    if(e.closest('svg')||e.closest('.sr'))return;
+    var r=rect(e);if(!r.width)return;
+    var cs=getComputedStyle(e);
+    if([].some.call(e.childNodes,function(n){return n.nodeType===3&&n.textContent.trim()})&&parseFloat(cs.fontSize)<13)add('small text '+cs.fontSize+': '+label(e));
+    if(e.tagName==='BUTTON'&&(r.height<43.5||r.width<43.5)&&!e.closest('.cap'))add('target '+Math.round(r.width)+'x'+Math.round(r.height)+': '+label(e));
+    var scroller=e.closest('.canvas-wrap,.edcanvas,.scrollx,.diff,pre');
+    if(!scroller&&cs.display!=='inline'&&e.clientWidth&&e.scrollWidth>e.clientWidth+1&&cs.overflowX!=='auto'&&!/skeleton|canvas|sizer|eg/.test(e.className)&&e.tagName!=='SELECT'&&e.tagName!=='INPUT'&&e.tagName!=='TEXTAREA')add('wider than box by '+(e.scrollWidth-e.clientWidth)+': '+label(e));
+    if(r.right>innerWidth+1&&!scroller)add('off screen right: '+label(e));
+    if(e.classList.contains('node')&&e.scrollHeight>e.clientHeight+1)add('node content too tall: '+label(e));
+  });
+  $$('.sn').forEach(function(n){var h=rect(n).height,sum=0;[].forEach.call(n.children,function(c){sum+=rect(c).height});if(sum>h+1)add('station content taller than its box by '+Math.round(sum-h)+': '+label(n))});
+  $$('#root .eg').forEach(function(g){
+    var boxes=$$('.sn,.sn-end',g),m=$('svg',g).getScreenCTM();
+    boxes.forEach(function(a,i){boxes.slice(i+1).forEach(function(b){if(hit(rect(a),rect(b)))add('stations overlap: '+label(a)+' / '+label(b))})});
+    $$('path.e',g).forEach(function(p){
+      var len=p.getTotalLength();
+      for(var d=6;d<len-6;d+=5){var q=p.getPointAtLength(d),x=q.x*m.a+m.e,y=q.y*m.d+m.f;
+        boxes.forEach(function(b){var r=rect(b);if(x>r.left+3&&x<r.right-3&&y>r.top+3&&y<r.bottom-3)add('arrow '+p.getAttribute('data-key')+' crosses '+b.getAttribute('data-node'))})}
+    });
+  });
+  $$('#root [data-canvas]').forEach(function(w){
+    if(w.scrollWidth>w.clientWidth+1)add('floor canvas pans by '+(w.scrollWidth-w.clientWidth));
+    var labels=$$('.el',w),boxes=$$('.node,.end',w),m=$('.canvas>svg',w).getScreenCTM();
+    labels.forEach(function(l,i){boxes.forEach(function(b){if(hit(rect(l),rect(b)))add('label on node: '+l.textContent)});labels.slice(i+1).forEach(function(k){if(hit(rect(l),rect(k)))add('labels overlap: '+l.textContent+' / '+k.textContent)})});
+    $$('path.e',w).forEach(function(p){var len=p.getTotalLength();for(var d=6;d<len-6;d+=4){var q=p.getPointAtLength(d),x=q.x*m.a+m.e,y=q.y*m.d+m.f;labels.concat(boxes).forEach(function(b){if(b.getAttribute('data-e')===p.id)return;var r=rect(b);if(x>r.left+2&&x<r.right-2&&y>r.top+2&&y<r.bottom-2)add('arrow '+p.id+' crosses '+b.textContent.slice(0,20))})}});
+  });
+  var tb=$('#root .tbar');if(tb&&tb.scrollWidth>tb.clientWidth+1)add('title bar overflows by '+(tb.scrollWidth-tb.clientWidth));
+  var ed=$('#root .edcanvas');if(ed)add('info editor canvas height '+Math.round(rect(ed).height));
+  $$('#root .col,#root .content').forEach(function(c){if(c.scrollHeight>c.clientHeight+1)add('info scrolls down by '+(c.scrollHeight-c.clientHeight))});
+  var anim=document.getAnimations().filter(function(a){return a.effect&&a.effect.getTiming().iterations===Infinity});
+  if(anim.length&&S.state!=='loading'&&S.pop!=='checking')add('ENDLESS ANIMATION without loading: '+anim.length);
+  return out;
+}
+function check(){
+  var keepS=JSON.stringify(S),keepF=JSON.stringify(FLOWS);
+  var lines=['viewport '+innerWidth+'x'+innerHeight];
+  function run(name,set,after){
+    Object.assign(S,DEF,{theme:JSON.parse(keepS).theme},set);UI.connect=null;UI.dry=null;FLOWS=freshFlows();
+    render();if(after){after();render()}
+    var m=measure();lines.push('## '+name+(m.length?'':' ok'));lines=lines.concat(m);
+  }
+  var states=['normal','empty','loading','down','error','full'];
+  ['floor','queue','flows','runs','insights','settings','run'].forEach(function(t){states.concat(t==='floor'?['one']:[]).forEach(function(s){run(t+' '+s,{tab:t,state:s})})});
+  ['feature','frontend','backend','bug','research'].forEach(function(f){run('editor '+f,{tab:'flows',ed:f,ver:f==='backend'?'draft':'pub'})});
+  ['empty','loading','down','error','full'].forEach(function(s){run('editor state '+s,{tab:'flows',ed:'backend',ver:'draft',state:s})});
+  run('editor draft inspector',{tab:'flows',ed:'backend',ver:'draft',sel:'merge'});
+  run('editor draft agent inspector',{tab:'flows',ed:'backend',ver:'draft',sel:'repair'});
+  run('editor list',{tab:'flows',ed:'backend',ver:'draft',view:'list'});
+  run('floor list',{tab:'floor',view:'list'});
+  run('floor research',{tab:'floor',flow:'research'});
+  run('publish dialog',{tab:'flows',ed:'backend',ver:'draft',dlg:'publish'});
+  run('palette',{dlg:'cmd'});
+  run('desk sheet',{tab:'queue',desk:'1'});
+  run('compare',{tab:'runs',cmp:'651,475',pop:'compare'});
+  run('cases',{tab:'insights',metric:'escaped.0'});
+  run('case',{tab:'insights',cas:'escaped.0.1'});
+  run('small window',{small:'1'});
+  Object.assign(S,JSON.parse(keepS));FLOWS=JSON.parse(keepF);render();
+  report(lines);
+}
+function lum(h){var n=parseInt(h.slice(1,7),16);return [n>>16,n>>8&255,n&255].map(function(v){v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)}).reduce(function(s,v,i){return s+v*[.2126,.7152,.0722][i]},0)}
+function ratio(a,b){var x=lum(a),y=lum(b);return ((Math.max(x,y)+.05)/(Math.min(x,y)+.05)).toFixed(2)}
+function contrast(){
+  var out=[],root=document.documentElement,keep=root.getAttribute('data-theme');
+  ['dark','light'].forEach(function(th){
+    root.setAttribute('data-theme',th);
+    var cs=getComputedStyle(root),v=function(n){return cs.getPropertyValue('--'+n).trim()};
+    out.push('== '+th+' ==');
+    out.push('draft text: surface '+ratio(v('draft'),v('surface'))+', bg '+ratio(v('draft'),v('bg'))+', draft tint '+ratio(v('draft'),v('draft-t'))+', raised '+ratio(v('draft'),v('raised')));
+    out.push('on draft tint: text '+ratio(v('text'),v('draft-t'))+', muted '+ratio(v('muted'),v('draft-t'))+', stalled '+ratio(v('stalled'),v('draft-t')));
+    out.push('diff: text on add '+ratio(v('text'),v('done-t'))+', text on remove '+ratio(v('text'),v('failed-t')));
+    out.push('editor: stalled on stalled tint '+ratio(v('stalled'),v('stalled-t'))+', muted on done tint '+ratio(v('muted'),v('done-t'))+', muted on raised '+ratio(v('muted'),v('raised')));
+    out.push('queue bay: muted on running tint '+ratio(v('muted'),v('running-t'))+', on ci tint '+ratio(v('muted'),v('ci-t'))+', on quiet tint '+ratio(v('muted'),v('quiet-t')));
+    out.push('non-text: draft frame on bg '+ratio(v('draft'),v('bg'))+', focus on bg '+ratio(v('focus'),v('bg'))+', bar (edge) on bg '+ratio(v('edge'),v('bg')));
+  });
+  if(keep)root.setAttribute('data-theme',keep);else root.removeAttribute('data-theme');
+  return out;
+}
+function report(lines){
+  var m=document.createElement('main');m.id='report';var pre=document.createElement('pre');pre.textContent=lines.join('\n');m.appendChild(pre);m.title='Click to close';
+  m.onclick=function(e){e.stopPropagation();m.remove();render()};document.body.appendChild(m);
+}
+
+function start(){
+  var old=$('#report');if(old)old.remove();
+  Object.assign(S,DEF);
+  location.hash.slice(1).split('&').forEach(function(p){var kv=p.split('=');if(kv[1]!==undefined&&kv[0] in S)S[kv[0]]=kv[1]});
+  render();
+  if(S.check)setTimeout(function(){S.check==='contrast'?report(contrast()):check()},50);
+}
+addEventListener('hashchange',start);
+start();
+})();
+</script>
+</body>
+</html>
