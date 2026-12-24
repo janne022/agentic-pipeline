@@ -8,12 +8,14 @@ covers:
   - src/agentic_pipeline/guard_hook.py
   - src/agentic_pipeline/guard_adapter.py
   - src/agentic_pipeline/guard_plugin.py
+  - src/agentic_pipeline/folder_links.py
 file_hashes:
+  - 11f734076066 src/agentic_pipeline/folder_links.py
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - ec3e995924ae src/agentic_pipeline/install_claude.py
-fingerprint: sha256:006bba37c471b6b44980bb78db530ba27a57e85d1e3175b1a64c77da2028a3da
+  - d7a1ec1381ab src/agentic_pipeline/install_claude.py
+fingerprint: sha256:bff5d06245d6aa6f388bc2bb2e2b1999bd03236d54757b76b3f3eceef9cce59e
 ---
 
 # Install the Claude Code mode on another repo
@@ -571,6 +573,44 @@ and `--dry-run`, when a target cannot be used. The message names the path.
   nearest one that exists) is. This covers the design files. A file or folder
   that needs no change may be read-only. Skill files follow "Your own skills"
   instead: they are kept and named.
+
+### Linked folders
+
+`apipe install claude` and `apipe init` do not write through a linked `.apipe` or
+`.github` folder into a place outside the repository you name. They stop with
+exit 2 before the first write, also with `--force` and `--dry-run`, when such a
+folder, or one they write in below it, is a symlink, a Windows junction or
+another name surrogate that:
+
+- leads outside the target, also a dangling one (the message names the link and
+  where it leads);
+- leads nowhere (dangling, a loop, or a kind Python cannot follow).
+
+Remove the link, or replace it with a folder inside the target, and run the
+command again. The folders: `.apipe`, `.apipe/pipeline` (vendored gates only),
+`.apipe/graph` (`install claude` without `--no-graph`), `.github` and
+`.github/workflows` (`install claude` with a manifest). `apipe init` writes in
+`.apipe`, `.apipe/pipeline` and `.github`, and looks at no others.
+
+These are followed, as before:
+
+- a linked folder whose destination is inside the target;
+- a linked file, `AGENTS.md` for example, wherever it leads;
+- a target that is itself reached through a link;
+- a working link at `.claude` or below it, also one that leads outside the
+  target. Settings and roles are written through it; the skill files follow
+  "Your own skills". A `.claude` or agents-folder link that leads nowhere stops
+  the install, as for any directory it needs.
+
+The two differ because `.claude` holds settings that people share between
+repositories, while `.apipe` and `.github` hold files of this repository only.
+
+`apipe install doctor` only reads: it looks through such a link and writes
+nothing. `apipe update --apply` runs `install claude --force`, so it ends with
+the refusal and exit 2; the station is already updated by then.
+
+The check is made once, before the first write. A link put in a folder's place
+between the check and the write is not caught.
 
 A write can still fail after that (a lock, an ACL Python cannot read, a full
 disk). The install then exits 2 and names the path, what was already written and
