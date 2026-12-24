@@ -1,8 +1,10 @@
 """The derived SQLite index: built into a new file, then swapped in."""
 from __future__ import annotations
 
+import ast
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import sqlite3
@@ -35,11 +37,59 @@ def index_path(repo: Path) -> Path:
     return Path(repo) / INDEX_DIR / "index.db"
 
 
+def _module_file(package: Path, parts: list[str]) -> Path | None:
+    base = package.joinpath(*parts)
+    for candidate in (base.with_name(base.name + ".py"), base / "__init__.py") if parts else ():
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def imported(package: Path, start: Sequence[Path]) -> list[Path]:
+    """``start`` and every module of ``package`` that they import, directly or through another, lazy imports
+    included. Found in the source, so that a new import of a reader needs no list to be kept."""
+    found: set[Path] = set()
+    todo = list(start)
+    while todo:
+        path = todo.pop()
+        if path in found:
+            continue
+        found.add(path)
+        inside = list(path.relative_to(package).with_suffix("").parts)[:-1]  # the package the module is in
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".") for a in node.names]
+                names = [n[1:] for n in names if n[0] == package.name]
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module.split(".") if node.module else []
+                if node.level:
+                    base = inside[:len(inside) - node.level + 1] + module
+                elif module[:1] == [package.name]:
+                    base = module[1:]
+                else:
+                    continue
+                names = [base, *([*base, a.name] for a in node.names)]  # a name may be a module or a member
+            else:
+                continue
+            for parts in names:
+                for depth in range(1, len(parts) + 1):  # importing a module runs the packages around it
+                    if module_file := _module_file(package, parts[:depth]):
+                        todo.append(module_file)
+    return sorted(found)
+
+
+@functools.lru_cache(maxsize=1)
+def code_files() -> tuple[Path, ...]:
+    """The modules that shape an event: the analytics ones and what they import."""
+    here = Path(__file__).resolve().parent
+    return tuple(imported(here.parent, sorted(here.glob("*.py"))))
+
+
 def fingerprint(readers: Sequence[ev.Reader]) -> str:
-    """Name, size and change time of every source file. An empty SQLite WAL counts as none."""
+    """Name, size and change time of every source file and code module. An empty SQLite WAL counts as none."""
     seen: list[list] = [["schema", ev.SCHEMA_VERSION]]
-    for code in sorted(Path(__file__).parent.glob("*.py")):  # an upgraded reader must not answer from an old index
-        seen.append([code.name, code.stat().st_size, code.stat().st_mtime_ns])
+    for code in code_files():  # an upgraded reader must not answer from an old index
+        seen.append([str(code), code.stat().st_size, code.stat().st_mtime_ns])
     for reader in readers:
         seen.append([reader.name])
         for path in reader.paths():

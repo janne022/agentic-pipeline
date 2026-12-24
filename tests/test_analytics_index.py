@@ -67,6 +67,28 @@ def test_the_index_refreshes_only_when_a_source_changed(tmp_path):
     assert again.refreshed and len(again.events) == 2
 
 
+def test_the_fingerprint_covers_the_modules_the_readers_import(tmp_path, monkeypatch):
+    names = {p.name for p in index.code_files()}
+    assert {"readers.py", "run_trace.py", "review_findings.py", "role_names.py", "activity_ledger.py",
+            "lease_clock.py"} <= names
+
+    package = tmp_path / "pkg"
+    (package / "sub").mkdir(parents=True)
+    for name, text in {"__init__.py": "", "sub/__init__.py": "", "sub/reader.py": "from .. import a\nfrom .near import x\n",
+                       "sub/near.py": "x = 1\n", "a.py": "def f():\n    import pkg.b\n", "b.py": "from pkg import c\n",
+                       "c.py": "", "unused.py": ""}.items():
+        (package / name).write_text(text, encoding="utf-8")
+    found = index.imported(package, [package / "sub" / "reader.py"])
+    assert {p.relative_to(package).as_posix() for p in found} == {
+        "sub/reader.py", "sub/__init__.py", "sub/near.py", "a.py", "b.py", "c.py"}
+
+    reader = FakeReader(tmp_path / "source.txt", [])
+    monkeypatch.setattr(index, "code_files", lambda: tuple(found))
+    before = index.fingerprint([reader])
+    (package / "c.py").write_text("changed = True\n", encoding="utf-8")
+    assert index.fingerprint([reader]) != before
+
+
 def test_a_damaged_index_is_rebuilt(tmp_path):
     source = tmp_path / "source.txt"
     source.write_text("x")
