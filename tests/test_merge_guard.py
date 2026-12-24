@@ -2,6 +2,7 @@
 ``PATH`` holds no ``gh`` of this machine, and the repository and number named do not exist."""
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import threading
@@ -41,10 +42,8 @@ def test_a_real_merge_is_refused_with_a_clear_message(reach):
 @pytest.mark.parametrize("reach", [_merge_command, _merge_exec], ids=["popen", "merge_exec"])
 def test_a_refusal_that_a_thread_swallows_is_still_remembered(reach):
     def swallow():
-        try:
+        with contextlib.suppress(Exception):
             reach()
-        except Exception:
-            pass
 
     thread = threading.Thread(target=swallow)
     thread.start()
@@ -60,10 +59,11 @@ def test_a_refusal_that_a_thread_swallows_is_still_remembered(reach):
     '"C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 1',
 ], ids=["full-path", "flag-first", "command-line", "windows"])
 def test_the_spellings_of_a_merge_command(argv):
-    if not isinstance(argv, str) or os.name == "nt" or "Program" not in argv:
-        with pytest.raises(RuntimeError, match="a real merge"):
-            merge_guard._hook("subprocess.Popen", (None, argv, None, None))
-        assert len(merge_guard.drain()) == 1
+    if isinstance(argv, str) and "gh.exe" in argv and os.name != "nt":
+        pytest.skip("a Windows path has no file name here")
+    with pytest.raises(RuntimeError, match="a real merge"):
+        merge_guard._hook("subprocess.Popen", (None, argv, None, None))
+    assert len(merge_guard.drain()) == 1
 
 
 @pytest.mark.parametrize("argv", [["gh", "pr", "view", "1"], ["git", "merge", "main"], ["echo", "gh", "pr", "merge"]])

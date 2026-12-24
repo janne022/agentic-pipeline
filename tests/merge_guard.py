@@ -51,7 +51,7 @@ def _hook(event: str, args: tuple) -> None:
         words = [os.fsdecode(word) for word in argv]
     if not words or Path(words[0]).name.lower() not in ("gh", "gh.exe", "gh.cmd", "gh.bat"):
         return
-    if ("pr", "merge") in zip(words, words[1:]) and not _fake_gh(words[0], None if env is None else env.get("PATH")):
+    if ("pr", "merge") in zip(words, words[1:], strict=False) and not _fake_gh(words[0], None if env is None else env.get("PATH")):
         _refuse(" ".join(words))
 
 
