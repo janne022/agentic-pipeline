@@ -392,6 +392,22 @@ def test_approval_event_of_another_feature_or_correction_does_not_count(env):
     _assert_refused(env)
 
 
+@pytest.mark.parametrize("earlier_has_event", [True, False], ids=["both journaled", "earlier before #366"])
+def test_the_approval_of_one_correction_does_not_count_for_another(env, earlier_has_event):
+    _correct(env, ["case-1"])  # covers the failure, approved before it
+    if not earlier_has_event:  # no event of its own: any other approval event would be the only one to find
+        with env.ctrl._connect() as conn:
+            assert conn.execute("DELETE FROM journal_events WHERE event_type = ?", (APPROVED,)).rowcount == 1
+    env.fail(oracle_invalid=True)
+    paths = ["tests/test_a.py"]
+    h = tc.correction_diff_hash(env.repo, env.base, paths)
+    req = env.ctrl.request_test_correction("f", requester="w", reason="another case", paths=paths,
+                                           case_ids=["case-2"], diff_hash=h)
+    env.ctrl.approve_test_correction("f", req["correction_id"], approver="reviewer", diff_hash=h,
+                                     contract_hash=env.contract_hash)  # approved after it, does not cover it
+    _assert_refused(env)
+
+
 def test_attempt_stores_the_journal_position_and_the_audit_view_does_not_show_it(env):
     seq = _sql(env, "SELECT MAX(seq) FROM journal_events")[0][0]
     first = env.fail()

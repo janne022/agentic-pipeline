@@ -7,6 +7,7 @@ import tempfile
 
 import pytest
 
+from agentic_pipeline import _controller_dispatch
 from agentic_pipeline.controller import (
     Controller,
     ControllerError,
@@ -235,6 +236,19 @@ def test_substantive_repeat_defects_escalates_tier(disposable_repo):
     assert esc_res["escalated"] is True
     assert esc_res["new_tier"] == "strong"
     assert esc_res["resolved_model"] == "gpt-6.1-sol"
+
+
+def test_escalation_starts_from_the_selection_recorded_last_after_the_clock_went_back(disposable_repo, monkeypatch):
+    repo_dir, db_path = disposable_repo
+    ctrl = Controller(db_path, root=repo_dir)
+    ctrl.create_feature("feat-jump", repository=TEST_REPO, worktree_path=str(repo_dir), branch="main",
+                        base_sha="a" * 40, idempotency_key="create-feat-jump")
+    for hhmm, tier in (("11:00", "standard"), ("10:00", "economy")):  # the clock went back an hour between them
+        monkeypatch.setattr(_controller_dispatch, "_now_iso", lambda hhmm=hhmm: f"2026-12-01T{hhmm}:00+00:00")
+        ctrl.resolve_milestone_routing("feat-jump", "M1", requested_tier=tier, idempotency_key=f"route-{tier}")
+
+    res = ctrl.evaluate_escalation("feat-jump", "M1", trigger_event="CONTEXT_INABILITY")
+    assert (res["old_tier"], res["new_tier"]) == ("economy", "standard")
 
 
 def test_telemetry_deduplication_and_no_fabricated_dollars(disposable_repo):

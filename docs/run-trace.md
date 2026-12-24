@@ -6,8 +6,8 @@ status: current
 covers:
   - src/agentic_pipeline/run_trace.py
 file_hashes:
-  - 3c6a8f2f72f1 src/agentic_pipeline/run_trace.py
-fingerprint: sha256:5e26282b8f6bf0b18c026e155e6a99c4c7e9591b056e628258177f250e2ec98e
+  - 81374e21d4bd src/agentic_pipeline/run_trace.py
+fingerprint: sha256:8e4c8ba59cc757ac623762cdb509919c66ec25f4089b9bb97b3ef56bd7e4332e
 ---
 
 # Run trace and intervention log
@@ -82,10 +82,34 @@ apipe run-trace report --feature F [--json]
 apipe run-trace report --all [--json]
 ```
 
-The timeline is ordered by time and journal sequence and is deterministic. It
-merges journal events (with stage changes `A -> B` taken from the recorded
-feature state), spec-verification verdicts, failure-ledger attempts with their
-classification and decision, and notes. The summary gives interventions per
+The timeline merges journal events (with stage changes `A -> B` taken from the
+recorded feature state), spec-verification verdicts, failure-ledger attempts
+with their classification and decision, controller refusals and notes. The same
+records give the same report.
+
+Its order is the order in which things happened, not the order of the time
+stamps, because the machine's clock can jump:
+
+- Journal entries are in journal sequence (`seq`), whatever their stamps say.
+- Verdicts, attempts and refusals each keep the order of their own table.
+- A failure attempt that stores its journal position comes after that journal
+  event and before the next one.
+- Every other row is placed between journal entries by its stamp. It is compared
+  with stamps that never go back: the highest stamp so far in its own table and
+  in the journal. A journal entry comes first when the two are equal. Without a
+  jump this is by time; around a jump the place of such a row is an estimate.
+  After a stamp that was ahead, later rows of that table without a journal
+  position stay at that highest stamp until the clock passes it: with a refusal
+  stamped 12:00 while ahead, one stamped 11:07 after the clock was set back is
+  listed after a journal entry of 11:10.
+
+An entry whose stamp is earlier than that of the entry before it from the same
+source (the journal, or one table) is marked `clock-back` in the text and has
+`clock_back: true` in `--json`. The stamp is shown as recorded. Do not trust a
+duration across the mark, and note that a jump forward alone leaves no mark
+until the clock is set back.
+
+The summary gives interventions per
 station, defects by escaping station and by where they were found, the
 found-late count, refusal reasons per code (QA refusals and notes), controller
 refusals per code and per station, failure attempts per classification, gate

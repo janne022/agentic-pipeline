@@ -179,6 +179,7 @@ class _Controller:
         self.contracts: dict[tuple, str] = {}
         self.created: dict[str, str] = {}
         self.leases: dict[str, str] = {}
+        self.seqs: dict[str, int] = {}  # event id -> journal position
         self.requests: dict[tuple, str] = {}
         self.verified: dict[tuple, str] = {}
         self.reviews: dict[tuple, str] = {}
@@ -280,6 +281,7 @@ class _Controller:
         contract = str(row.get("contract_hash") or "")
         lease = str(row.get("lease_id") or "")
         eid = f"journal:{clean(row.get('event_id') or row.get('seq'), FIELD_MAX)}"
+        self.seqs[eid] = row.get("seq")
         base = {"at": row.get("occurred_at"), "milestone": milestone, "run": row.get("run_id"), "commit": head,
                 "evidence": details.get("review_url"), "where": f"journal_events seq {row.get('seq')}"}
         if event_type == run_trace.NOTE_EVENT:
@@ -442,7 +444,7 @@ class _Controller:
             self.link(eid, "belongs-to", self.created.get(str(row.get("feature_id") or "")))
 
     def failures(self) -> None:
-        attempts: list[tuple[str, str, str, str]] = []
+        attempts: list[tuple[str, str, str, str, int | None]] = []
         for row in self.rows("failure_attempts", "attempt_id"):
             feature, milestone = str(row.get("feature_id") or ""), str(row.get("milestone_id") or "")
             ids = [_text(i, FIELD_MAX) for i in _json(row.get("failing_ids_json"), [])]
@@ -455,11 +457,16 @@ class _Controller:
             # the request for the same head is what failed; without one, the contract it was under
             self.link(eid, "belongs-to", self.requests.get((feature, milestone, str(row.get("head_sha") or "")))
                       or self.contracts.get((feature, str(row.get("contract_hash") or ""))))
-            attempts.append((eid, feature, milestone, self.events[eid]["at"]))
+            attempts.append((eid, feature, milestone, self.events[eid]["at"], row.get("journal_seq")))
         leases = sorted((e["at"], e["id"], e["feature"], e["milestone"]) for e in self.events.values()
                         if e["kind"] == "attempt")
-        for eid, feature, milestone, at in attempts:
-            following = next((i for t, i, f, m in leases if (f, m) == (feature, milestone) and t >= at), None)
+        for eid, feature, milestone, at, after in attempts:
+            mine = [(t, i) for t, i, f, m in leases if (f, m) == (feature, milestone)]
+            if after is None:  # recorded before the position was stored: by stamps
+                following = next((i for t, i in mine if t >= at), None)
+            else:  # the journal decides, not the clock (#860)
+                later = [(self.seqs[i], i) for _, i in mine if self.seqs[i] > after]
+                following = min(later)[1] if later else None
             self.link(eid, "followed-by", following)
 
     def spec_verdicts(self) -> None:

@@ -14,12 +14,12 @@ covers:
 file_hashes:
   - 7b186b66e3b7 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 92910b5f23ad src/agentic_pipeline/_controller_dispatch.py
+  - 49e9ed6a0ea5 src/agentic_pipeline/_controller_dispatch.py
   - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
   - 3184010a664d src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 2dc4b76786b3 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:0a0968c88a0fec76f0d184778a9d17e4d676ec6bcbeef6b00ade5b7ea90cc9d9
+fingerprint: sha256:58405bdece2f46442ebef16687c4488ea2787abb5e710966665efd3e93b771cc
 ---
 
 # Portable lifecycle and adapter contract (v1)

@@ -230,6 +230,28 @@ def test_refusals_belong_to_their_feature_and_a_failure_to_the_request_of_its_he
     assert ("attempt:1", "belongs-to", "journal:evt-2") in links
 
 
+@pytest.mark.parametrize("position, second_lease_at", [
+    (1, "09:10"),  # the clock went back an hour after the failure
+    (1, "11:10"),  # or forward
+    (None, "10:10"),  # recorded before the position was stored: by stamps
+    ("no column", "10:10"),
+], ids=["clock back", "clock forward", "no position", "no column"])
+def test_what_followed_a_failure_goes_by_the_journal_and_else_by_stamps(tmp_path, position, second_lease_at):
+    lease = {"event_type": "MILESTONE_LEASE_ACQUIRED", "milestone_id": "M1"}  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    db = old_database(tmp_path / "c.db", [
+        {**lease, "lease_id": "l1", "occurred_at": "2026-12-01T10:00:00+00:00"},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+        {**lease, "lease_id": "l2", "occurred_at": f"2026-12-01T{second_lease_at}:00+00:00"},  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    ])
+    row = {"attempt_id": 1, "feature_id": "f1", "milestone_id": "M1", "created_at": "2026-12-01T10:05:00+00:00"}
+    if position != "no column":
+        row["journal_seq"] = position
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(f"CREATE TABLE failure_attempts ({', '.join(row)})")
+        conn.execute(f"INSERT INTO failure_attempts VALUES ({', '.join('?' * len(row))})", list(row.values()))
+    followed = {x.dst for x in read(db).links if (x.src, x.type) == ("attempt:1", "followed-by")}
+    assert followed == {"journal:evt-2"}
+
+
 def test_ids_and_stations_from_a_source_are_cleaned(tmp_path):
     db = old_database(tmp_path / "c.db", [
         {"event_type": "RUN_TRACE_NOTE", "event_id": "e\x1b[2J", "feature_id": "f\x00",
