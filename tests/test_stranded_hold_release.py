@@ -258,6 +258,7 @@ def test_a_spawned_root_records_the_belt_identity(tmp_path):
     finally:
         root.popen.kill()
         root.popen.wait(timeout=10)
+        sup.close()  # else this process stays a subreaper, and later tests' orphans stay its zombies
 
 
 def test_a_root_of_this_supervisor_instance_is_left_to_the_ordinary_release(tmp_path):

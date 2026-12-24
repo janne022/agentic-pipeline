@@ -72,8 +72,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   Otherwise it prints the lease and the reason (worker still running, earlier
   `apipe run` still running, a verify command an earlier run left running,
   incomplete record), starts no second worker and does
-  not go on. You do not clear a hold by hand. The full rule is in "Releasing a
-  stranded hold" in `docs/portable-lifecycle-contract.md`.
+  not go on. You do not clear a hold by hand. A run that was stopped between a
+  finished CI fix worker and its hand-over goes on too, and the lease it takes
+  over leaves no hold (#824). A hold whose record cannot show what was started
+  (from before that rule, or a run that ended between taking a lease and recording
+  its worker) stays: after checking that no worker runs on the worktree, continue
+  in a new worktree outside it, on a new branch, as a new feature. The full rule is
+  in "Releasing a stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
   and `--ci-wait-hours` (default 4) for pending CI. A worker may run that long (at
   least one hour). Set the worker wait for the longest milestone you expect. Both
@@ -158,9 +163,11 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   A repair run that waited past its lease stops with `stale_or_fenced_lease`: run
   `apipe run` again. It releases the hold once it can prove the repair worker
   ended (#735); the pushed head is kept
-  and no second repair worker starts for it. `apipe controller expire-leases` in
-  its own process cannot prove that, and frees only a lapsed lease with no
-  recorded worker process. On the repaired head only an
+  and no second repair worker starts for it. `apipe controller expire-leases`
+  does not release a hold: it cannot prove that, and it only marks a lapsed lease
+  expired. No command releases a repair lease for which no worker process was
+  recorded; after checking that no worker runs on the worktree, continue in a new
+  worktree outside it, on a new branch, as a new feature. On the repaired head only an
   infrastructure failure (a controller wait included) is verified again by the next
   run, without a worker; the same one twice, or any other failure, stops for good.
 - **Reviewer run that did not complete (#746).** Every completed reviewer run is
@@ -482,6 +489,16 @@ becomes a follow-up issue.
 
 Check the verdict, then merge. `merge-exec` without `--confirm` only prints the
 verdict. With `--confirm` it merges and targets the exact head.
+
+The gate condition runs the diff gates, and every gate without a CI job, on this
+machine. A command gate with its own job in the generated workflow is read from
+that job on the exact head instead (#838), so the machine does not need the
+gate's toolchain, and the test suite is not run a second time before the merge.
+A queued or running job says that it waits: decide again when CI has ended. A PR
+that changes a workflow, the manifest, an extension or `.apipe/pipeline/` runs
+every gate locally, so there the machine does need the toolchain. So does a gate
+with `env`, `e2e` with `services` or a journeys pre-check, and `contract-drift`.
+A run made before the PR's base branch was changed does not count: push a commit.
 
 ```bash
 apipe merge-decision --repo <owner/name> --pr <pr-number> --repo-path <target-checkout> --base origin/master --feature <f> --db <controller.db>

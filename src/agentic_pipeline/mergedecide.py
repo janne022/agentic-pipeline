@@ -7,8 +7,15 @@ a. required contexts green **on the exact head SHA**
 b. a delegated review POSTED as a PR comment by a non-author, naming the
    head SHA it reviewed
 c. `mergeable`/`mergeStateStatus` clean at that same SHA
-d. `apipe check` ladder green against the **real** PR diff (base...head)
+d. every planned gate green for the PR head. The diff gates run here against the
+   **real** PR diff (base...head) and so does every gate without a CI job; a
+   command gate with its own job in the generated workflow is answered by that
+   job on the exact head (`cievidence`), and is not run a second time. A diff
+   that changes what CI runs cannot use its own CI: every gate runs here.
 e. the PR body carries `## Requirements` + `## Acceptance`, no item open
+
+What (d) gave up (#838, the owner's decision): there is no second, independent
+run of the test suite before a merge. CI's word about the exact head is taken.
 
 Anything short of all five is `not yet`, and the output names every
 unmet condition with its evidence. Evidence problems (an endpoint that
@@ -28,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
+from . import cievidence, gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
 from .mergeauth import SourceError
 from .mergereview import ReviewGhError
 from .mergerepo import PullNumberError
@@ -174,7 +181,7 @@ def decide(
     ver_c = _check_mergeable(repo, number, sleep=sleep)
     conditions.append(ver_c)
     # (d) the ladder against the REAL PR diff
-    ver_d = _check_ladder(repo_path, number, head, actual_base, sleep=sleep)
+    ver_d = _check_ladder(repo_path, repo, number, head, actual_base)
     conditions.append(ver_d)
     # (e) PR body headings, and only claims the diff supports
     try:
@@ -463,13 +470,12 @@ def _check_mergeable(
 
 def _check_ladder(
     repo_path: Path | None,
+    repo: str,
     number: int,
     head: str,
     base: str,
-    *,
-    sleep: Callable[[float], None],
 ) -> Condition:
-    """D-M1(d): the gate ladder green against the REAL PR diff."""
+    """D-M1(d): every planned gate green, run here against the REAL PR diff or by its CI job (#838)."""
     if repo_path is None:
         return Condition(
             "d-ladder", False,
@@ -493,8 +499,18 @@ def _check_ladder(
             f"fetched PR head {fetched} differs from reviewed head {head}",
             blocked=True,
         )
-    exit_code, checks = _run_ladder_in_worktree(repo_path, fetched, base)
-    detail = "; ".join(f"{n}: {c}" for n, c in checks) or "no gates ran"
+    split = cievidence.split(repo_path, fetched, base, _is_enforcement_path)
+    named = [split.local] if split.ci else []  # no names: the whole plan, as `apipe check` reads it
+    exit_code, checks = _run_ladder_in_worktree(repo_path, fetched, base, *named)
+    jobs = cievidence.judge(repo, number, head, base, split.ci) if split.ci else {}
+    rows = [f"{n}: {c} (local)" for n, c in checks]
+    rows += [f"{n}: {r.status} ({r.detail})" for n, r in jobs.items()]
+    # A gate that was asked for and has no row did not run, and did not pass.
+    silent = [n for n in (split.local if split.ci else []) if n not in {row for row, _ in checks}]
+    rows += [f"{n}: did not run (local)" for n in silent]
+    if split.why:
+        rows.append(f"every gate runs locally: {split.why}")
+    detail = "; ".join(rows) or "no gates ran"
     summary = f"ladder exit {exit_code} against the real diff (head {fetched[:12]})"
     # The verdict reads the ROWS, not just the exit code. That artifact is a
     # file this decision did not produce: a FAIL row inside it, or no
@@ -507,9 +523,10 @@ def _check_ladder(
             f"{summary}: {detail} (the ladder's own record is unreadable, so "
             f"exit {exit_code} is not evidence of a green ladder)",
         )
-    if exit_code == 0 and checks and not _failing_rows(checks):
-        return Condition("d-ladder", True, f"{summary}: {detail}")
-    return Condition("d-ladder", False, f"{summary}: {detail}")
+    blocked = any(r.status == cievidence.BLOCKED for r in jobs.values())
+    met = (not blocked and exit_code == 0 and bool(checks) and not _failing_rows(checks) and not silent
+           and all(r.status == cievidence.PASS for r in jobs.values()))
+    return Condition("d-ladder", met, f"{summary}: {detail}", blocked=blocked)
 
 
 def _failing_rows(checks: list[tuple[str, str]]) -> list[str]:
@@ -525,7 +542,7 @@ def _rows_unreadable(checks: list[tuple[str, str]]) -> bool:
     cannot produce that row, so its presence always means the evidence is
     missing — never that a gate failed, and never a green ladder."""
     return any(
-        n == "artifact" and (c == "unreadable" or c.startswith("missing"))
+        n == "artifact" and c.startswith(("unreadable", "missing"))
         for n, c in checks
     )
 
