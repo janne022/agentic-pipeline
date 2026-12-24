@@ -127,7 +127,10 @@ Rules the validator enforces:
   nor a delegation tool. The planner's `Agent(...)` allow-list names the added
   roles, and the guard lets a main session spawn them
   ([install-claude.md](install-claude.md), "Main-thread fence"); a role named like
-  one of Claude Code's own agents gets neither. `validate` also reports `removed`: removed built-ins
+  one of Claude Code's own agents gets neither. The guard adds no role while any
+  `roles` entry is one that `validate` rejects, or while that check cannot run. It also refuses a `roles` section
+  with a key written twice, which `validate` does not report: YAML keeps the last
+  one. `validate` also reports `removed`: removed built-ins
   still on disk, which are not misconfigured; `init` deletes a removed
   built-in's Claude file only if it is still the untouched built-in rendering,
   otherwise it is a conflict.
