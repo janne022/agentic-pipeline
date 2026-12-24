@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - d7a1ec1381ab src/agentic_pipeline/install_claude.py
-fingerprint: sha256:bff5d06245d6aa6f388bc2bb2e2b1999bd03236d54757b76b3f3eceef9cce59e
+  - 04095fe3b86d src/agentic_pipeline/install_claude.py
+fingerprint: sha256:759a1d54432e6f63b019dd07064eea62f86ea111fcd1e57cad0a943f503712ab
 ---
 
 # Install the Claude Code mode on another repo
@@ -586,6 +586,10 @@ another name surrogate that:
   where it leads);
 - leads nowhere (dangling, a loop, or a kind Python cannot follow).
 
+A folder on the way that cannot be looked at (no permission to enter the folder
+above it, for example) may be such a link, so both commands refuse it too, with
+`is not readable`.
+
 Remove the link, or replace it with a folder inside the target, and run the
 command again. The folders: `.apipe`, `.apipe/pipeline` (vendored gates only),
 `.apipe/graph` (`install claude` without `--no-graph`), `.github` and
@@ -618,10 +622,15 @@ what may be incomplete; run it again once the cause is fixed. Each file is
 replaced through a temporary file beside it, so it holds its old or its new
 bytes, never a part; its mode and a symlink to it stay (a hard link does not).
 
-The markers of the rules block count only as whole lines outside a code fence, so
-a marker quoted in your text is left alone. Two blocks, or a begin or end marker
-without the other, stop the install with exit 1, also with `--force`; fix the
-file by hand.
+A marker of the rules block counts as a whole line that is not indented and not
+inside a closed code fence, and when exactly one begin and end marker count, in
+that order, any other copy of a marker is your quotation and is left alone.
+Without that pair, a marker line indented by hand, or a fenced one followed by the
+block's heading, is taken as a damaged block rather than as an example, because
+the two cannot be told apart and stopping changes nothing while adding a block
+could leave you with two: as for two blocks, or a begin or end marker without the
+other, the install exits 1, also with `--force`, and `install doctor` names the
+lines to fix by hand.
 
 `.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
 again": an edited one is kept and named, `--force` replaces it.

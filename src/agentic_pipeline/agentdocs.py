@@ -45,6 +45,7 @@ DEPENDENCY_DIR_NAMES = frozenset({
 PROBLEM_UNBALANCED = "unbalanced managed-block markers"
 PROBLEM_DIFFERS = "managed block differs"
 PROBLEM_REPEATED = "managed-block markers repeated on lines"  # the numbers follow
+PROBLEM_LOOKALIKE = "managed-block markers indented or inside a code fence, on lines"  # same
 
 # A code fence line: its run of backticks or tildes, then the rest.
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
@@ -80,54 +81,81 @@ def service_dirs(root: Path, extra_skip: frozenset[str] = frozenset()) -> list[s
     return [d for d in dirs if not any(k != d and d.startswith(k + "/") for k in dirs)]
 
 
-def _marker_lines(text: str, marker: str) -> list[int]:
-    """Where `marker` is a whole line outside a closed code fence. A marker quoted in
-    a sentence or a fence is the user's text, not a marker."""
+def _marker_lines(text: str, marker: str, own: str) -> tuple[list[int], list[int], list[int], bool]:
+    """Where `marker` is a whole line outside a closed code fence; then the lines that only look
+    like it, indented by hand or in a closed fence; then whether one of the fenced ones is
+    followed by `own`, so that it starts a block the installer wrote."""
     found: list[int] = []
-    held: list[int] = []  # inside a fence that may never close
-    fence, pos = "", 0
-    for line in text.split("\n"):
+    indented: list[int] = []
+    fenced: list[int] = []
+    held: list[tuple[int, bool, bool]] = []  # inside a fence that may never close
+    fence, pos, written = "", 0, False
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
         m = _FENCE.match(line)
         if fence:
             if m and m[1].startswith(fence) and not m[2].strip():
+                fenced += [at for at, _, _ in held]
+                written = written or any(ours for _, _, ours in held)
                 fence, held = "", []
         elif m:
             fence = m[1]
         bom = pos == 0 and line.startswith("\ufeff")
-        if line[bom:].rstrip() == marker:
-            (held if fence else found).append(pos + bom)
+        if line[bom:].strip() == marker:
+            exact = line[bom:].rstrip() == marker
+            if fence:
+                ours = bool(own) and i + 1 < len(lines) and lines[i + 1].strip() == own
+                held.append((pos + bom, exact, ours))
+            else:
+                (found if exact else indented).append(pos + bom)
         pos += len(line) + 1
-    return found + held  # an unclosed fence hides nothing
+    # an unclosed fence hides nothing
+    found += [at for at, exact, _ in held if exact]
+    indented += [at for at, exact, _ in held if not exact]
+    return found, indented, fenced, written
 
 
-def find_block(text: str, begin: str, end: str) -> tuple[tuple[int, int] | None, str | None]:
+def find_block(text: str, begin: str, end: str,
+               own: str = "") -> tuple[tuple[int, int] | None, str | None]:
     """((start, stop), None) of the one block, its last line ending included;
-    (None, None) without markers; (None, problem) when they cannot be trusted."""
-    starts, stops = _marker_lines(text, begin), _marker_lines(text, end)
+    (None, None) without markers; (None, problem) when they cannot be trusted.
+
+    With `own`, the line the installer writes under its begin marker: when there is no one
+    good block, a marker indented by hand, or a fenced block of the installer's, is a problem
+    too."""
+    starts, indented, fenced, written = _marker_lines(text, begin, own)
+    stops, stop_indented, stop_fenced, _ = _marker_lines(text, end, own)
+
+    def numbers(found: list[int]) -> str:
+        return ", ".join(str(text.count("\n", 0, at) + 1) for at in sorted(found))
+
+    one = len(starts) == 1 and len(stops) == 1 and starts[0] < stops[0]
+    likes = indented + stop_indented + (fenced + stop_fenced if written else [])
+    if own and likes and not one:
+        return None, f"{PROBLEM_LOOKALIKE} {numbers(starts + stops + likes)}"
     if len(starts) > 1 or len(stops) > 1:
-        lines = sorted(text.count("\n", 0, at) + 1 for at in starts + stops)
-        return None, f"{PROBLEM_REPEATED} {', '.join(map(str, lines))}"
+        return None, f"{PROBLEM_REPEATED} {numbers(starts + stops)}"
     if not starts and not stops:
         return None, None
-    if not starts or not stops or stops[0] < starts[0]:
-        return None, PROBLEM_UNBALANCED
+    if not one:
+        return None, f"{PROBLEM_UNBALANCED} on lines {numbers(starts + stops)}"
     newline = text.find("\n", stops[0])
     return (starts[0], len(text) if newline == -1 else newline + 1), None
 
 
 def apply_managed_block(
-    text: str | None, begin: str, end: str, body: str, force: bool
+    text: str | None, begin: str, end: str, body: str, force: bool, own: str = ""
 ) -> tuple[str, list[str]]:
     """Insert or replace the block delimited by ``begin``/``end``.
 
     ``body`` is the full block text (markers included). Returns the new text
     and a list of problems (empty on success). A differing existing block
-    needs ``force``; unbalanced or repeated markers are reported and the text is
-    left untouched, also with ``force``. Problems start with a PROBLEM_* constant;
+    needs ``force``; markers that cannot be trusted (see ``find_block``, also for
+    ``own``) are reported and the text is left untouched, also with ``force``. Problems start with a PROBLEM_* constant;
     callers may relabel them.
     """
     text = text or ""
-    span, problem = find_block(text, begin, end)
+    span, problem = find_block(text, begin, end, own)
     if problem:
         return text, [problem]
     if span is None:
