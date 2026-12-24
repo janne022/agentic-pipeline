@@ -104,7 +104,7 @@ REGISTRY: tuple[Feature, ...] = (
     _f('cli:report tournaments', 'default', 'Count how often a prototype tournament changed the decision.', used_by=('owner', 'maintainers'), known_gap='#335'),
     _f('cli:report usage', 'default', 'Count calls per pipeline tool and role from the activity ledger, and list tools never called.', discoverable_in=('docs/activity-ledger.md',), used_by=('owner', 'maintainers')),
     _f('cli:routing show', 'default', 'Show the effective model routing per stage and role (read-only, offline).', discoverable_in=('docs/model-routing.md',), used_by=('owner', 'maintainers')),
-    _f('cli:run', 'hermes-only', 'Drive one feature from intake to a merge decision (the belt).', used_by=('orchestrator',), reason='Drives the Hermes controller; targets run no controller.', known_gap='#335'),
+    _f('cli:run', 'hermes-only', 'Drive one feature from intake to a merge decision, or to a verified merge when release.auto_merge is on (the belt).', used_by=('orchestrator',), reason='Drives the Hermes controller; targets run no controller.', known_gap='#335'),
     _f('cli:run-trace note', 'hermes-only', 'Append an intervention, defect or observation to the run trace.', used_by=('orchestrator',), reason='Station attribution for Hermes-run work; targets keep no run trace.'),
     _f('cli:run-trace report', 'hermes-only', 'Print the run trace and station attribution summary.', used_by=('orchestrator',), reason='Station attribution for Hermes-run work; targets keep no run trace.'),
     _f('cli:spec lint', 'default', 'Advisory findings for a planned contract.', discoverable_in=('planner role prompt',), used_by=('planner',)),

@@ -63,7 +63,7 @@ _EXT_DIR = ".apipe/extensions"
 _TOP_KEYS = frozenset({
     "version", "repo", "base", "gates", "stacks", "ci", "db_guard", "supply_chain",
     "deps", "frontend", "doc_claims", "architecture", "vendored", "features", "gate_source", "conventions",
-    "roles", "flow", "ports", "extensions",
+    "release", "roles", "flow", "ports", "extensions",
 })
 _KEBAB = role_names.KEBAB
 _PYREF = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")

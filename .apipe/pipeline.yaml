@@ -14,6 +14,55 @@ repo:
 
 stacks: [python]
 
+# `apipe run` merges an approved feature of this repository itself, through the
+# controller's release step (#829, owner decision of 23 December 2026). Only the
+# owner merges a change to this block.
+release:
+  enabled: true
+  auto_merge: true
+  # What a run leaves to the owner (replaces the default): agent instructions,
+  # the script folders the gates use, the guard, the role sources and merge code
+  # (not complete: what these modules import is not listed).
+  owner_paths:
+    - CLAUDE.md
+    - AGENTS.md
+    - CLAUDE.local.md
+    - .claude/skills/
+    - .claude/commands/
+    - skills/
+    - tools/
+    - scripts/
+    - plugins/pipeline-guard/
+    - src/agentic_pipeline/guard_hook.py
+    - src/agentic_pipeline/guard_adapter.py
+    - src/agentic_pipeline/guard_plugin.py
+    - src/agentic_pipeline/role_names.py
+    - src/agentic_pipeline/agent_roles_data/
+    - src/agentic_pipeline/mergedecide.py
+    - src/agentic_pipeline/mergeauth.py
+    - src/agentic_pipeline/mergerepo.py
+    - src/agentic_pipeline/mergereview.py
+    - src/agentic_pipeline/mergeprovenance.py
+    - src/agentic_pipeline/cievidence.py
+    - src/agentic_pipeline/ci_verdict.py
+    - src/agentic_pipeline/ci_admission.py
+    - src/agentic_pipeline/_controller_release.py
+    - src/agentic_pipeline/_controller_approvals.py
+    - src/agentic_pipeline/_controller_core.py
+    - src/agentic_pipeline/approval_signature.py
+    - src/agentic_pipeline/belt.py
+    - src/agentic_pipeline/belt_claude.py
+    - src/agentic_pipeline/citemplate.py
+    - src/agentic_pipeline/gh_run.py
+    - src/agentic_pipeline/landing.py
+    - src/agentic_pipeline/manifest.py
+    - src/agentic_pipeline/prchecklist.py
+    - src/agentic_pipeline/belt_prompt.py
+    - src/agentic_pipeline/review_findings.py
+    - src/agentic_pipeline/tickets.py
+    - src/agentic_pipeline/controller.py
+    - src/agentic_pipeline/_controller_verification.py
+
 gates:
   # `uv run`, matching the toolchain this repo actually pins (uv.lock,
   # exclude-newer). uv itself is installed by the workflow's own setup, not

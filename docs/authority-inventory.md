@@ -12,10 +12,10 @@ covers:
 file_hashes:
   - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
   - 4e38ca3a0ba6 src/agentic_pipeline/_controller_features.py
-  - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
+  - ffb5431e0c77 src/agentic_pipeline/_controller_release.py
   - fcd116e58bf9 src/agentic_pipeline/approval_signature.py
   - 167bcaeb47cb src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:3841b7716c8938a30ab4faf4e51b1d1cceec03219c52e56eb89338efa0b587d2
+fingerprint: sha256:3286a8d4082af11103ae84d49c2a2d651d4c1ae42f6479a9360a18662e5404c3
 ---
 
 # Authority inventory: where a name string grants authority (#279)
@@ -55,7 +55,7 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 | `_controller_dispatch.py` lease `worker_id`, `run_id` | Which worker holds a lease; basis for all "not a worker" independence checks | Launcher | Launcher credential (#132) | gap |
 | `mergereview.py`, `mergeauth.py`, `mergeprovenance.py` (GitHub reviewer / author logins) | Merge-time review and author identity read from the GitHub API | Reviewer, author | Forgeable: the agent holds the owner's token. Needs the signed review to be the merge-time evidence, which only the controller receipt (next row) does | gap (kanban path) |
 | `mergeprovenance.py:controller_receipt` (`reviewer` of the latest QA approval, #794) | Meets the review condition of the merge decision for a controller feature (`apipe run`, `submit_release`, `merge-decision` / `merge-exec` with `--feature`); a name that held a lease on the feature is refused | Independent reviewer | The signature of the approval, verified again at the decision | **implemented** (kind `review_verdict`); without the setting a plain string from the local database |
-| `manifest.py` `repo.owner` / `release.enabled` | Which repo and whether release is on | Owner | Config is read from the controller's own root (`Controller.root`), never the candidate worktree; changes are reviewed PRs | accepted (reviewed) |
+| `manifest.py` `repo.owner` / `release.enabled` / `release.auto_merge` / `release.owner_paths` | Which repo, whether release is on, whether `apipe run` merges on its own, and which paths it then leaves to the owner (#829) | Owner | Config is read from the controller's own root (`Controller.root`), never the candidate worktree; changes are reviewed PRs | accepted (reviewed) |
 
 ## What this change enforces
 

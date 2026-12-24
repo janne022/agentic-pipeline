@@ -7,6 +7,7 @@ body reads a name that tests patch on ``agentic_pipeline.controller`` (``_milest
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from functools import partial
 import hashlib
 import json
@@ -15,13 +16,14 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 import uuid
 import warnings
 
 from ._controller_approvals import demanding_roots, require_signed_verdict, signature_binding
 from ._controller_dispatch import _recorded_repair_defects, _require_repair_budget
 from .acceptance_executor import verify_artifacts
+from .manifest import DEFAULT_OWNER_PATHS
 from .mergeauth import NotUnmerged, SourceError, unmerged_reads
 from .mergeprovenance import _APPROVALS, _VERDICTS
 from .testing_contracts import SHA
@@ -46,18 +48,58 @@ _RESOLVE = ("`apipe controller resolve-unmerged --feature <feature> --expected-r
 _STAYS_MERGING = f"if it did not merge, run {_RESOLVE}; do not merge again before it succeeds"
 
 
-def _release_enabled(root: Path) -> bool:
-    """Whether the repo turned the release boundary on (``release.enabled`` in ``.apipe/pipeline.yaml``, #277).
-
-    Off unless the manifest says so; an unreadable or invalid manifest fails closed."""
+def _release_manifest(root: Path) -> Any:
+    """The manifest of ``root`` for a release setting; an unreadable or invalid one fails closed."""
     from .manifest import ManifestError, load_validate
     try:
-        return load_validate(root / ".apipe" / "pipeline.yaml").release_enabled
-    except ManifestError as exc:
+        return load_validate(root / ".apipe" / "pipeline.yaml")
+    except (ManifestError, OSError, UnicodeDecodeError) as exc:
         raise ControllerError("release_config_invalid", "$.release.enabled", "boolean in a valid pipeline manifest",
                               str(exc),
                               category="ACCEPTANCE_GAP", retryable=False,
                               required_action="fix .apipe/pipeline.yaml; release stays off until it validates") from exc
+
+
+def _release_enabled(root: Path) -> bool:
+    """Whether the repo turned the release boundary on (``release.enabled`` in ``.apipe/pipeline.yaml``, #277).
+
+    Off unless the manifest says so."""
+    return _release_manifest(root).release_enabled
+
+
+@dataclass(frozen=True)
+class AutoMerge:
+    """Whether ``apipe run`` may submit the release of one feature itself (#829)."""
+
+    on: bool
+    why: str  # said at the start of a run
+    base: str = ""  # the only branch such a merge goes into
+    owner_paths: tuple[str, ...] = DEFAULT_OWNER_PATHS  # what such a merge leaves to the owner
+
+
+def auto_merge_policy(root: Path, repository: str, worktree: str) -> AutoMerge:
+    """``release.auto_merge`` of the controller's ``root`` for a feature on ``repository`` in ``worktree``.
+
+    Off unless everything is clear: the setting is on, the manifest that holds it names the feature's repository
+    and a default branch, and ``root`` is neither the candidate worktree (nor inside it) nor a linked worktree,
+    where the manifest could be a branch's own."""
+    manifest = _release_manifest(root)
+    path = root / ".apipe" / "pipeline.yaml"
+    if not manifest.release_auto_merge:
+        return AutoMerge(False, f"release.auto_merge is not set in {path}")
+    named = f"{manifest.owner}/{manifest.name}" if manifest.owner and manifest.name else ""
+    if not named or named.casefold() != str(repository).casefold():
+        return AutoMerge(False, f"release.auto_merge in {path} covers the repository its repo: block names "
+                                f"({named or 'none'}), not {repository}")
+    if not manifest.default_branch:
+        return AutoMerge(False, f"{path} names no repo.default_branch to merge into")
+    if not worktree or root.resolve().is_relative_to(Path(worktree).resolve()):
+        return AutoMerge(False, f"the controller's root {root} is in the feature's worktree, whose setting does "
+                                f"not count")
+    if (root / ".git").is_file():
+        return AutoMerge(False, f"the controller's root {root} is a linked worktree, not a main checkout")
+    return AutoMerge(True, f"release.auto_merge is set in {path}", manifest.default_branch,
+                     tuple(manifest.release_owner_paths))
 
 
 #: #763: the further substantive reviews one contract of a feature can get because a new head replaced an approval.
@@ -154,6 +196,17 @@ def _release_lock(db_path: Path, feature_id: str) -> Iterator[None]:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+def release_running(db_path: Path, feature_id: str) -> bool:
+    """Whether another process is in ``submit_release`` or ``resolve_unmerged`` of this feature."""
+    try:
+        with _release_lock(db_path, feature_id):
+            return False
+    except ControllerError as exc:
+        if exc.code != "release_in_progress":
+            raise
+        return True
 
 
 def _resolved_unmerged(conn: sqlite3.Connection, feature_id: str, request_key: str) -> bool:
@@ -1059,12 +1112,18 @@ class _ReleaseMixin:
         expected_revision: int | None = None,
         idempotency_key: str,
         merge_exec_fn: Callable[..., dict[str, Any]] | None = None,
+        expected_base: str | None = None,
+        owner_paths: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Merge through merge-exec when ``release.enabled`` is on; otherwise refuse with ``release_disabled``.
 
         ``provider_adapter_fn`` is accepted for compatibility and is never called. ``merge_exec_fn`` is the
         injectable merge seam (default ``mergedecide.merge_exec``); it runs with ``confirm=True`` and the reviewed
-        head pinned, after the intent is journalled and committed (#277)."""
+        head pinned, after the intent is journalled and committed (#277). ``expected_base`` also pins the branch
+        merged into (#829), and with it ``owner_paths`` (None: the default list) are left to the owner."""
+        unwatched: dict[str, Any] = {} if expected_base is None else {
+            "expected_base": expected_base,
+            "owner_paths": list(DEFAULT_OWNER_PATHS if owner_paths is None else owner_paths)}
         idem_payload = {
             "op": "submit_release",
             "feature_id": feature_id,
@@ -1145,6 +1204,7 @@ class _ReleaseMixin:
                              (new_rev, _now_iso(), feature_id))
                 requested = {"feature_id": feature_id, "expected_head_sha": expected_head_sha,
                              "status": "merge_requested", "prior_feature_state": f_row["feature_state"],
+                             **unwatched,
                              "state": self._serialize_feature(conn, feature_id)}
                 self._append_journal(
                     conn, feature_id=feature_id, milestone_id=None, event_type="RELEASE_MERGE_REQUESTED",
@@ -1170,7 +1230,8 @@ class _ReleaseMixin:
                     self.db_path, feature_id, releasing=True, root=self.root))
             try:
                 out = merge_exec_fn(repository, pr_number, repo_path=Path(worktree), confirm=True,
-                                    expected_head_sha=expected_head_sha)
+                                    expected_head_sha=expected_head_sha,
+                                    **unwatched)
             except Exception as exc:
                 raise ControllerError(
                     "release_merge_unresolved", "$.merge", "merge outcome", type(exc).__name__,

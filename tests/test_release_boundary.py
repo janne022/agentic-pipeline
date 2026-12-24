@@ -135,8 +135,10 @@ def test_disabled_by_default_or_explicitly_refuses_release_disabled(tmp_path, ya
     assert ctrl.get_feature(FEATURE) == before
 
 
-def test_repo_manifest_keeps_release_off():
-    assert load_validate(PROJECT_ROOT / ".apipe" / "pipeline.yaml").release_enabled is False
+def test_repo_manifest_turns_release_on():
+    """The owner's decision of 23 December 2026 (#829): this repository has release and auto merge on."""
+    manifest = load_validate(PROJECT_ROOT / ".apipe" / "pipeline.yaml")
+    assert manifest.release_enabled is True and manifest.release_auto_merge is True
 
 
 # --- one test per missing condition ------------------------------------------
@@ -362,6 +364,12 @@ UNKNOWN_OUTCOMES = {
     "timeout-reads-time-out": (TIMEOUT, [TIMEOUT]),
     "merge-output-undecodable": (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), [OPEN]),
     "merge-raises-oserror": (OSError("boom"), [OPEN]),
+    # #829: the PR reads as not merged, but GitHub did not turn the merge down and may still perform it
+    "exit0-open": (_done(), [OPEN]),
+    "exit0-last-read-open": (_done(), [TIMEOUT, NETWORK, OPEN]),
+    "exit0-closed": (_done(), [CLOSED]),
+    "nonzero-unlisted-open": (_done(1, stderr="head commit does not match"), [OPEN]),
+    "nonzero-unlisted-late-open": (_done(1, stderr="HTTP 502"), [TIMEOUT, OPEN]),
 }
 
 
@@ -384,12 +392,10 @@ def test_a_started_merge_without_a_read_of_the_state_is_unresolved(tmp_path, mon
 
 
 @pytest.mark.parametrize("merge, reads", [
-    (_done(), [OPEN]),
-    (_done(), [TIMEOUT, NETWORK, OPEN]),
-    (_done(), [CLOSED]),
-    (_done(1, stderr="head commit does not match"), [OPEN]),
-    (_done(1, stderr="not mergeable"), [TIMEOUT, OPEN]),
-], ids=["exit0-open", "exit0-last-read-open", "exit0-closed", "nonzero-open", "nonzero-late-open"])
+    (_done(1, stderr="Pull request #40 is not mergeable"), [OPEN]),
+    (_done(1, stderr="Head branch was modified"), [TIMEOUT, OPEN]),
+    (_done(1, stderr="Repository rule violations found"), [CLOSED]),
+], ids=["open", "late-open", "closed"])
 def test_a_merge_is_refused_only_when_a_read_shows_it_did_not_happen(tmp_path, monkeypatch, merge, reads):
     ctrl, head = _eligible(tmp_path)
     merge_exec = _real_merge(monkeypatch, head, merge, reads)
@@ -437,7 +443,7 @@ def test_landed_but_unasserted_merge_is_unresolved(tmp_path):
 def test_cli_submit_release_reports_release_disabled(tmp_path, capsys):
     from agentic_pipeline.cli import main
     ctrl, head = _eligible(tmp_path, None)
-    rc = main(["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", FEATURE,
+    rc = main(["controller", "--db", str(ctrl.db_path), "--repo", str(ctrl.root), "submit-release", "--feature", FEATURE,
                "--expected-head-sha", head, "--idempotency-key", "cli-1"])
     assert rc == 1
     assert "release_disabled" in capsys.readouterr().err

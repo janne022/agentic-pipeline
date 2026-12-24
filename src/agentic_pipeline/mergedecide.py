@@ -28,14 +28,20 @@ condition's evidence is recomputed per call.
 
 from __future__ import annotations
 
+import base64
 import json
+import posixpath
 import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
+from urllib.parse import quote
+
+import yaml
 
 from . import cievidence, gh_run, mergeauth, mergereview, mergerepo, mergeprovenance
+from .manifest import DEFAULT_OWNER_PATHS
 from .mergeauth import SourceError
 from .mergereview import ReviewGhError
 from .mergerepo import PullNumberError
@@ -595,6 +601,8 @@ def merge_exec(
     expected_head_sha: str | None = None,
     sleep: Callable[[float], None] = _fallback_sleep,
     review_source: mergeprovenance.ControllerReview | None = None,
+    expected_base: str | None = None,
+    owner_paths: Sequence[str] | None = None,
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
 
@@ -604,8 +612,9 @@ def merge_exec(
     merge it asserts the PR's post-merge state and that the PR's changed
     paths are on the default branch at the landed SHA.
 
-    D-M2: a diff touching `.github/workflows/**`, the manifest `gates:`
-    block or a user extension (`.apipe/roles|steps|extensions/**`) needs @user's out-of-band approval
+    D-M2: a diff touching the line itself (``ENFORCEMENT_PREFIXES``, ``ENFORCEMENT_FILES``,
+    ``EXTENSION_PREFIXES``: workflows, the manifest with its `gates:` and `release:` blocks, the vendored gates,
+    the guard's configuration, user extensions) needs @user's out-of-band approval
     (`workflows_change_approved=True`); without it the executor refuses.
 
     D-M5: the branch's merge is asserted from a throwaway worktree
@@ -614,6 +623,15 @@ def merge_exec(
 
     `expected_head_sha` pins the head the caller reviewed (#277): a PR whose
     live head differs is refused with `head_moved` before anything is merged.
+    `expected_base` likewise pins the branch merged into (#829). With it (the
+    merge nobody watches) a diff on a path that the base also changed since the
+    branch left it is refused too: the rebased file would differ from the
+    reviewed one, and the landing could not be verified. It also leaves
+    ``owner_paths`` (``release.owner_paths``; None is the default list) to the owner,
+    and whatever the list says, a file that a gate command of the base's manifest
+    names (``_gate_words``, which states the limit of that rule).
+
+    ``needs_owner`` marks a refusal that another run cannot get past.
 
     Without `confirm` the command is a verdict-only dry run (safe default).
     ``review_source`` is passed to both ``decide`` calls (#794).
@@ -629,6 +647,9 @@ def merge_exec(
         actual_base = mergeauth.pr_base_branch(repo, number)
     except SourceError as exc:
         out["refused"] = f"base unreadable: {exc}"
+        return out
+    if expected_base is not None and actual_base != expected_base:
+        out["refused"] = f"PR base is {actual_base!r}, not {expected_base!r}; nothing was merged"
         return out
     source = {} if review_source is None else {"review_source": review_source}
     verdict = decide(repo, number, repo_path=repo_path, base=base, sleep=sleep, **source)
@@ -673,6 +694,7 @@ def merge_exec(
         return out
     out["enforcement_paths"] = enforcement["enforcement_paths"]
     if enforcement["workflow_or_gates"] and not workflows_change_approved:
+        out["needs_owner"] = True
         out["refused"] = (
             "D-M2: this diff touches the enforcement layer "
             f"({', '.join(enforcement['enforcement_paths'][:5])}); "
@@ -695,6 +717,50 @@ def merge_exec(
             return out
         out["conflict_assertion"] = "clean"
 
+    if expected_base is not None:
+        theirs = _left_to_owner(enforcement["paths"], DEFAULT_OWNER_PATHS if owner_paths is None else owner_paths)
+        if theirs:
+            out["needs_owner"] = True
+            out["refused"] = (
+                f"release.owner_paths in .apipe/pipeline.yaml (or another spelling of a D-M2 path) leaves this "
+                f"merge to the owner: the diff touches "
+                f"{', '.join(theirs[:5])}{f' and {len(theirs) - 5} more' if len(theirs) > 5 else ''}; "
+                f"nothing was merged"
+            )
+            return out
+
+    if expected_base is not None:
+        try:
+            words = {word.casefold() for word in _gate_commands(repo, actual_base)}
+        except SourceError as exc:
+            out["refused"] = (f"the gate commands on {actual_base} are unreadable, so a change to a gate's script "
+                              f"cannot be ruled out: {exc}; nothing was merged")
+            return out
+        scripts = [p for p in enforcement["paths"]  # a named file, or a link in place of a folder above one
+                   if p.casefold() in words or any(w.startswith(p.casefold() + "/") for w in words)]
+        if scripts:
+            out["needs_owner"] = True
+            out["refused"] = (
+                f"a gate command of .apipe/pipeline.yaml on {actual_base} names "
+                f"{', '.join(scripts[:5])}{f' and {len(scripts) - 5} more' if len(scripts) > 5 else ''}: "
+                f"the owner merges a change to a gate; nothing was merged"
+            )
+            return out
+
+    if expected_base is not None:
+        try:
+            both = _changed_on_both(repo, number, before, actual_base)
+        except SourceError as exc:
+            out["refused"] = f"what {actual_base} changed since the branch left it is unreadable: {exc}"
+            return out
+        if both:
+            out["needs_owner"] = True
+            out["refused"] = (
+                f"{actual_base} changed {', '.join(both[:5])} since the branch left it, so the landed files would "
+                f"differ from the reviewed head and the landing could not be verified; nothing was merged"
+            )
+            return out
+
     try:
         if (mergerepo.pr_oid(repo, number) != before or
             mergeauth.pr_base_branch(repo, number) != actual_base):
@@ -705,7 +771,8 @@ def merge_exec(
         return out
 
     # From here the merge command has been started (#771). It is never repeated, and "refused"
-    # needs a successful read that shows the PR is not merged; anything less is unknown.
+    # needs GitHub's own refusal and a successful read that shows the PR is not merged; anything less
+    # is unknown, because GitHub may still perform the merge: queued or auto-merge armed (#829).
     failed = ""  # why the command did not report success
     unfinished = False  # it did not end by itself, so GitHub may still perform it
     enough = None  # reads that show "not merged" after which a plain refusal is reported (#789)
@@ -741,12 +808,10 @@ def merge_exec(
         return _unknown(f"{failed or f'gh pr merge {number} exited 0'}; "
                         f"the PR state could not be read afterwards ({exc})")
     if landed is None:
-        if unfinished:
-            return _unknown(f"{failed}; a re-read did not show PR #{number} as merged")
-        out["refused"] = failed or (
-            f"merge command exited 0 but the PR state never advanced off "
-            f"head {before[:12]} within the poll budget"
-        )
+        if enough is None:  # nothing proves a refusal
+            return _unknown(f"{failed or f'gh pr merge {number} exited 0'}; a re-read did not show PR "
+                            f"#{number} as merged (it may be queued or armed for auto-merge)")
+        out["refused"] = failed
         return out
 
     out["land_sha"] = landed  # the PR is merged: every exit from here names the commit
@@ -806,8 +871,39 @@ def merge_exec(
     return out
 
 
+#: The compare API lists at most this many files, so a list this long may be cut.
+_COMPARE_FILES_LIMIT = 300
+
+
+def _changed_on_both(repo: str, number: int, head: str, base: str) -> list[str]:
+    """The paths of PR ``number`` that ``base`` changed too since ``head`` left it; ``SourceError`` unless complete."""
+    data = mergeauth.gh_api(f"repos/{repo}/compare/{head}...{quote(base, safe='')}")
+    ahead = data.get("ahead_by") if isinstance(data, dict) else None
+    if type(ahead) is not int:
+        raise SourceError("the comparison of the head with the base has no ahead_by")
+    if ahead == 0:
+        return []
+    files = data.get("files")
+    if not isinstance(files, list) or len(files) >= _COMPARE_FILES_LIMIT:
+        raise SourceError("the base's changes are not listed completely; if it changed "
+                          f"{_COMPARE_FILES_LIMIT} files or more since the branch left it, update the branch with it")
+    theirs: set[str] = set()
+    for row in files:
+        name = row.get("filename") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name:
+            raise SourceError("the comparison lists a file without a name")
+        theirs.add(name)
+        if isinstance(row.get("previous_filename"), str):
+            theirs.add(row["previous_filename"])
+    ours = _pr_changed_paths(repo, number, include_removed=True)
+    if ours is None:
+        raise SourceError("the PR's changed-file list could not be read")
+    return sorted(theirs & set(ours))
+
+
 def _pr_changed_paths(repo: str, number: int, *, include_removed: bool = False) -> list[str] | None:
-    """Read all files and check REST changed_files, including deleted rows."""
+    """Read all files and check REST changed_files. ``include_removed`` also lists deleted files and the
+    old name of a renamed one: every path the diff takes something from."""
     endpoint = f"repos/{repo}/pulls/{number}/files?per_page=100"
     try:
         rows = mergeauth._array_rows(mergeauth._gh_api_pages(endpoint), endpoint,
@@ -819,10 +915,14 @@ def _pr_changed_paths(repo: str, number: int, *, include_removed: bool = False) 
         if not all(row.get("status") in {"added", "modified", "removed", "renamed", "copied", "changed", "unchanged"}
                    for row in rows):
             return None
+        renamed = [row.get("previous_filename") for row in rows if row["status"] == "renamed"]
+        if include_removed and not all(isinstance(name, str) and name for name in renamed):
+            return None
     except (SourceError, AttributeError):
         return None
-    return [row["filename"] for row in rows
-            if include_removed or row["status"] != "removed"]
+    paths = [row["filename"] for row in rows
+             if include_removed or row["status"] != "removed"]
+    return paths + renamed if include_removed else paths
 
 
 def _branch_of(base: str) -> str:
@@ -831,11 +931,14 @@ def _branch_of(base: str) -> str:
 
 
 # D-M2: the paths whose change IS the enforcement layer. `.github/workflows/`
-# is the CI that judges the PR, and the manifest `gates:` block is what
-# `apipe check` runs — weakening either makes the gate readable rather than
-# satisfied, which is exactly what @user's out-of-band approval is for.
-ENFORCEMENT_PREFIXES = (".github/workflows/",)
-ENFORCEMENT_FILES = (".apipe/pipeline.yaml",)
+# is the CI that judges the PR, the manifest `gates:` block is what
+# `apipe check` runs and `.apipe/pipeline/` is the gate code CI runs from the PR
+# head — weakening one makes the gate readable rather than satisfied, which is
+# exactly what @user's out-of-band approval is for. The manifest's `release:`
+# block says who may merge (#829), so the whole file is listed; the guard's
+# configuration is the owner's alone.
+ENFORCEMENT_PREFIXES = (".github/workflows/", ".apipe/pipeline/", ".claude/hooks/", ".claude/agents/")
+ENFORCEMENT_FILES = (".apipe/pipeline.yaml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json")
 # User extensions (roles, steps, extension packages) run inside the line, so a
 # change to them is enforcement-layer too (phase 2a).
 EXTENSION_PREFIXES = (".apipe/roles/", ".apipe/steps/", ".apipe/extensions/")
@@ -845,6 +948,62 @@ def _is_enforcement_path(path: str) -> bool:
     if path.startswith(ENFORCEMENT_PREFIXES + EXTENSION_PREFIXES):
         return True
     return path in ENFORCEMENT_FILES
+
+
+def _left_to_owner(paths: list[str], owner_paths: Sequence[str]) -> list[str]:
+    """Which of ``paths`` the merge nobody watches leaves to the owner (#829): those ``release.owner_paths``
+    names, and those of the fixed D-M2 list in another spelling. Case is folded on both sides, because Windows
+    and macOS open ``claude.md`` as ``CLAUDE.md``."""
+    entries = [entry.casefold() for entry in owner_paths]
+
+    def named(path: str, entry: str) -> bool:
+        if entry.endswith("/"):  # a folder from the root, or a link in its place
+            return path.startswith(entry) or path == entry[:-1]
+        # a file name or an exact path; also a folder from the root written without its slash
+        return (path if "/" in entry else path.rsplit("/", 1)[-1]) == entry or path.startswith(entry + "/")
+
+    return [path for path in paths if _is_enforcement_path(path.casefold())
+            or any(named(path.casefold(), entry) for entry in entries)]
+
+
+def _gate_words(manifest: dict) -> set[str]:
+    """The words of every gate command of ``manifest``, read as paths from the root and from the gate's
+    ``workdir`` (#829). A file of a diff that is one of them belongs to a gate. A word with ``:``, ``,`` or
+    ``@`` (a pytest node id, a mount, an ``@args`` file) is read whole and by its parts.
+
+    The limit: this reads words. It does not see what such a script imports or calls, nor a file reached
+    by a pattern, as a module (``python -m``), after a ``cd`` or through a variable."""
+    gates = manifest.get("gates") or {}
+    if not isinstance(gates, dict):
+        raise SourceError("gates: is not a mapping")
+    words: set[str] = set()
+    for gate in gates.values():
+        if not isinstance(gate, dict):
+            continue
+        workdir = gate.get("workdir")
+        folders = ["."] + ([workdir] if isinstance(workdir, str) else [])
+        for key, command in gate.items():  # cmd, gen_cmd, check_cmd
+            if not str(key).endswith("cmd") or not isinstance(command, str):
+                continue
+            for word in filter(None, re.split(r"""[\s"'`=;&|()<>]+""", command)):
+                parts = [word, *filter(None, re.split("[:,@]", word))]
+                words.update(posixpath.normpath(posixpath.join(folder, part))
+                             for folder in folders for part in parts)
+    return words - {"."}
+
+
+def _gate_commands(repo: str, base: str) -> set[str]:
+    """``_gate_words`` of the manifest on branch ``base``, read live; ``SourceError`` unless it can be read."""
+    data = mergeauth.gh_api(f"repos/{repo}/contents/.apipe/pipeline.yaml?ref={quote(base, safe='')}")
+    if not isinstance(data, dict) or data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
+        raise SourceError("GitHub did not return the content of .apipe/pipeline.yaml")
+    try:
+        manifest = yaml.safe_load(base64.b64decode(data["content"]).decode("utf-8"))
+    except (ValueError, yaml.YAMLError) as exc:
+        raise SourceError(f".apipe/pipeline.yaml cannot be parsed: {type(exc).__name__}") from exc
+    if not isinstance(manifest, dict):
+        raise SourceError(".apipe/pipeline.yaml is not a mapping")
+    return _gate_words(manifest)
 
 
 def enforcement_diff_paths(

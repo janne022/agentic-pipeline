@@ -19,7 +19,7 @@ qa           ``qa-judge`` (read-only) on the exact head. Only ``VERDICT: APPROVE
              ``HEAD:`` line equal to the requested head is an approval; everything else is
              ``DEFECTS_FOUND`` with a defect that says why.
 ci           ``ci_verdict.verdict``.
-merge        ``mergedecide.decide``, read-only; the belt never merges.
+merge        ``mergedecide.decide``, read-only; a merge is the controller's ``submit_release`` (#829).
 verifier     ``plan`` returns the arguments of ``run_independent_milestone_verification`` from
              the strategy's first check. Platform support is the controller's call.
 """

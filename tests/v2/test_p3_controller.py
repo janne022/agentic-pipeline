@@ -767,6 +767,7 @@ def test_release_checks_current_state_inside_submission_transaction(tmp_path: Pa
         return result
 
     monkeypatch.setattr(ctrl, "_check_idempotency", change_state_before_submission)
+    ctrl.root = tmp_path  # release off; this repository's own manifest has it on (#829)
     provider_calls = []
     with pytest.raises(ControllerError) as error:
         ctrl.submit_release(
@@ -797,6 +798,7 @@ def test_legacy_submitted_receipt_cannot_bypass_disabled_release(tmp_path: Path)
             result_snapshot={"submitted": True, "provider_acknowledged": True, "state": snapshot},
         )
         assert ctrl._check_idempotency(conn, "legacy-submit", payload)["submitted"] is True
+    ctrl.root = tmp_path  # release off; this repository's own manifest has it on (#829)
     before = ctrl.get_feature("feat-legacy-merge")
     events_before = ctrl.list_events("feat-legacy-merge")
     provider_calls = []
@@ -877,6 +879,7 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
         provider_calls.append(payload)
         return {"status": "acknowledged", "merge_acknowledged": True, "landed": False}
 
+    ctrl.root = tmp_path  # release off; this repository's own manifest has it on (#829)
     f = ctrl.get_feature("feat-landing")
     for _ in range(2):
         with pytest.raises(ControllerError) as disabled:

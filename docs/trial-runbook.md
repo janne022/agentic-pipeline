@@ -37,15 +37,15 @@ to `apipe run` (#275, #666), described after the table.
 
 | Step | Status in this trial |
 | --- | --- |
-| `apipe run --harness claude` | on Linux, from an approved, spec-verified contract to a merge decision: it starts the workers (`claude -p`) under the controller's `ProcessSupervisor`, verifies each milestone, waits for CI, runs the reviewer and prints the merge decision. It never merges. See "Running `apipe run`" below. |
+| `apipe run --harness claude` | on Linux, from an approved, spec-verified contract to a merge decision: it starts the workers (`claude -p`) under the controller's `ProcessSupervisor`, verifies each milestone, waits for CI, runs the reviewer and prints the merge decision. With `release.auto_merge` it then merges through `submit_release` and verifies the landing (#829). See "Running `apipe run`" below. |
 | Install into the target (`apipe install claude`) | automated command |
 | Owner draft to contract JSON | by hand: the orchestrating session asks the `planner` agent for a plan, then writes the contract file itself (the planner agent is read-only when spawned as a subagent) |
 | `spec lint`, approvals, schedule, lease, verification request, QA admission, review record | controller commands, each run by hand |
 | Implementation | by hand: the orchestrating session starts the `backend-worker` or `frontend-worker` subagent in a worktree; no adapter starts it (#274) |
 | QA | by hand: the session runs `qa-judge` on the exact head and posts the verdict on the PR itself (`qa-judge` never writes to GitHub) |
-| Merge | `merge-decision` and `merge-exec --confirm`, run by hand |
+| Merge | by `apipe run` with `release.auto_merge`; otherwise `merge-decision` and `merge-exec --confirm`, run by hand |
 | `verify-milestone` | on Linux the CLI wires in the `ProcessSupervisor` and runs the command in its own session and process group with a scrubbed environment (no `APIPE_LEASE*`, `APIPE_WORKER*`, token, secret, credential, password or API-key variables); the journal records pgid, sid and env names. On Windows and macOS it is still refused with `verification_supervision_unsupported`: do not work around it, take milestone evidence from the target's CI (#276). |
-| `submit-release` | refused with `release_disabled` unless `release.enabled: true` (#277); then it merges through `merge-exec`. |
+| `submit-release` | refused with `release_disabled` unless `release.enabled: true` (#277, on in this repository); then it merges through `merge-exec`. |
 | Approver and verifier names | plain strings (#279); only `approvals.require_signature` authenticates them, for test corrections and review verdicts. The controller catches self-approval by name, not a caller who lies. |
 
 Say plainly in every trace note when you did something by hand that a station
@@ -60,6 +60,17 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
 - **Linux only.** The run builds one `ProcessSupervisor` for the controller. Without
   one (Windows, macOS, no child subreaper) it exits 2 with
   `process_supervision_unavailable` before any worker starts.
+- **Merging (#829).** With `release: {enabled: true, auto_merge: true}` in the
+  manifest of the checkout `apipe` runs from, a run merges an approved,
+  `mergeable` pull request and ends with `merged`. A pull request on the fixed
+  pipeline paths, on a path in `release.owner_paths` (default: the agent
+  instructions) or on a file a gate command names is left to the owner. The first
+  line on stderr says whether this run will. `--no-merge` ends one run with the
+  decision. A decision that is not `mergeable` (a CI job still running, for
+  example) ends the run with exit 0 and a note that this run merged nothing; the run
+  does not wait, so run the same command again. A merge whose outcome is not
+  known is not repeated: check the pull request and follow the stop's command.
+  When it merges and when it stops: README, "`apipe run` merging on its own".
 - **One process from the first worker to the merge decision.** Workers that hold a
   milestone lease are started through `Controller.spawn_supervised_process`, and
   only the process that started them can verify that they ended. Stay in the
@@ -498,6 +509,9 @@ becomes a follow-up issue.
 
 ### Step 5: merge
 
+A run with `release.auto_merge` has done this step itself. Otherwise, or when the
+run stopped because the change is the owner's to merge:
+
 Check the verdict, then merge. `merge-exec` without `--confirm` only prints the
 verdict. With `--confirm` it merges and targets the exact head.
 
@@ -529,12 +543,21 @@ merged. A run that ended with a merge decision before this
 update gives a new one when `apipe run` is started again.
 
 Use `--base origin/master` for andaluz (the default is `origin/main`). A change
-to `.github/workflows/**` or the manifest gates needs
+to the pipeline itself (`.github/workflows/**`, `.apipe/pipeline.yaml`, the
+vendored gates, extensions or the guard's configuration) needs
 `--workflows-change-approved`, which records the owner's out-of-band approval;
-do not pass it on your own. Never merge with plain `gh pr merge`.
+do not pass it on your own. `submit-release` cannot pass that approval: use
+`merge-exec` for such a change. Never merge with plain `gh pr merge`.
 
 After the merge, check the deployment on Vercel is healthy and look at the live
-site. Then record the landing, using the merge commit:
+site. The controller cannot yet record a merge made by hand, on GitHub or with
+`merge-exec`: the feature stays `QA_APPROVED` until
+[#855](https://github.com/janne022/agentic-pipeline/issues/855). Note the merge
+commit with `apipe run-trace note` (section 3).
+
+`verify-landing` records the landing of a feature that is `MERGING`, the state
+`submit-release` (by hand or in a run) sets when it requests a merge. If that
+landing is not recorded yet, use the merge commit:
 
 ```bash
 apipe controller verify-landing --feature <f> --landing-sha <merge-commit> --target-branch master --idempotency-key <f>-landing
@@ -542,8 +565,10 @@ apipe controller evaluate-release --feature <f> --expected-head-sha <sha>
 ```
 
 `evaluate-release` is read-only evidence. `submit-release` is disabled unless
-`release.enabled: true` is set in `.apipe/pipeline.yaml` (README, "Release");
-`merge-exec` stays the manual release path.
+`release.enabled: true` is set in the `.apipe/pipeline.yaml` of its `--repo` root,
+which is the current directory by default (README, "Release"); this repository
+has it on. `merge-exec` stays the manual merge command; the controller does not
+record what it merges.
 
 ## 3. Recording: what to note at each step
 

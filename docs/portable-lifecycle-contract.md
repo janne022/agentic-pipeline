@@ -15,11 +15,11 @@ file_hashes:
   - 7b186b66e3b7 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 49e9ed6a0ea5 src/agentic_pipeline/_controller_dispatch.py
-  - df1c3f5d9aef src/agentic_pipeline/_controller_release.py
+  - ffb5431e0c77 src/agentic_pipeline/_controller_release.py
   - 3e1b83c2caaf src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - a946597d5fcb src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:0f6fc0a9f1d19e31b5e83db780076254198221481797cc2734477cee07078a3e
+fingerprint: sha256:ccf4430e95cb0d840f2cb832b0c10e4be0091dee46916cc06ea84e0ac12faa2c
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -276,7 +276,9 @@ claude worker that holds a milestone lease is started through
 regular file the adapter tails, so no unread pipe can stall it. Reviewer runs hold
 no lease: they start as plain children of the belt, in its session with a process
 group of their own, and leave no hold. Where the supervisor is unavailable the run
-exits before any worker starts. One `apipe run` process must stay alive from the first
+exits before any worker starts. The belt has no merge command: with `release.auto_merge`
+it merges only through `submit_release` and `verify_landing` (#829, under "`apipe run`
+and the merge" below). One `apipe run` process must stay alive from the first
 worker to the merge decision (`--worker-wait-hours`, `--ci-wait-hours`, 4 hours each by
 default). A belt that exits while a worker or a verification may still run leaves its hold. The next
 `apipe run` releases a hold only on the proof described next; without it, it says why,
@@ -658,7 +660,27 @@ run. No automatic reset of review history or inferred successful cleanup.
   `merge-exec` treats a merge command ended by a signal as unknown. It reports a
   refusal after two reads that show the PR unmerged only when `gh` itself exited
   non-zero with a listed message that says nothing was merged; any other ending
-  re-reads in full.
+  re-reads in full and, without a merge to show, is unknown, never a refusal: GitHub
+  may still perform it, queued or with auto-merge armed (#829).
+- `apipe run` and the merge (#829). With `release: {enabled: true, auto_merge:
+  true}` in the manifest of the controller's root, after a `mergeable` decision the
+  belt calls `submit_release` with the reviewed head and `repo.default_branch`
+  pinned, then `verify_landing`. The setting covers only the repository the
+  manifest's `repo:` block names, and not from the feature's worktree or a linked
+  worktree; a setting switched on during a run does not count for it, and
+  `--no-merge` ends one run with the decision. The key names the head and the
+  number of its attempts the journal shows as refused or resolved unmerged, so it
+  stays the same until one of those is recorded. With a pinned base `merge-exec`
+  also refuses a diff on a path the base changed since the branch left it, and a
+  comparison it cannot read completely: `verify_landing` would refuse that landing.
+  It also leaves to the owner a diff on a path that `release.owner_paths` names
+  (README), or on another spelling of the enforcement list; the list is journalled
+  in `RELEASE_MERGE_REQUESTED`. So is a diff on a file that a gate command of the
+  base's manifest names (README states the limit of that rule).
+  A run that finds `MERGING` merges nothing: it verifies a landing GitHub shows,
+  against the base the request pinned, and otherwise stops with the
+  `resolve-unmerged` command. GitHub has no expected-base precondition, so a PR
+  retargeted during the merge command lands elsewhere and stays `MERGING`.
 - The current active-lease check validates an ID and expiry, but does not
   authenticate the calling process; feature state exposes active lease IDs,
   and the CLI accepts worker and run identifiers from the caller. A portable
@@ -812,7 +834,7 @@ earlier commit does not count once the head moves.
 
 The candidate controller's merge path is off unless the repository's manifest
 turns it on with `release: {enabled: true}`, which is the owner's cutover
-decision. `evaluate_release` stays shadow-only. The existing planner final approval
+decision; `apipe run` calls it only with `release.auto_merge` as well (#829). `evaluate_release` stays shadow-only. The existing planner final approval
 and GitHub merge authority remain in force; a board action or adapter result cannot
 activate or replace them.
 
