@@ -773,7 +773,7 @@ def test_a_skipped_journal_row_leaves_no_refusal_code_never_fired(tmp_path, caps
     assert never["codes"] is None and never["note"] == "a controller record was not read in full"
 
 
-_SESSIONS = ("0f9c2d4e-1111-4222-8333-444455556666", "1a2b3c4d-5555-4666-8777-888899990000")
+_SESSIONS = ("0f9c2d4e-1111-4222-8333-444455556666", "1a2b3c4d-5555-4666-8777-888899990000")  # g0:allow:secrets docs/analytics.md made-up session ids the output must not show
 
 
 def test_an_id_in_a_path_or_in_dataset_text_is_not_printed(tmp_path, capsys):
