@@ -22,6 +22,7 @@ from .events import Event, timestamp
 OUTPUT_VERSION = 1
 _TEXT_CASES = 50
 _TRACE_LINES = 80
+_DAYS_MAX = 36500  # a century: further back than any record, and within what a date can hold
 _EVENT_FIELDS = [f.name for f in dataclasses.fields(Event)]
 # an absolute path that names a user's home, whether or not it is this process's
 _HOME = re.compile(r"(?:^~|(?:^|/)(?:Users|home)/|^/root(?:/|$))", re.I)
@@ -296,8 +297,10 @@ def cmd_patterns(s: Session) -> int:
     seen = None
     with contextlib.suppress(OSError, ValueError, TypeError):
         seen = set(json.loads(seen_file.read_text(encoding="utf-8")))
-    if args.days < 1 or args.threshold < 1:
-        raise UsageError("--days and --threshold must be at least 1")
+    if not 1 <= args.days <= _DAYS_MAX:
+        raise UsageError(f"--days must be from 1 to {_DAYS_MAX}, not {args.days}")
+    if args.threshold < 1:
+        raise UsageError("--threshold must be at least 1")
     events = s.data.events
     result = metrics.patterns(events, _time(args.since), _time(args.until, end=True), args.days, args.threshold,
                               metrics.Counter(events, s.command), seen)
@@ -576,4 +579,8 @@ def analytics_main(argv: list[str]) -> int:
         return _COMMANDS[args.command](Session(args))
     except (UsageError, OSError, sqlite3.Error, review_findings.FindingsError) as exc:
         print(f"apipe analytics: {exc}", file=sys.stderr)
+        return 2
+    except OverflowError:  # a time window that reaches past the first or last date there is
+        print("apipe analytics: the time window reaches past the dates that exist; give a later --since or an "
+              "earlier --until", file=sys.stderr)
         return 2

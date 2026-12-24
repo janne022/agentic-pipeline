@@ -1,9 +1,12 @@
 """The controller database reader (#831): events, links, older versions."""
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
+
+import pytest
 
 from agentic_pipeline import run_trace
 from agentic_pipeline.analytics import events, readers
@@ -187,6 +190,35 @@ def test_ids_and_stations_from_a_source_are_cleaned(tmp_path):
     ])
     (event,) = read(db).events
     assert "\x1b" not in event.id + event.found_at + event.feature and event.found_at == ""
+
+
+@pytest.mark.parametrize("details", ['{"reasons": 5}', '{"defects": "F1"}', '{"affected_paths": {}}', "[1]",
+                                     "{broken"])
+def test_a_malformed_journal_row_is_a_named_skip(tmp_path, details):
+    db = old_database(tmp_path / "c.db", [{"event_type": "FINAL_QA_REFUSED"}, {"event_type": "FEATURE_CREATED"}])
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE journal_events SET details_json = ? WHERE seq = 1", (details,))
+        conn.commit()
+    result = read(db)
+    assert [e.id for e in result.events] == ["journal:evt-2"]
+    assert result.skipped["a journal row that is not as the controller writes it"] == 1
+    assert result.status == "partial" and "journal_events" in result.read
+
+
+def test_a_journal_without_one_readable_row_was_not_read(tmp_path):
+    db = old_database(tmp_path / "c.db", [{"event_type": "FEATURE_CREATED"}])
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE journal_events SET details_json = '7'")
+        conn.commit()
+    assert "journal_events" not in read(db).read
+
+
+@pytest.mark.parametrize("window", [["--days", "100000"], ["--days", "0"], ["--until", "9999-12-31"],
+                                    ["--since", "0001-01-01", "--until", "9000-01-01"]])
+def test_a_time_window_out_of_range_exits_2_with_a_sentence(tmp_path, capsys, window):
+    assert analytics_main(["patterns", *window, "--repo", str(tmp_path)]) == 2
+    said = capsys.readouterr().err
+    assert said.startswith("apipe analytics: ") and "Traceback" not in said
 
 
 def test_without_the_refusals_table_no_rule_is_called_never_fired(tmp_path, capsys):

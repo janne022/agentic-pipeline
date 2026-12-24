@@ -109,6 +109,23 @@ def open_read_only(path: Path) -> sqlite3.Connection:
     return conn
 
 
+_LISTS = ("reasons", "defects", "affected_paths", "cited_defects")
+
+
+def _details(row: dict) -> dict | None:
+    """The details of a journal row; None when they are not the object with lists that the controller writes."""
+    text = row.get("details_json")
+    if text in (None, ""):
+        return {}
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    return value if all(isinstance(value.get(name), (list, type(None))) for name in _LISTS) else None
+
+
 class ControllerReader:
     """The controller database: journal, refusals, failure attempts, spec verdicts, unfinished runs."""
 
@@ -193,7 +210,7 @@ class _Controller:
     def time_pair(self, station: str, key: tuple, event_id: str) -> None:
         """Close the open entry of ``key``; the duration goes on the entry event."""
         entry = self.entered.pop((station, *key), None)
-        if entry is None:
+        if entry not in self.events or event_id not in self.events:
             return
         start, end = self.events[entry]["at"], self.events[event_id]["at"]
         if start and end and end >= start:
@@ -210,8 +227,7 @@ class _Controller:
         else:
             self.result.status = "partial"
             self.result.skip("the table features is absent")
-        for row in self.rows("journal_events", "seq"):
-            self.journal(row)
+        self.journal_rows()
         self.refusals()
         self.failures()
         self.spec_verdicts()
@@ -221,9 +237,29 @@ class _Controller:
 
     # ------------------------------------------------------------------ journal
 
-    def journal(self, row: dict) -> None:
+    def journal_rows(self) -> None:
+        """Every journal row; one that cannot be read is skipped and named, and leaves nothing behind."""
+        rows = self.rows("journal_events", "seq")
+        bad = 0
+        for row in rows:
+            details, before = _details(row), len(self.events)
+            try:
+                if details is None:
+                    bad += 1
+                    continue
+                self.journal(row, details)
+            except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+                bad += 1
+                for added in list(self.events)[before:]:
+                    del self.events[added]
+        if bad:
+            self.result.status = "partial"
+            self.result.skip("a journal row that is not as the controller writes it", bad)
+            if bad == len(rows):
+                del self.result.read["journal_events"]  # none was read: its numbers are unknown, not zero
+
+    def journal(self, row: dict, details: dict) -> None:
         event_type = str(row.get("event_type"))
-        details = _json(row.get("details_json"), {})
         feature = str(row.get("feature_id") or "")
         milestone = str(row.get("milestone_id") or "")
         head = str(row.get("source_head_sha") or "")
@@ -245,7 +281,7 @@ class _Controller:
             outcome = "ignored" if details.get("ignored") else _CI_OUTCOMES.get(state, "")
             summary = f"CI {state}"
         elif event_type == "FINAL_QA_REFUSED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
-            reasons = [str(r) for r in details.get("reasons", []) if isinstance(r, str)]
+            reasons = [r for r in details.get("reasons") or [] if isinstance(r, str)]
             key = reasons[0] if reasons else key
             summary = f"final QA refused: {', '.join(reasons)}"
         elif event_type == "REPAIR_RECORDED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
