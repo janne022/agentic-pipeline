@@ -233,14 +233,14 @@ def test_an_unreadable_skill_path_is_kept(target, capsys, rel):
 
 
 def test_a_write_that_still_fails_is_reported_and_the_install_finishes(target, monkeypatch, capsys):
-    real = Path.write_bytes
+    real = os.replace
 
-    def write(self: Path, data) -> int:
-        if self.as_posix().endswith(UNIT_MD):
-            raise PermissionError("locked by another program")
-        return real(self, data)
+    def replace(src, dst) -> None:  # every file is written by a replace
+        if Path(dst).as_posix().endswith(UNIT_MD):
+            raise PermissionError(13, "locked by another program", str(src))
+        real(src, dst)
 
-    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(os, "replace", replace)
     assert install(target) == 0
     assert f"warning: skill file not written: {UNIT_MD}" in capsys.readouterr().err
     assert (target / ".apipe" / "pipeline" / "run_gate.py").is_file()
