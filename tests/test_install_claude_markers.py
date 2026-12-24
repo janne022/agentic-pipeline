@@ -91,7 +91,8 @@ def test_an_indented_block_in_claude_md_is_not_moved(target, capsys, extra):
     (target / "CLAUDE.md").write_bytes(data)
     before = tree(target)
     assert install(target, *extra) == 1
-    assert f"CLAUDE.md: " in (err := capsys.readouterr().err) and says in err, err
+    err = capsys.readouterr().err
+    assert "CLAUDE.md: " in err and says in err, err
     assert tree(target) == before
 
 
