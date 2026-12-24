@@ -10,10 +10,10 @@ covers:
   - src/agentic_pipeline/guard_plugin.py
 file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
-  - 5e8991ba356d src/agentic_pipeline/guard_hook.py
+  - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
   - 4a15346d6243 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:4836936154c8da93005263436ba6af7b933ce28a2872e5543946c1fce0cabae4
+fingerprint: sha256:0c9a0cbf17525672b29d0eda7a78c9d346fbb2e16617906536e11426009b0189
 ---
 
 # Install the Claude Code mode on another repo
@@ -256,7 +256,7 @@ written. `doctor` flags more than one guard entry and a guard entry naming a mis
 The main session orchestrates; workers implement. Before the other rules, the
 hook refuses (exit 2) a main-session `Write`/`Edit`/`MultiEdit`/`NotebookEdit`
 whose path is inside the project's git work tree (including `.worktrees/**`),
-and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
+a main-session `Workflow` call (below), and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
 `Explore`, `Plan`, `claude-code-guide`, `web-fetch`, `impeccable-*` and the roles
 the repository adds (below) (a bare
 `general-purpose` spawn is refused). The main session is a call without
@@ -270,15 +270,31 @@ Subagent calls are never affected. Writes outside the repository (a scratchpad) 
 
 To let the main session spawn a role of your own, list it under `roles:` in
 `.apipe/pipeline.yaml` at the work tree root ([extending.md](extending.md)). For a spawn, the
-guard reads that file only when the name is outside the fixed list. The name must be kebab-case and none of
-Claude Code's own agents (`general-purpose`, `statusline-setup`, `output-style-setup`,
-`fork`, `claude`), and its entry a mapping without a `remove` key. No manifest, invalid
-YAML or a `roles:` of another shape adds no role. The guard checks no other key of the
-entry; `apipe ext validate` does. Removing a role on the fixed list does not take it off
-that list. `apipe agent init` and `apipe install claude` add the roles to the planner's
-`Agent(...)` allow-list, so run one of them after adding a role (an edited rendered file is
-a conflict until `--force`). Everything else is refused: a spawn that names no role, Claude
-Code's other built-in agents, and agents you define only in `.claude/agents/` or a plugin.
+guard reads that file only when the name is outside the fixed list. The name must be
+kebab-case and none of Claude Code's own agents (the table below), and its entry a mapping
+without a `remove` key. The guard adds no role at all when the manifest is missing or is not
+valid YAML, when `roles:` has another shape, when `roles:`, a role name or a key of a role
+entry is written twice, when any entry under `roles:` is one that `apipe ext validate`
+rejects (an empty mapping, for one), or when that check cannot run; the refusal names the
+entry. An error that `ext validate` reports outside `roles` does not take the roles away.
+Removing a role on the fixed
+list does not take it off that list. `apipe agent init` and `apipe install claude` add the
+roles to the planner's `Agent(...)` allow-list, so run one of them after adding a role (an
+edited rendered file is a conflict until `--force`). Everything else is refused: a spawn
+that names no role, Claude Code's other built-in agents, and agents you define only in
+`.claude/agents/` or a plugin.
+
+**The `Workflow` rule has no effect until the hook's matcher names `Workflow`.**
+`apipe install claude` does not write that name yet, so in an installed repository a
+`Workflow` call runs unjudged. Where the hook does receive a main-session `Workflow` call, it
+refuses it: the tool runs a script that starts agents
+([workflows](https://code.claude.com/docs/en/workflows)), by default the built-in
+`workflow-subagent`, or a type the script names (its `agentType` option). The guard cannot
+tell from a script, a saved workflow's name or a script path which agents will start, so it
+refuses the call whatever it holds. A subagent's call is not judged, and the opt-out below
+turns this rule off too. Other ways to start an agent than `Agent`, `Task` and `Workflow`
+are not judged.
+
 The rule needs the installed matcher (see
 "What it writes in the target") to name `Agent` and `Task`. A repository installed before it
 did keeps the old matcher: `apipe install doctor` reports it as outdated, and
@@ -301,6 +317,23 @@ claude:
 
 A missing key keeps the fence on; so does an unreadable manifest or any other
 value. `PIPELINE_GUARD_DISABLE=1` disables it with the rest of the guard.
+
+#### Claude Code's own agent names
+
+Listing one of these under `roles:` gives no permission to spawn it
+(`role_names.CLAUDE_AGENTS`). "Documentation" is
+[code.claude.com/docs/en/sub-agents](https://code.claude.com/docs/en/sub-agents), read on
+23 December 2026; "program" is the strings of an installed `claude` 2.1.346.
+
+| Name | Source | Main session |
+|---|---|---|
+| `Explore`, `Plan`, `claude-code-guide`, `web-fetch` | documentation, program | allowed (fixed list) |
+| `general-purpose`, `statusline-setup` | documentation, program | refused |
+| `claude` | documentation | refused |
+| `fork` | documentation, program | refused |
+| `worker` | program only (the agent of coordinator mode) | refused |
+| `workflow-subagent` | program only (the default agent of the `Workflow` tool) | refused |
+| `output-style-setup` | neither today; refused before, so kept | refused |
 
 ## The prompt secret guard (opt-in, not installed yet)
 
