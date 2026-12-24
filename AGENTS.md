@@ -1,6 +1,6 @@
 # Working in agentic-pipeline with Claude Code
 
-Claude Code sessions in this repository work under the same pipeline: the
+Claude Code sessions here work under the same pipeline: the
 guard hook, the gates and the role split are enforced or expected, not
 optional.
 
@@ -13,7 +13,7 @@ traceable, move checks to where defects start, remove rules that never fire.
 - **Guard hook** (`PreToolUse` on shell, write and agent-spawn tools,
   `.claude/settings.json`) is the installed guard,
   `python -m agentic_pipeline.guard_hook`, in checkout mode (`APIPE_HOME` is the
-  main checkout): a guard change made in a worktree is enforced only after
+  main checkout): a guard change in a worktree is enforced only after
   merge, pull and `uv sync` there. An unset `APIPE_HOME` blocks every call;
   restart sessions after pulling a settings change. Internals: "The guard" in
   `docs/install-claude.md`. Rules: `plugins/pipeline-guard`, plus the main-thread
@@ -45,7 +45,7 @@ traceable, move checks to where defects start, remove rules that never fire.
   start or crashes blocks (exit 2).
 - **Subagents** (`.claude/agents/`): `planner`, `researcher`, `spec-verifier`,
   `backend-worker`, `frontend-worker`, `qa-judge` (roles defined in #146).
-- **Skills** (`.claude/skills/`) are generated from `skills/` by
+- **Skills** (`.claude/skills/`) are built from `skills/` by
   `python scripts/sync_claude_skills.py`. Edit `skills/`, never the copies.
 - **MCP**: `apipe` (approved on first use) gives read-only graph and decision
   queries. `apipe-dev` (dev-only) runs routine shell jobs and returns bounded
@@ -64,7 +64,7 @@ vendored; do not edit them.
 
 Core rules are in the "Pipeline rules" block below. Additions:
 
-1. **Labels and tickets.** CI labels a pull request (`docs/labels.md`).
+1. **Labels and tickets.** CI labels PRs (`docs/labels.md`).
    Guidance, not a rule: to hand over to a subagent, write a ticket and run
    `apipe ticket brief` (`docs/tickets.md`).
 2. **PR body.** Gates `pr-checklist`, `decision-citation`; decisions:
@@ -75,16 +75,16 @@ Core rules are in the "Pipeline rules" block below. Additions:
 4. **Generated CI.** Use `PYTHONUTF8=1 uv run apipe ci-template --repo .`.
 5. **Independent review.** Guidance, not a rule: a PR whose acceptance asks
    for it is not finished without one. `qa-judge` is told to stay read-only, but it has Bash; no
-   sandbox enforces it.
+   sandbox enforces it. Post verdicts with `apipe findings comment`.
    - **Parallel reviews** (guidance, not rules). Review independent PRs concurrently. Workers and
      `qa-judge` run on Sonnet. The orchestrating session writes executable
      plans: files, functions, required behaviour, tests, verification commands.
 6. **Scope** (guidance, not a rule). A rewrite of security-sensitive parsing such as the guard states
    its threat model and accepted gaps.
 7. **Shallow stacks** (guidance, not a rule). Independent work must not wait behind an epic-sized base.
-8. **CI** runs on self-hosted WSL runners (`hermes-d-wsl-*`). `unit` and
-   `pr-checklist` are required on `main`, and every pipeline job must pass. A
-   green run counts only for the head SHA it ran on.
+8. **CI** uses self-hosted WSL runners (`hermes-d-wsl-*`). `unit`,
+   `pr-checklist` and `decision-citation` are required on `main`, and every
+   pipeline job must pass. A green run counts only for the head SHA it ran on.
 9. **Triage drafts.** Issues labelled `triage` are the owner's drafts: agents
    may expand, review and comment on them when asked, but never plan or
    implement them until the owner removes the label. `apipe ticket new`
@@ -93,7 +93,7 @@ Core rules are in the "Pipeline rules" block below. Additions:
 ## Tests
 
 - Full suite: `uv run pytest -q`. It takes about 25 minutes on Linux; the first
-  graph index build alone takes about 9.
+  graph index build alone about 9.
 - Linux CI is authoritative. Some tests need bash/WSL and fail on plain
   Windows.
 - Layers and forbidden imports are contracts in `[tool.apipe.architecture]` of
@@ -102,8 +102,8 @@ Core rules are in the "Pipeline rules" block below. Additions:
 <!-- apipe:claude-rules begin (managed by `apipe install claude`) -->
 ## Pipeline rules (Claude Code mode)
 
-The guard hook and the gates enforce the rules. The rest is expected too:
-nothing checks the guidance, so follow it yourself.
+The guard hook (where active) and the gates (in CI) enforce the rules.
+Nothing checks the guidance; follow it yourself.
 
 ### Rules
 

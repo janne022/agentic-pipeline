@@ -1,1 +1,21 @@
 {"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/154#issuecomment-6885432066", "verdict": "154.3"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/290#issuecomment-6936634853", "verdict": "290.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/302#issuecomment-6961427674", "verdict": "302.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/353#issuecomment-7056564419", "verdict": "353.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/354#issuecomment-7056581967", "verdict": "354.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/377#issuecomment-7184219954", "verdict": "377.7"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/380#issuecomment-7056883531", "verdict": "380.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/382#issuecomment-7056911168", "verdict": "382.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/383#issuecomment-7057030066", "verdict": "383.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/411#issuecomment-7183638549", "verdict": "411.2"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/431#issuecomment-7226817932", "verdict": "431.1"}
+{"reason": "findings block is invalid; fell back to the heuristic parser", "url": "https://github.com/janne022/agentic-pipeline/pull/442#issuecomment-7228143027", "verdict": "442.1"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/537#issuecomment-7354597308", "verdict": "537.1"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/553#issuecomment-7363405485", "verdict": "553.2"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/555#issuecomment-7364321743", "verdict": "555.2"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/557#issuecomment-7363879089", "verdict": "557.1"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/559#issuecomment-7364172119", "verdict": "559.1"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/560#issuecomment-7367757042", "verdict": "560.2"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/626#issuecomment-7438347586", "verdict": "626.1"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/650#issuecomment-7662481947", "verdict": "650.1"}
+{"reason": "REQUEST_CHANGES without a blocking finding", "url": "https://github.com/janne022/agentic-pipeline/pull/668#issuecomment-7665857476", "verdict": "668.1"}

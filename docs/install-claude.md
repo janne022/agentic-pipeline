@@ -10,10 +10,10 @@ covers:
   - src/agentic_pipeline/guard_plugin.py
 file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
-  - 5e8991ba356d src/agentic_pipeline/guard_hook.py
+  - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 4a15346d6243 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:4836936154c8da93005263436ba6af7b933ce28a2872e5543946c1fce0cabae4
+  - ec3e995924ae src/agentic_pipeline/install_claude.py
+fingerprint: sha256:006bba37c471b6b44980bb78db530ba27a57e85d1e3175b1a64c77da2028a3da
 ---
 
 # Install the Claude Code mode on another repo
@@ -36,7 +36,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
-| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched. The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
+| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
 | `CLAUDE.md` | Exactly `@AGENTS.md`, so Claude Code, Codex and OpenCode read the same text. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
 | `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
 | `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
@@ -256,7 +256,7 @@ written. `doctor` flags more than one guard entry and a guard entry naming a mis
 The main session orchestrates; workers implement. Before the other rules, the
 hook refuses (exit 2) a main-session `Write`/`Edit`/`MultiEdit`/`NotebookEdit`
 whose path is inside the project's git work tree (including `.worktrees/**`),
-and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
+a main-session `Workflow` call (below), and a main-session `Agent`/`Task` spawn of anything but the pipeline roles,
 `Explore`, `Plan`, `claude-code-guide`, `web-fetch`, `impeccable-*` and the roles
 the repository adds (below) (a bare
 `general-purpose` spawn is refused). The main session is a call without
@@ -270,15 +270,31 @@ Subagent calls are never affected. Writes outside the repository (a scratchpad) 
 
 To let the main session spawn a role of your own, list it under `roles:` in
 `.apipe/pipeline.yaml` at the work tree root ([extending.md](extending.md)). For a spawn, the
-guard reads that file only when the name is outside the fixed list. The name must be kebab-case and none of
-Claude Code's own agents (`general-purpose`, `statusline-setup`, `output-style-setup`,
-`fork`, `claude`), and its entry a mapping without a `remove` key. No manifest, invalid
-YAML or a `roles:` of another shape adds no role. The guard checks no other key of the
-entry; `apipe ext validate` does. Removing a role on the fixed list does not take it off
-that list. `apipe agent init` and `apipe install claude` add the roles to the planner's
-`Agent(...)` allow-list, so run one of them after adding a role (an edited rendered file is
-a conflict until `--force`). Everything else is refused: a spawn that names no role, Claude
-Code's other built-in agents, and agents you define only in `.claude/agents/` or a plugin.
+guard reads that file only when the name is outside the fixed list. The name must be
+kebab-case and none of Claude Code's own agents (the table below), and its entry a mapping
+without a `remove` key. The guard adds no role at all when the manifest is missing or is not
+valid YAML, when `roles:` has another shape, when `roles:`, a role name or a key of a role
+entry is written twice, when any entry under `roles:` is one that `apipe ext validate`
+rejects (an empty mapping, for one), or when that check cannot run; the refusal names the
+entry. An error that `ext validate` reports outside `roles` does not take the roles away.
+Removing a role on the fixed
+list does not take it off that list. `apipe agent init` and `apipe install claude` add the
+roles to the planner's `Agent(...)` allow-list, so run one of them after adding a role (an
+edited rendered file is a conflict until `--force`). Everything else is refused: a spawn
+that names no role, Claude Code's other built-in agents, and agents you define only in
+`.claude/agents/` or a plugin.
+
+**The `Workflow` rule has no effect until the hook's matcher names `Workflow`.**
+`apipe install claude` does not write that name yet, so in an installed repository a
+`Workflow` call runs unjudged. Where the hook does receive a main-session `Workflow` call, it
+refuses it: the tool runs a script that starts agents
+([workflows](https://code.claude.com/docs/en/workflows)), by default the built-in
+`workflow-subagent`, or a type the script names (its `agentType` option). The guard cannot
+tell from a script, a saved workflow's name or a script path which agents will start, so it
+refuses the call whatever it holds. A subagent's call is not judged, and the opt-out below
+turns this rule off too. Other ways to start an agent than `Agent`, `Task` and `Workflow`
+are not judged.
+
 The rule needs the installed matcher (see
 "What it writes in the target") to name `Agent` and `Task`. A repository installed before it
 did keeps the old matcher: `apipe install doctor` reports it as outdated, and
@@ -301,6 +317,23 @@ claude:
 
 A missing key keeps the fence on; so does an unreadable manifest or any other
 value. `PIPELINE_GUARD_DISABLE=1` disables it with the rest of the guard.
+
+#### Claude Code's own agent names
+
+Listing one of these under `roles:` gives no permission to spawn it
+(`role_names.CLAUDE_AGENTS`). "Documentation" is
+[code.claude.com/docs/en/sub-agents](https://code.claude.com/docs/en/sub-agents), read on
+23 December 2026; "program" is the strings of an installed `claude` 2.1.346.
+
+| Name | Source | Main session |
+|---|---|---|
+| `Explore`, `Plan`, `claude-code-guide`, `web-fetch` | documentation, program | allowed (fixed list) |
+| `general-purpose`, `statusline-setup` | documentation, program | refused |
+| `claude` | documentation | refused |
+| `fork` | documentation, program | refused |
+| `worker` | program only (the agent of coordinator mode) | refused |
+| `workflow-subagent` | program only (the default agent of the `Workflow` tool) | refused |
+| `output-style-setup` | neither today; refused before, so kept | refused |
 
 ## The prompt secret guard (opt-in, not installed yet)
 
@@ -527,11 +560,28 @@ a gate file, an agent role, the generated workflow, the rules block) stops the
 install with exit 1 and a list of conflicts; nothing is written. `--force`
 replaces exactly those entries. Unreadable or invalid files exit 2.
 
-The install also stops with exit 2 before its first write, also with `--force`,
-when a directory it needs is not one or is a link that leads nowhere (dangling,
-a loop, or one Windows cannot follow): `.claude`, its `agents` folder, `.apipe`,
-`.apipe/pipeline` (vendored gates only), `.github`, and `.github/workflows`
-(with a manifest only). The message names the path.
+The install also stops with exit 2 before its first write, also with `--force`
+and `--dry-run`, when a target cannot be used. The message names the path.
+
+- A directory it needs is not one, is a link that leads nowhere (dangling, a
+  loop, or one Windows cannot follow) or cannot be listed and entered:
+  `.claude`, its `agents` folder, `.apipe`, `.apipe/pipeline` (vendored gates
+  only), `.github`, and `.github/workflows` (with a manifest only).
+- A file it is about to write is read-only, or the folder it goes into (the
+  nearest one that exists) is. This covers the design files. A file or folder
+  that needs no change may be read-only. Skill files follow "Your own skills"
+  instead: they are kept and named.
+
+A write can still fail after that (a lock, an ACL Python cannot read, a full
+disk). The install then exits 2 and names the path, what was already written and
+what may be incomplete; run it again once the cause is fixed. Each file is
+replaced through a temporary file beside it, so it holds its old or its new
+bytes, never a part; its mode and a symlink to it stay (a hard link does not).
+
+The markers of the rules block count only as whole lines outside a code fence, so
+a marker quoted in your text is left alone. Two blocks, or a begin or end marker
+without the other, stop the install with exit 1, also with `--force`; fix the
+file by hand.
 
 `.apipe/pipeline.yaml.proposed` follows the rule of "Running `apipe init`
 again": an edited one is kept and named, `--force` replaces it.
@@ -570,6 +620,15 @@ files are written only with `--design`.
 `apipe run` does not read these copies: it takes its `testing-*` skills from the
 target's own `skills/`, then from the station, then from the package.
 
+## The generated workflow in `install doctor`
+
+With a `.apipe/pipeline.yaml`, `doctor` compares `.github/workflows/pipeline.yml`
+(line endings ignored) with what `apipe ci-template` makes for that manifest, and
+prints a `warning:` when it differs, is missing or cannot be compared. A warning
+does not change the exit code: a change you made on purpose, a damaged file and
+the output of an older station are the same differing bytes, so `doctor` cannot
+tell them apart.
+
 ## Updating
 
 The station is the checkout `APIPE_HOME` points to. `apipe install claude`
@@ -598,7 +657,17 @@ not a release tag, and (main channel) any branch but `main`; it never resets
 or forces.
 
 Re-installing writes guard-protected files, so run it yourself, outside the
-Claude session: `apipe install claude --force --repo <repo>`. `--apply` runs
+Claude session: `apipe install claude --force --repo <repo>`. Without `--force`
+a rules block or workflow that the new version renders differently is a conflict
+and nothing is written.
+
+`--force` does not tell an old version from a change you made on purpose: it also
+replaces your own edits to the generated workflow, the role files and the gate
+files (and the rest under "Overwrite rules"). To see them first, run the same
+command with `--dry-run` without `--force`, which lists each conflict; or commit
+before you run it and read `git diff` afterwards.
+
+`--apply` runs
 it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set
 (exit 3, command printed instead).
 

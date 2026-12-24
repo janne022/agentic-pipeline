@@ -135,17 +135,28 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   is not shown as the feature's change; when GitHub does not answer, or the
   answer is not between the feature's base commit and the head, it is the
   feature's base commit, and the prompt says that merged changes are included.
-  Files the worktree holds but git does not track are counted and warned about. All of it comes from the controller and git, not from the
+  Files of the worktree that git does not track and no `.gitignore` ignores are
+  counted and warned about, and so is an untracked `.gitignore` that no tracked
+  `.gitignore` covers; the local exclude files are not applied. Files that a
+  tracked `.gitignore` ignores are neither listed nor counted. All of it comes from the controller and git, not from the
   worker's report or the pull request text, and is marked as data. A part that is
   missing, unreadable or of another head or contract is named as missing. The
   reviewer can only read files in the worktree (`Read`, `Grep`, `Glob`): no shell,
   no tests, no gates, no `gh`, so it verifies nothing by running it, and green CI
   in the prompt says only what those checks ran. The prompt is one command-line
-  argument of at most 131071 UTF-8 bytes. File diffs that do not fit are left out
-  whole, the smallest being kept first, and each is named with its size for the
-  reviewer to read in the worktree (it then sees the file, not the change). When
-  even the list of files does not fit, it is cut too (first names in path order)
-  and the prompt says how many are not listed. Contract, evidence, defects and
+  argument of at most 131071 UTF-8 bytes. What does not fit is cut in this order,
+  and the prompt says so: the names of untracked files (their count stays); file
+  diffs, whole, the smallest being kept first, each named with its size for the
+  reviewer to read in the worktree (it then sees the file, not the change); the
+  middle of long defect texts, which the reviewer cannot read elsewhere; and last
+  rows of the list of files (files the contract or its cases name are kept first),
+  with the number not listed. When something is cut or unreadable the prompt
+  says what is missing, and the reviewer is told to list under FOLLOW-UPS what it
+  could not see; for files it cannot see it is told to read them in the worktree.
+  Its verdicts stay `APPROVE` or `REQUEST_CHANGES`. A finding blocks if it is a
+  regression or breaks a guarantee of the contract; a fail-open, a leaked secret
+  or lost data in the changed code blocks even if the contract does not name it.
+  Contract, evidence and
   rules are never cut: when they do not fit, the run stops with `owner_decision`
   (`prompt_too_large`) before a reviewer starts and without counting a try.
 - **Repair after QA defects (#746).** When final QA records defects, the run starts

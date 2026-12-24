@@ -6,10 +6,12 @@ status: current
 covers:
   - src/agentic_pipeline/review_findings.py
   - scripts/harvest_review_findings.py
+  - scripts/import_recovered_findings.py
 file_hashes:
-  - 0abf2d49b333 scripts/harvest_review_findings.py
-  - bc0bec288f5b src/agentic_pipeline/review_findings.py
-fingerprint: sha256:04bd2cee582a5b46211a12e8402d4252b20a93186c8fb950ef37a217f0895b0c
+  - b0156ebe2863 scripts/harvest_review_findings.py
+  - 999e019c51b8 scripts/import_recovered_findings.py
+  - 4d0fd4f236f4 src/agentic_pipeline/review_findings.py
+fingerprint: sha256:cf3af7c0203e464c164389e9b32467ca9efa12265e97aff78c5b6b9ee451684a
 ---
 
 # Review findings: schema, harvest and first pattern report
@@ -18,8 +20,9 @@ Part of #265 (Phase 0e). Source framing: `NORTH-STAR.md` (#268): when an output
 is wrong, name the station that let it through and fix the station.
 
 **What this is.** A structured, committed dataset of the qa-judge review record
-of this repository (PRs #120 to #268, harvested from PR comments), one-time
-labels for each finding, and a first pattern report.
+of this repository: PRs #120 to #268 harvested from PR comments with one-time
+labels, later PRs harvested without them, findings recovered from the session
+log (#830), and two pattern reports.
 
 **What it is not.** It is development-of-this-repo data, not trial data. The
 labels are one reviewer's judgment (the session that built this dataset), made
@@ -33,14 +36,87 @@ confirmed defects.
 | File | Content | Produced by |
 |---|---|---|
 | `data/review-findings/verdicts.jsonl` | one line per qa-judge verdict comment: `id` (`<pr>.<ordinal>`), `pr`, `ordinal`, `round`, `head` (first 12 hex chars), `verdict`, `url`, `created_at`, `n_findings`, `findings_block` | harvest |
-| `data/review-findings/raw.jsonl` | one line per finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text` (capped at 480 chars; the comment `url` has the full text), `refs` (file:line), `url` | harvest |
+| `data/review-findings/raw.jsonl` | one line per labelled finding: `id` (`<pr>.<ordinal>.<index>`), `pr`, `verdict`, `round`, `index`, `severity`, `text` (capped at 480 chars; the comment `url` has the full text), `refs` (file:line), `url` | harvest |
+| `data/review-findings/later.jsonl` | the same shape, for harvested findings without a line in `labels.jsonl` (PRs after #268, and late ones on #266 and #267); one with a `structured` block carries its own label | harvest |
 | `data/review-findings/followups.jsonl` | issue comments "Follow-ups from the qa-judge review of #N", with their items (cross-check) | harvest |
 | `data/review-findings/unparsed.jsonl` | verdicts the parser could not read a blocking finding from | harvest |
 | `data/review-findings/manual.jsonl` | findings that are not in a verdict comment (CI-caught breakages on main) | hand-written |
 | `data/review-findings/labels.jsonl` | label per finding id | one-time labelling pass |
+| `data/review-findings/recovered.jsonl` | findings recovered from the session log: `id` (`<pr>.s<head12>.<index>`), `source: "session-log"`, `head` (first 12 hex chars), `reviewed_on`, `round`, `verdict` and `url` (of the head's verdict comment), `structured` (the reviewer's finding) and, for evidence without a line number, `other_evidence` | import |
+| `data/review-findings/recovered-unmapped.jsonl` | recovered reviews whose head belongs to no single PR (head, date, count; no text) | import |
+
+**Reading the dataset** (`apipe findings report` and #831):
+
+- Findings are the rows of `raw.jsonl`, `manual.jsonl`, `later.jsonl` and
+  `recovered.jsonl`. Read all four. They share `id`, `pr`, `severity`, `text` and
+  `refs`. The other files hold no findings: `verdicts.jsonl` (reviews),
+  `followups.jsonl`, `unparsed.jsonl`, `recovered-unmapped.jsonl` and
+  `labels.jsonl`.
+- A finding's label is its line in `labels.jsonl` (all of `raw.jsonl` and
+  `manual.jsonl`); else its `structured` block (all of `recovered.jsonl`, part of
+  `later.jsonl`); else it has none.
+- `id` is unique across the four files, and a test checks it:
+  `<pr>.<ordinal>.<index>` (`raw` or `later`, never both),
+  `<pr>.s<head12>.<index>` (`recovered`), `manual.<n>`. `structured.id` (`F1`) is
+  unique only within one review; do not join on it. A change to the parser can
+  move `ordinal` and `index`.
+
+`raw.jsonl` stays apart from `later.jsonl` because every finding in it has a label
+in `labels.jsonl`, and a test keeps it so.
 
 Labels are kept apart from raw data so they can be revised without a re-harvest.
 The text is copied from this repository's public PR and issue comments only.
+
+## Posting a verdict (#830)
+
+```
+apipe findings comment --report-file <path|-> --head <40-hex PR head> --out <comment.md>
+gh pr comment <n> --body-file <comment.md>
+```
+
+The command writes the comment: verdict, full head, the rest of the report as it
+is and the `json findings` block unchanged (line endings become LF). It posts
+nothing. It exits 2 and writes nothing for a report without exactly one valid
+block (`[]` is valid), with no `VERDICT:` line or contradicting ones, a verdict
+the block contradicts, a `HEAD:` that is not `--head`, or a comment over
+GitHub's 65536 characters. A `VERDICT:` or `HEAD:` line of another value counts
+too behind a list marker, a table cell, a quote or emphasis, because `pr_state`
+reads such lines. It sits under `apipe findings` because it uses that
+module's parser and vocabulary; `controller record-review` writes a controller
+database and needs one.
+
+## Recovered findings (#830)
+
+Between 30 November and 23 December 2026 verdict comments were summaries without
+the block. 476 findings the reviewers had written were extracted from the
+session log (a head reviewed twice counts once, the last review; the extraction
+skipped 10 matches that were not valid JSON). A recount finds four distinct texts
+among such matches: a line of code, the format template and two line-numbered
+copies of blocks whose findings are in `later.jsonl`. The import
+(`python scripts/import_recovered_findings.py --rows .. --comments .. --prs ..`)
+left out 41 that a posted block of their head holds, which the harvest already
+reads, and wrote 435 from 154 reviews on 107 PRs. Every head mapped to a PR. 8
+findings have no round: no verdict comment or findings heading names the head.
+Evidence without a line number is not valid in the schema, so it is moved to
+`other_evidence` (25 findings), not dropped. A head recovered here replaces the
+heuristic reading of its summary comment (`findings_block: "recovered"`), so that
+comment is not counted beside the rows.
+
+A recovered finding is left out only when a posted block of its PR and head (full
+or shortened) has a finding with the same id, severity, class, `escaped_from` and
+`file:line` evidence. The summary is not compared: it was often reworded when
+posted. If the id is there with other values, or the values and evidence are there
+under another id, the row is kept with `maybe_posted_as` naming that finding and
+both scripts count it as ambiguous; no row carries it today. The weak point: a
+block posted with its findings renumbered, where one that moved onto a left-out
+finding's id also has its labels and evidence, hides that finding. All 44
+recovered findings of the nine heads with a posted block were also compared by
+hand: 41 are in the block and 3 are not (#575 F5, #577 F5, #580 F4).
+
+A row whose text a diff gate rightly matches carries a hand-added `gate_note` with
+the allow marker; the import keeps it. The harvest applies the same rule when a
+block is posted later. Recovered rows cite their verdict's `id`, so after a parser
+change that moves ordinals, run the import again (a test fails until then).
 
 ## Schema (also the 0d schema qa-judge emits going forward)
 
@@ -140,16 +216,23 @@ is rendered from it (`python -m agentic_pipeline.agent_roles`).
 ```
 python scripts/harvest_review_findings.py                    # needs gh auth, read-only
 python scripts/harvest_review_findings.py --offline comments.jsonl   # no network
+python scripts/harvest_review_findings.py --missing-since 2026-12-24 # verdicts without a block; exit 1 if any
 apipe findings report [--json] [--data data/review-findings]
 ```
 
 The harvest calls `gh api --paginate repos/<repo>/issues/comments` (it never
-writes to GitHub), keeps comments on PRs `--min-pr` to `--max-pr` (default 120 to
-268) whose heading carries a qa-judge verdict, and rewrites the harvest files
-deterministically (ordered by PR, then comment time). The parser tolerates the
+writes to GitHub), keeps comments on PRs `--min-pr` to `--max-pr` (default 269
+and later beside a `labels.jsonl`, else 120) with a `VERDICT:` line or a qa-judge verdict heading, and rewrites
+the harvest files deterministically (ordered by PR, then comment time). Rows of
+PRs outside the range are kept as they are, so the labelled range does not
+change; unlabelled findings go to `later.jsonl`. The parser tolerates the
 formats seen so far (`## qa-judge (Sonnet), round N (<sha>): VERDICT`,
 `## Independent review, round N: VERDICT at <sha>`, `**[blocking] ...**`,
-`Blocking: none.` plus inline `Follow-ups: a; b`, single-line verdicts). A
+`Blocking: none.` plus inline `Follow-ups: a; b`, single-line verdicts, and
+`VERDICT:` and `HEAD:` lines after the findings block, as on #828 and #836).
+`CANNOT_JUDGE` counts as a verdict when the comment has a block. A block that
+fails the schema is listed in `unparsed.jsonl`; where its entries have a
+`summary` or `title`, they are taken as findings without labels. A
 `REQUEST_CHANGES` with no blocking finding is listed in `unparsed.jsonl`. Finding
 ids depend on parse order: after a re-harvest that changes the parser, re-check
 `labels.jsonl` (`apipe findings report` refuses a label for a missing id).
@@ -232,3 +315,50 @@ needed 10.
 Caveats: one labeller; labels set from text only; October-format verdicts are
 coarser; the parser misses some findings and is the only source for ids; counts
 are findings, not defects, and one defect can appear in several rounds.
+
+## Second pattern report (whole dataset, 2026-12-23)
+
+Dataset: 672 verdicts on 405 PRs and 1128 findings, of which 833 carry a label
+(318 from the November pass, 515 from the reviewer's own block) and 295 do not
+(comments after #268 without a valid block and without a recovered review). The
+counts below are over the 833 labelled findings (100 blocking, 733 advisory).
+
+The ten most repeated (escaped_from, class) groups, by distinct PR:
+
+| Station | Class | PRs | Findings |
+|---|---|---|---|
+| worker | other | 101 | 137 |
+| worker | docs-drift | 75 | 117 |
+| worker | logic-bug | 68 | 127 |
+| worker | missing-negative-test | 67 | 78 |
+| worker | fail-open | 45 | 86 |
+| worker | integration-regression | 31 | 38 |
+| worker | tooling-infra | 29 | 42 |
+| worker | spec-gap | 28 | 32 |
+| worker | security | 20 | 30 |
+| spec | other | 16 | 17 |
+
+Blocking findings by class: integration-regression 30, fail-open 21, logic-bug
+17, docs-drift 15, security 6, tooling-infra 4, scope-creep 3, spec-gap 3,
+test-weakening 1. The most repeated blocking groups by distinct PR are
+worker/integration-regression (24), worker/logic-bug (13), worker/fail-open
+(10) and worker/docs-drift (8). `belt.py` is the file cited on most PRs (25).
+The November list is led by the same station; regressions against `main` have
+moved from 2 blocking findings to 30.
+
+Limits:
+
+- The labels are the reviewers' own (and, up to #268, one labeller's). No second
+  reader checked them.
+- Attribution to the worker is possibly by default. Until 23 December 2026
+  reviewers named the worker for nearly every finding (all 58 recovered blocking
+  findings do). Since then they are asked to name the station that should have
+  caught it first. The split between stations therefore changes on that date
+  without any change in the line; do not compare stations across it. On the first
+  two verdicts posted after it (#828, #836), 4 of 11 findings name another station.
+- `other` is the largest class (173, all advisory): the vocabulary does not fit
+  much of what reviewers note.
+- A recovered review with an empty list leaves no row, so its summary comment is
+  still read heuristically.
+- Counts are findings, not defects: one defect can appear in several rounds. The
+  data gives no evidence levels.

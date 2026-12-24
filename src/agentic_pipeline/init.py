@@ -15,6 +15,7 @@ import unicodedata
 from pathlib import Path, PurePath
 from typing import Callable
 
+from .agent_render import atomic_write
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
 from .init_skips import vendored_dirs, walk
 from .manifest import DEFAULT_GATE_WHEEL_URL, GateSource, ManifestError, load_validate
@@ -521,21 +522,36 @@ def _flat(text: str) -> str:
     return text
 
 
-def vendor_pipeline(target_root: Path) -> list[Path]:
-    """Vendor gates + runner into `<target>/.apipe/pipeline/` as flat modules."""
+def vendored_files() -> dict[str, bytes]:
+    """Name -> content (LF line ends) of every file of the vendored ladder."""
     here = Path(__file__).resolve().parent
-    out_dir = Path(target_root) / ".apipe" / "pipeline"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
+    files: dict[str, bytes] = {}
     for name in VENDORED_MODULES:
         raw = (here / name).read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
-        out = out_dir / name
-        out.write_bytes(_flat(raw).replace("\r\n", "\n").encode("utf-8"))
-        written.append(out)
-    run_gate = out_dir / "run_gate.py"
-    run_gate.write_bytes(RUN_GATE_TEMPLATE.replace("\r\n", "\n").encode("utf-8"))
-    written.append(run_gate)
-    return written
+        files[name] = _flat(raw).replace("\r\n", "\n").encode("utf-8")
+    files["run_gate.py"] = RUN_GATE_TEMPLATE.replace("\r\n", "\n").encode("utf-8")
+    return files
+
+
+def vendored_stale(target_root: Path) -> list[str]:
+    """Names of the ladder files that are missing or differ in `<target>/.apipe/pipeline/`."""
+    out_dir = Path(target_root) / ".apipe" / "pipeline"
+    return [name for name, data in vendored_files().items()
+            if not (out_dir / name).is_file() or (out_dir / name).read_bytes() != data]
+
+
+def vendor_pipeline(target_root: Path) -> list[Path]:
+    """Vendor gates + runner into `<target>/.apipe/pipeline/` as flat modules.
+
+    Only the `vendored_stale` files are written, so a current one may be read-only.
+    Returns the paths of all ladder files.
+    """
+    out_dir = Path(target_root) / ".apipe" / "pipeline"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = vendored_files()
+    for name in vendored_stale(target_root):
+        atomic_write(out_dir / name, files[name])
+    return [out_dir / name for name in files]
 
 
 ARTIFACTS_GITIGNORE_ENTRY = ".apipe/artifacts/"
@@ -565,6 +581,15 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
     `.gitignore` path.
     """
     path = Path(repo_root) / ".gitignore"
+    data = gitignore_update(repo_root)
+    if data is not None:
+        atomic_write(path, data)
+    return path
+
+
+def gitignore_update(repo_root: Path) -> bytes | None:
+    """What `ensure_artifacts_gitignored` would write; None when nothing is missing."""
+    path = Path(repo_root) / ".gitignore"
     # Bytes in, bytes appended: what the target has stays as it is, whatever
     # its line ends or encoding.
     data = path.read_bytes() if path.exists() else b""
@@ -576,13 +601,12 @@ def ensure_artifacts_gitignored(repo_root: Path) -> Path:
         if e.strip("/") not in ignored
     ]
     if not missing:
-        return path
+        return None
     eol = b"\r\n" if b"\r\n" in data else b"\n"
     if data and not data.endswith(b"\n"):
         data += eol
     added = [ARTIFACTS_GITIGNORE_COMMENT, *missing]
-    path.write_bytes(data + b"".join(line.encode("utf-8") + eol for line in added))
-    return path
+    return data + b"".join(line.encode("utf-8") + eol for line in added)
 
 
 # Every PR template this tool has published or written since (SHA-256, LF line
@@ -622,7 +646,7 @@ def _replace_unchanged(path: Path, new: bytes, is_station: Callable[[bytes], boo
         if not force and not is_station(old):
             return False
     if not dry_run:
-        path.write_bytes(new)
+        atomic_write(path, new)
     return True
 
 
@@ -641,6 +665,15 @@ def write_manifest_proposal(repo_root: Path, gate_source: "GateSource | None" = 
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
     return path, _write_proposal(path, text, force, dry_run)
+
+
+def proposal_would_write(repo_root: Path, *, force: bool = False) -> bool:
+    """Whether `write_manifest_proposal` would change the file."""
+    path, written = write_manifest_proposal(repo_root, force=force, dry_run=True)
+    if not written:
+        return False
+    new = _seal(propose_manifest_yaml(repo_root).encode("utf-8"))
+    return not path.is_file() or path.read_bytes().replace(b"\r\n", b"\n") != new
 
 
 def kept_note(repo_root: Path, path: Path, command: str = "apipe init") -> str:
@@ -686,8 +719,7 @@ def _pr_template_path(repo_root: Path) -> Path:
 def write_pr_template(repo_root: Path) -> Path:
     """Write the current template, over whatever is there."""
     out = _pr_template_path(repo_root)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(_pr_template_text(), encoding="utf-8", newline="\n")
+    atomic_write(out, _pr_template_text().encode("utf-8"))
     return out
 
 
