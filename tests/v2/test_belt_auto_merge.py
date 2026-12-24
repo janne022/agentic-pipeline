@@ -292,7 +292,8 @@ def test_a_controller_without_a_root_does_not_merge_under_the_tests(station, mon
     """Its root is this checkout, which has auto merge on; no test reads that setting (tests/conftest.py)."""
     s = station()
     s.ctrl = _controller().Controller(s.tmp / "c.db", supervisor=ATTESTING)  # no root given
-    assert s.ctrl.get_feature(FID)["repository"].casefold() == "janne022/agentic-pipeline"
+    feature = s.ctrl.get_feature(FID)
+    assert feature["repository"] == TEST_REPO and "agentic-pipeline" in TEST_REPO
     submitted = []
     monkeypatch.setattr(s.ctrl, "submit_release", lambda *a, **k: submitted.append(a))
     code, out, err = s.run()
