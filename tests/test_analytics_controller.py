@@ -4,12 +4,13 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
 
 from agentic_pipeline import run_trace
-from agentic_pipeline.analytics import events, readers
+from agentic_pipeline.analytics import events, index, readers
 from agentic_pipeline.analytics.command import analytics_main
 
 JOURNAL = ("seq INTEGER PRIMARY KEY, event_id TEXT, feature_id TEXT, milestone_id TEXT, event_type TEXT, "
@@ -66,6 +67,41 @@ def test_reading_a_wal_database_changes_no_record_and_sees_what_is_not_checkpoin
         before = db.read_bytes()
         assert {e.id for e in read(db).events} == {"journal:evt-1", "journal:evt-2"}
         assert db.read_bytes() == before, "the database is not written; docs/analytics.md names the -wal and -shm files"
+
+
+def _verification_run(db: Path, ends: float | None) -> Path:
+    """A verification that is not recorded as finished; with ``ends`` 0, without its reservation."""
+    old_database(db, [])
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE verification_runs (reservation_id, feature_id, milestone_id)")
+        conn.execute("INSERT INTO verification_runs VALUES ('vres-1', 'f1', 'M1')")
+        if ends is not None:
+            conn.execute("CREATE TABLE verification_reservations (reservation_id, reserved_at, expires_at)")
+            if ends:
+                conn.execute("INSERT INTO verification_reservations VALUES ('vres-1', ?, ?)", (ends - 60, ends))
+        conn.commit()
+    return db
+
+
+@pytest.mark.parametrize("ends, expected", [
+    (time.time() + 3600, ("verification", "verification_running", "")),
+    (time.time() - 3600, ("stop", "verification_unfinished", "stopped")),
+    (0, ("stop", "verification_unfinished", "stopped")),
+    (None, ("verification", "verification_not_finished", "")),
+], ids=["reservation live", "reservation over", "reservation gone", "no reservations table"])
+def test_a_running_verification_is_no_stop(tmp_path, ends, expected):
+    (event,) = read(_verification_run(tmp_path / "c.db", ends)).events
+    assert (event.kind, event.key, event.outcome) == expected
+
+
+def test_the_index_is_rebuilt_when_a_running_verification_has_run_out(tmp_path, monkeypatch):
+    ends = time.time() + 3600
+    reader = readers.ControllerReader(_verification_run(tmp_path / "c.db", ends))
+    assert [e.kind for e in index.ensure(tmp_path, [reader]).events] == ["verification"]
+    assert not index.ensure(tmp_path, [reader]).refreshed
+    monkeypatch.setattr(time, "time", lambda: ends + 1)
+    again = index.ensure(tmp_path, [reader])
+    assert again.refreshed and [e.kind for e in again.events] == ["stop"]
 
 
 def test_a_missing_or_damaged_database_is_named(tmp_path):

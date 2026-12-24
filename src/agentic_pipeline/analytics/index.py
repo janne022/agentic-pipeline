@@ -27,6 +27,7 @@ class Loaded:
     sources: list[dict]
     built_at: float
     fingerprint: str
+    stale_after: float = 0.0  # see events.ReadResult
     refreshed: bool = False
 
 
@@ -95,8 +96,10 @@ def _write(path: Path, results: Sequence[ev.ReadResult], mark: str) -> None:
                           for e in ordered))
         conn.executemany("INSERT INTO links VALUES (?, ?, ?)",
                          ((x.src, x.type, x.dst) for x in sorted(links) if x.src in rows and x.dst in rows))
+        stale_after = min((r.stale_after for r in results if r.stale_after), default=0.0)
         conn.executemany("INSERT INTO meta VALUES (?, ?)", [
-            ("fingerprint", mark), ("built_at", repr(time.time())), ("sources", json.dumps(sources))])
+            ("fingerprint", mark), ("built_at", repr(time.time())), ("sources", json.dumps(sources)),
+            ("stale_after", repr(stale_after))])
         conn.commit()
 
 
@@ -132,7 +135,8 @@ def load(path: Path) -> Loaded:
             record["files"] = tuple(json.loads(record["files"]))
             rows.append(ev.Event(**record))
         links = [ev.Link(*r) for r in conn.execute("SELECT src, type, dst FROM links ORDER BY rowid")]
-    return Loaded(rows, links, json.loads(meta["sources"]), float(meta["built_at"]), meta["fingerprint"])
+    return Loaded(rows, links, json.loads(meta["sources"]), float(meta["built_at"]), meta["fingerprint"],
+                  float(meta["stale_after"]))
 
 
 def ensure(repo: Path, readers: Sequence[ev.Reader]) -> Loaded:
@@ -141,7 +145,8 @@ def ensure(repo: Path, readers: Sequence[ev.Reader]) -> Loaded:
     with contextlib.suppress(sqlite3.Error, KeyError, ValueError, TypeError):
         if path.is_file():
             loaded = load(path)
-            if loaded.fingerprint == fingerprint(readers):
+            over = loaded.stale_after and time.time() >= loaded.stale_after
+            if loaded.fingerprint == fingerprint(readers) and not over:
                 return loaded
     loaded = load(refresh(repo, readers))
     loaded.refreshed = True

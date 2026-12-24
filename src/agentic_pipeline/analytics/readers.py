@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .. import activity_ledger, review_findings, role_names, run_trace
+from .. import activity_ledger, lease_clock, review_findings, role_names, run_trace
 from .events import FIELD_MAX, FILES_MAX, Event, Link, ReadResult, clean, digest, timestamp
 
 _PR_REF = re.compile(r"(?:\bPR\s*#?|^#|/pull/)(\d{1,7})\b", re.I)
@@ -462,13 +462,39 @@ class _Controller:
             self.link(eid, "belongs-to", self.contracts.get((feature, str(row.get("contract_hash") or ""))))
 
     def unfinished(self) -> None:
+        reading = lease_clock.read()
         for position, row in enumerate(self.rows("verification_runs", "reservation_id"), 1):
+            ends = self.reservation_end(row.get("reservation_id"), reading)
+            summary = "a verification was started and is not recorded as finished"
+            if ends is None:
+                kind, key, outcome = "verification", "verification_not_finished", ""
+                summary += "; whether it still runs cannot be told"
+            elif ends > reading[0]:  # its reservation is live: it still runs, which is no stop
+                kind, key, outcome = "verification", "verification_running", ""
+                summary = "a verification is running"
+                self.result.stale_after = min(self.result.stale_after or ends, ends)
+            else:
+                kind, key, outcome = "stop", "verification_unfinished", "stopped"
             eid = self.add(self._id("verification-run", digest(row.get("reservation_id"))),
                      str(row.get("feature_id") or ""), where=f"verification_runs row {position} by reservation_id",
-                     station="milestone-verification", kind="stop", key="verification_unfinished",
-                     milestone=row.get("milestone_id"), outcome="stopped",
-                     summary="a verification was started and is not recorded as finished")
+                     station="milestone-verification", kind=kind, key=key, milestone=row.get("milestone_id"),
+                     outcome=outcome, summary=summary)
             self.link(eid, "belongs-to", self.created.get(str(row.get("feature_id") or "")))
+
+    def reservation_end(self, reservation_id: Any, reading: lease_clock.Reading) -> float | None:
+        """When the reservation of a verification run ends, 0 when it has none; None when that cannot be told."""
+        if "verification_reservations" not in self.tables:
+            return None
+        try:
+            row = self.conn.execute("SELECT reserved_at, expires_at FROM verification_reservations "
+                                    "WHERE reservation_id = ?", (reservation_id,)).fetchone()
+            if row is None:
+                return 0.0
+            if "boot_deadlines" not in self.tables:
+                reading = (reading[0], None)
+            return lease_clock.ends_at(self.conn, reservation_id, row[0], row[1], reading)
+        except (sqlite3.Error, TypeError, ValueError, OverflowError):
+            return None
 
 
 def _skips(result: ReadResult) -> int:

@@ -99,6 +99,8 @@ class ReadResult:
     links: list[Link] = field(default_factory=list)
     read: dict[str, int] = field(default_factory=dict)
     skipped: dict[str, int] = field(default_factory=dict)
+    # the wall-clock time at which what was read stops being true although no file changes; 0 is never
+    stale_after: float = 0.0
 
     def count(self, what: str, by: int = 1) -> None:
         self.read[what] = self.read.get(what, 0) + by
