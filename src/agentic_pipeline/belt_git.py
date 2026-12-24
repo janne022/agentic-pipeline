@@ -1,6 +1,7 @@
 """What the belt reads from git for its reviewer (#747), through the controller's hardened ``run_git`` (#572)."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -65,11 +66,33 @@ def git_review_base(worktree: Path, base: str, merged: str | None, head: str) ->
 
 
 def git_untracked(worktree: Path) -> list[str] | None:
-    """Files of ``worktree`` that git does not track and no ``.gitignore`` covers; None when they cannot be listed.
-    The repository's and the user's own exclude files are not applied: nothing reviews them."""
+    """Files of ``worktree`` that git does not track and no ``.gitignore`` covers, and the untracked ``.gitignore``
+    files that hide themselves or are hidden by another file than a tracked ``.gitignore`` (#816); None when they
+    cannot be listed. The repository's and the user's own exclude files are not applied: nothing reviews them."""
+    others = ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"]
+    ignore_files = ["--", ":(glob)**/.gitignore"]
+    deadline = time.monotonic() + REVIEW_DIFF_SECONDS
+
+    def run(args: list[str], ok: tuple[int, ...] = (0,)) -> bytes:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired("git " + args[0], REVIEW_DIFF_SECONDS)
+        done = run_git(worktree, args, timeout=left, config=("-c", "core.quotePath=false"))
+        if done.returncode not in ok:
+            raise subprocess.CalledProcessError(done.returncode, "git " + args[0])
+        return done.stdout
+
     try:
-        out = run_git(worktree, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], check=True,
-                      timeout=REVIEW_DIFF_SECONDS).stdout
-    except (OSError, subprocess.SubprocessError):
+        found = [raw for raw in run(others).split(b"\0") if raw]
+        hidden = [raw for raw in run([*others, "--ignored", *ignore_files]).split(b"\0") if raw]
+        if hidden:
+            tracked = tuple(raw + b":" for raw in run(["ls-files", "-z", *ignore_files]).split(b"\0") if raw)
+            for start in range(0, len(hidden), 50):  # bounded command lines
+                batch = hidden[start:start + 50]
+                # One line per path, in order: "<source>:<line>:<pattern>\t<path>". Exit 1: none is ignored.
+                lines = run(["check-ignore", "--no-index", "--verbose", "--non-matching", "--",
+                             *map(os.fsdecode, batch)], ok=(0, 1)).splitlines()
+                found += [raw for raw, line in zip(batch, lines, strict=True) if not line.startswith(tracked)]
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return sorted(raw.decode("utf-8", "backslashreplace") for raw in out.split(b"\0") if raw)
+    return sorted(raw.decode("utf-8", "backslashreplace") for raw in found)
