@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agentic-pipeline - Floor design</title>
+<style>
+/* Values mirror design/tokens/floor.tokens.json */
+:root{
+  color-scheme:dark;
+  --bg:#15181a;--surface:#1e2225;--raised:#272c30;--line:#3a4147;--dot:#2c3236;--edge:#66717a;
+  --text:#ecebe6;--muted:#aeb4b9;--focus:#9ecbff;--desk:#ffd24a;--desk-ink:#1d1700;
+  --queued:#bfc3c8;--running:#5fd8b2;--ci:#8cbcff;--quiet:#a9c9bb;--stalled:#ffa766;--owner:#ffd45c;--failed:#ff938a;--tooling:#eba3e6;--done:#98cf8e;--cancelled:#a9adb4;
+  --queued-t:#313539;--running-t:#263836;--ci-t:#2b343f;--quiet-t:#2f3637;--stalled-t:#39322d;--owner-t:#39372c;--failed-t:#393031;--tooling-t:#37323c;--done-t:#2d3732;--cancelled-t:#2f3336;
+}
+@media (prefers-color-scheme:light){:root:not([data-theme=dark]){
+  color-scheme:light;
+  --bg:#eceff0;--surface:#ffffff;--raised:#f4f6f7;--line:#c5ccd1;--dot:#cfd5d9;--edge:#747e86;
+  --text:#1b2024;--muted:#4d555c;--focus:#1657b0;--desk:#ffd84d;--desk-ink:#1d1700;
+  --queued:#50575e;--running:#08684f;--ci:#1d539f;--quiet:#42624f;--stalled:#8f4500;--owner:#725000;--failed:#a3231a;--tooling:#852785;--done:#2b6423;--cancelled:#565d64;
+  --queued-t:#eeeeef;--running-t:#e6f0ed;--ci-t:#e8eef5;--quiet-t:#ecefed;--stalled-t:#f4ece6;--owner-t:#f1eee6;--failed-t:#f6e9e8;--tooling-t:#f3e9f3;--done-t:#eaf0e9;--cancelled-t:#eeeff0;
+}}
+:root[data-theme=light]{
+  color-scheme:light;
+  --bg:#eceff0;--surface:#ffffff;--raised:#f4f6f7;--line:#c5ccd1;--dot:#cfd5d9;--edge:#747e86;
+  --text:#1b2024;--muted:#4d555c;--focus:#1657b0;--desk:#ffd84d;--desk-ink:#1d1700;
+  --queued:#50575e;--running:#08684f;--ci:#1d539f;--quiet:#42624f;--stalled:#8f4500;--owner:#725000;--failed:#a3231a;--tooling:#852785;--done:#2b6423;--cancelled:#565d64;
+  --queued-t:#eeeeef;--running-t:#e6f0ed;--ci-t:#e8eef5;--quiet-t:#ecefed;--stalled-t:#f4ece6;--owner-t:#f1eee6;--failed-t:#f6e9e8;--tooling-t:#f3e9f3;--done-t:#eaf0e9;--cancelled-t:#eeeff0;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow-wrap:break-word}
+h1,h2,h3,p,ul,ol,dl,dd{margin:0;padding:0}
+ul,ol{list-style:none}
+h2{font-size:19px;line-height:1.3;font-weight:700}
+h3{font-size:16px;line-height:1.35;font-weight:600}
+button{font:inherit;color:inherit;cursor:pointer}
+code{font-family:"Cascadia Mono",Consolas,monospace;font-size:.93em}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.queued{--c:var(--queued);--t:var(--queued-t)}.running{--c:var(--running);--t:var(--running-t)}.ci{--c:var(--ci);--t:var(--ci-t)}.quiet{--c:var(--quiet);--t:var(--quiet-t)}.stalled{--c:var(--stalled);--t:var(--stalled-t)}.owner{--c:var(--owner);--t:var(--owner-t)}.failed{--c:var(--failed);--t:var(--failed-t)}.tooling{--c:var(--tooling);--t:var(--tooling-t)}.done{--c:var(--done);--t:var(--done-t)}.cancelled{--c:var(--cancelled);--t:var(--cancelled-t)}
+.st{display:inline-flex;align-items:center;gap:6px;color:var(--c);font-weight:600;font-size:13px;line-height:1.4;white-space:nowrap}
+.meta{font-size:13px;color:var(--muted)}
+.muted{color:var(--muted)}
+
+/* ---------- window chrome ---------- */
+.app{display:flex;flex-direction:column;height:100vh}
+.tbar{height:45px;flex:none;display:flex;align-items:stretch;background:var(--surface);border-bottom:1px solid var(--line);user-select:none}
+.brand{display:flex;align-items:center;gap:8px;padding:0 16px 0 14px;font-size:13px;font-weight:700;white-space:nowrap}
+.brand .i{width:18px;height:18px}
+.tabs{display:flex;align-items:stretch;gap:4px}
+.tabs button{border:0;background:none;color:var(--muted);font-weight:600;padding:0 14px;min-width:64px;border-bottom:3px solid transparent;border-top:3px solid transparent}
+.tabs button[aria-current=page]{color:var(--text);border-bottom-color:var(--text)}
+.drag{flex:1;min-width:24px}
+.conn{display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px;color:var(--muted);white-space:nowrap}
+.conn.bad{color:var(--stalled);font-weight:600}
+.tool{border:0;background:none;min-width:44px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;font-size:13px;color:var(--muted)}
+.tool:hover{background:var(--raised);color:var(--text)}
+.proto-btn{align-self:center;min-height:44px;border:1px dashed var(--line);border-radius:8px;background:none;color:var(--muted);font-size:13px;padding:0 10px;margin-right:8px}
+.cap{display:flex}
+.cap button{width:46px;border:0;background:none;display:grid;place-items:center}
+.cap button:hover{background:var(--raised)}
+.cap button.close:hover{background:#c42b1c;color:#fff}
+.cap svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
+.proto{position:fixed;z-index:50;top:48px;right:8px;width:360px;max-width:calc(100vw - 16px);max-height:calc(100vh - 56px);overflow:auto;background:var(--raised);border:1px dashed var(--edge);border-radius:12px;padding:12px;display:grid;gap:10px;font-size:13px}
+.proto div{display:flex;flex-wrap:wrap;gap:4px}
+.proto b{width:100%}
+.proto button{min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.proto button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+
+.banner{flex:none;display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:2px 16px;border-bottom:2px dashed var(--stalled);background:var(--stalled-t);color:var(--text)}
+.banner .i{color:var(--stalled)}
+.banner p{flex:1;min-width:240px}
+
+/* ---------- page grid ---------- */
+.content{flex:1;min-height:0;display:grid;gap:12px;padding:12px;grid-template-columns:296px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.col{min-width:0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.col>*{flex:none}
+.wide .content{grid-template-columns:340px minmax(0,1fr) 340px}
+.band .content{display:flex;flex-direction:column;overflow:auto}
+.band .content>*{flex:none}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;min-width:0}
+.head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:6px 16px;min-height:56px;border-bottom:1px solid var(--line)}
+.empty{padding:16px;display:grid;gap:8px}
+
+/* ---------- desk ---------- */
+.desk{overflow:hidden}
+.desk>.dh{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:14px 16px;min-height:56px}
+.desk.on{border-color:var(--desk)}
+.desk.on>.dh{background:var(--desk);color:var(--desk-ink)}
+.desk .item{padding:14px 16px;border-top:1px solid var(--line);display:grid;gap:6px}
+.desk .item.first{background:var(--owner-t)}
+.desk .item p{font-size:14px}
+.row{display:flex;justify-content:space-between;gap:8px 12px;align-items:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--edge);background:var(--surface);font-weight:600;font-size:14px;white-space:nowrap}
+.btn.primary{background:var(--text);border-color:var(--text);color:var(--bg)}
+.btn:hover{filter:brightness(1.08)}
+.bandbar{display:flex;align-items:stretch;position:relative}
+.bandbar .lab{background:var(--desk);color:var(--desk-ink);padding:10px 16px;display:grid;align-content:center;border-radius:13px 0 0 13px;min-width:116px}
+.bandbar .mid{flex:1;min-width:0;padding:10px 16px;display:grid;gap:2px;align-content:center}
+.bandbar .acts{display:flex;gap:8px;align-items:center;padding:10px 12px 10px 0}
+.pop{position:absolute;z-index:20;background:var(--surface);border:1px solid var(--edge);border-radius:12px;box-shadow:0 12px 32px rgb(0 0 0/.35);padding:6px;width:320px;animation:pop 150ms cubic-bezier(.2,0,0,1)}
+@keyframes pop{from{opacity:0;transform:translateY(-4px)}}
+.pop button{display:grid;grid-template-columns:1fr auto;gap:2px 8px;width:100%;min-height:52px;padding:6px 10px;border:0;background:none;text-align:left;border-radius:8px;align-items:center}
+.pop button:hover{background:var(--raised)}
+.pop button span.meta{grid-column:1/-1}
+
+/* ---------- segmented ---------- */
+.seg{display:flex;gap:2px;background:var(--bg);border-radius:10px;padding:2px}
+.seg button{min-height:44px;padding:0 14px;border:0;border-radius:8px;background:none;color:var(--muted);font-weight:600;font-size:14px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--raised);color:var(--text);box-shadow:inset 0 0 0 1px var(--edge)}
+
+/* ---------- canvas ---------- */
+.canvas-wrap{overflow:auto;border-radius:0 0 13px 13px;background:var(--bg) radial-gradient(var(--dot) 1.3px,transparent 1.4px) 0 0/20px 20px}
+.sizer{position:relative;margin:0 auto}
+.canvas{position:absolute;left:0;top:0;width:908px;height:396px;transform-origin:0 0}
+.canvas>svg{position:absolute;inset:0;overflow:visible}
+.e{fill:none;stroke:var(--edge);stroke-width:1.8}
+.e.alt{stroke-dasharray:3 5}
+.e.lit{stroke:var(--done);stroke-width:3.5}
+.e.loop{stroke:var(--failed);stroke-width:3.5}
+.e.now{stroke:var(--owner);stroke-width:3.5;stroke-dasharray:9 7;animation:march 1200ms linear infinite}
+@keyframes march{to{stroke-dashoffset:-32}}
+.arrow{fill:var(--edge)}
+.el{position:absolute;font-size:13px;line-height:1.25;color:var(--muted);text-align:center;white-space:nowrap;background:var(--bg);border-radius:6px;padding:1px 4px;transform:translate(-50%,-50%)}
+.el.above{transform:translate(-50%,-100%)}
+.el.hot{color:var(--text);font-weight:600}
+.node{position:absolute;background:var(--surface);border:1.5px solid var(--edge);padding:8px 10px;display:flex;flex-direction:column;gap:1px}
+.node.process{border-radius:4px;border-top-width:6px}
+.node.agent{border-radius:28px;padding:11px 14px 10px}
+.node.cur{border-color:var(--c);border-width:2.5px;border-top-width:2.5px;box-shadow:0 0 0 4px var(--t)}
+.node.process.cur{border-top-width:6px}
+.kind{display:flex;gap:6px;align-items:center;font-size:13px;line-height:1.3;color:var(--muted);white-space:nowrap}
+.node h3{white-space:nowrap}
+.node.tight h3{white-space:normal;line-height:1.2}
+.node.gate{align-items:center;justify-content:center;gap:6px;padding:8px 2px}
+.node .sub{font-size:13px;color:var(--muted);line-height:1.3;margin-top:1px}
+.chips{display:flex;gap:6px;margin-top:auto}
+.chip{flex:1;min-width:0;height:44px;display:flex;align-items:center;justify-content:center;gap:5px;border-radius:10px;border:1.5px solid var(--c);background:var(--t);color:var(--c);font-weight:700;font-size:13px;padding:0 4px;white-space:nowrap}
+.chip.owner{background:var(--desk);color:var(--desk-ink);border-color:var(--desk)}
+.more{flex:1.2;min-width:0;height:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:10px;border:1.5px solid var(--edge);background:var(--raised);font-weight:700;font-size:13px;line-height:1.2;padding:0}
+.more span{display:flex;gap:2px}
+.more .i{width:13px;height:13px;color:var(--c)}
+.passes{display:flex;gap:5px;margin-top:auto;align-items:center}
+.passes span{width:26px;height:26px;display:grid;place-items:center;border-radius:7px;border:1.5px solid var(--c);color:var(--c);background:var(--t)}
+.passes span.stale{border-style:dashed;border-color:var(--edge);color:var(--muted);background:none}
+.meter{display:flex;gap:5px;align-items:center;margin-top:auto;font-size:13px;font-weight:700;min-height:26px}
+.meter i{width:22px;height:10px;border-radius:6px;background:var(--stalled)}
+.end{position:absolute;width:166px;height:40px;border-radius:20px;border:1.5px dashed var(--edge);display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600;background:var(--surface)}
+.end.lit{background:var(--desk);color:var(--desk-ink);border:2px solid var(--desk)}
+.handle{position:absolute;width:9px;height:9px;margin:-4.5px;background:var(--bg);border:1.5px solid var(--edge)}
+.handle.round{border-radius:50%}
+.token{position:absolute;left:0;top:0;width:14px;height:14px;border-radius:50%;background:var(--running);border:2px solid var(--bg);offset-rotate:0deg}
+.legend{position:absolute;left:8px;top:364px;display:flex;gap:16px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;gap:8px;align-items:center}
+.sq,.pill{display:inline-block;width:20px;height:13px;border:1.5px solid var(--edge)}
+.sq{border-top-width:4px;border-radius:2px}.pill{border-radius:8px}
+
+/* ---------- lists ---------- */
+.dock{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;align-items:start}
+.dock.one{grid-template-columns:minmax(0,1fr)}
+.phead{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 16px 8px}
+.list li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;padding:5px 16px;border-top:1px solid var(--line);align-items:center}
+.list .t{font-weight:600;font-size:14px;line-height:1.4}
+.list .m{grid-column:1/-1;font-size:13px;color:var(--muted)}
+.stations li{padding:12px 16px;border-top:1px solid var(--line);display:grid;gap:4px}
+.stations li:first-child{border-top:0}
+.stations .n{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.stations .n b{display:inline-flex;gap:8px;align-items:center;min-width:170px}
+.note{padding:10px 16px;border-top:1px dashed var(--edge);font-size:13px}
+
+/* ---------- run view ---------- */
+.lanes{padding:10px 16px 12px;display:grid;gap:4px}
+.lane{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:center;font-size:13px;line-height:1.35}
+.lane>span{display:flex;gap:8px;align-items:center;color:var(--c)}
+.lane>span em{font-style:normal;color:var(--text);white-space:nowrap}
+.track{position:relative;height:18px;background:var(--bg);border-radius:4px}
+.track i{position:absolute;top:2px;bottom:2px;background:var(--c);border-radius:3px;min-width:3px}
+.axis{display:flex;justify-content:space-between;margin-left:212px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.hist li{display:grid;grid-template-columns:44px 16px minmax(0,1fr);gap:8px;padding:9px 16px;border-top:1px solid var(--line);align-items:start;font-size:14px;line-height:1.45}
+.hist time{color:var(--muted);font-variant-numeric:tabular-nums;font-size:13px}
+.hist .i{margin-top:2px;color:var(--c)}
+.tag{display:inline-block;border:1px dashed var(--edge);border-radius:6px;padding:0 6px;font-size:13px;color:var(--muted);white-space:nowrap}
+.fold{min-height:44px;margin-top:4px;border:1px solid var(--line);background:var(--raised);border-radius:8px;padding:0 12px;font-size:13px;font-weight:600}
+.folded{margin-top:4px;font-size:13px;color:var(--muted)}
+.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;padding:12px 16px;font-size:14px;border-top:1px solid var(--line)}
+.facts dt{color:var(--muted)}
+.runhead{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center}
+.runhead h2{font-size:24px;line-height:1.25;letter-spacing:-.01em}
+.runhead>div:first-child{flex:1 1 420px;min-width:0}
+
+/* ---------- small window ---------- */
+.desktop{flex:1;display:grid;place-items:center;background:var(--bg);overflow:auto;padding:16px}
+.mini{width:380px;height:640px;max-height:calc(100vh - 32px);display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--edge);border-radius:10px;overflow:hidden;box-shadow:0 16px 48px rgb(0 0 0/.35)}
+.small .mini{width:100vw;height:100vh;max-height:none;border:0;border-radius:0}
+.mini .tbar .brand{flex:1;min-width:0;padding-left:12px}
+.mini .tool{padding:0}
+.mbody{flex:1;min-height:0;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:8px}
+.mbody>*{flex:none}
+.group{overflow:hidden}
+.group>h2{font-size:15px;padding:10px 12px;display:flex;justify-content:space-between}
+.group.need>h2{background:var(--desk);color:var(--desk-ink)}
+.job{display:grid;grid-template-columns:44px minmax(0,1fr);gap:2px 8px;width:100%;min-height:56px;padding:10px 12px;text-align:left;background:none;border:0;border-top:1px solid var(--line)}
+.job:hover{background:var(--raised)}
+.job .no{grid-row:span 3;font-weight:700;font-size:13px;padding-top:2px;font-variant-numeric:tabular-nums}
+.job .t{font-weight:600;font-size:14px;line-height:1.35}
+.job .why{font-size:13px;color:var(--muted);line-height:1.4}
+.job.first{background:var(--owner-t)}
+.ticks{display:flex;gap:3px;margin:4px 0}
+.ticks i{flex:1;height:10px;background:var(--c);border-radius:1px}
+.ticks i.a{border-radius:5px}
+
+/* ---------- tray and notification sheet ---------- */
+.sheet{flex:1;min-height:0;overflow:auto;padding:16px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));align-content:start}
+.trays li{display:grid;grid-template-columns:52px 52px minmax(0,1fr);gap:12px;align-items:center;padding:10px 16px;border-top:1px solid var(--line)}
+.tb{width:52px;height:44px;border-radius:8px;display:grid;place-items:center}
+.tb.d{background:#1f1f1f;color:#fff}.tb.l{background:#eeeeee;color:#1a1a1a}
+.tb svg{width:16px;height:16px}
+.toast{margin:16px;width:364px;max-width:calc(100% - 32px);background:var(--raised);border:1px solid var(--edge);border-radius:8px;padding:14px 16px;display:grid;gap:8px;box-shadow:0 12px 32px rgb(0 0 0/.3)}
+.menu{margin:16px;width:260px;background:var(--raised);border:1px solid var(--edge);border-radius:8px;padding:4px}
+.menu li{min-height:36px;display:flex;align-items:center;padding:0 12px;font-size:14px}
+.menu li+li.sep{border-top:1px solid var(--line)}
+.prose{padding:0 16px 16px;display:grid;gap:8px;font-size:14px}
+.skeleton{height:4px;background:var(--line);overflow:hidden;border-radius:2px}
+.skeleton i{display:block;height:100%;width:30%;background:var(--running);animation:sweep 1400ms ease-in-out infinite}
+@keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+
+.still *{animation:none!important}
+.paused *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.token{display:none}}
+#report{position:fixed;inset:0;z-index:99;background:var(--bg);overflow:auto;padding:16px;margin:0}
+#report pre{font:13px/1.5 Consolas,monospace;white-space:pre-wrap;margin:0}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="queued" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="2.4 2.4"/></symbol>
+  <symbol id="running" viewBox="0 0 16 16"><path d="M5 3.5 12.5 8 5 12.5z"/></symbol>
+  <symbol id="ci" viewBox="0 0 16 16"><path d="M4 2h8M4 14h8M5 2c0 4 6 4 6 6s-6 2-6 6M11 2c0 4-6 4-6 6s6 2 6 6"/></symbol>
+  <symbol id="quiet" viewBox="0 0 16 16"><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3 4.5 4.5 0 0 0 13 9.5z"/></symbol>
+  <symbol id="stalled" viewBox="0 0 16 16"><path d="M1.5 8h3l1.5-4 2 8 1.5-4h5"/></symbol>
+  <symbol id="owner" viewBox="0 0 16 16"><path d="M8 1.5 14.5 8 8 14.5 1.5 8z"/><path d="M8 5v3.5M8 11v.1"/></symbol>
+  <symbol id="failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="m5.7 5.7 4.6 4.6M10.3 5.7 5.7 10.3"/></symbol>
+  <symbol id="tooling" viewBox="0 0 16 16"><path d="M10 2.2a3.6 3.6 0 0 0-3.500 4.600L2.3 11a1.500 1.500 0 0 0 2.100 2.100l4.200-4.200a3.600 3.600 0 0 0 4.600-4.300L11 6.800 9.200 5l2.200-2.200A4 4 0 0 0 10 2.200z"/></symbol>
+  <symbol id="done" viewBox="0 0 16 16"><path d="m3 8.5 3.200 3.200L13 4.500"/></symbol>
+  <symbol id="cancelled" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.300"/><path d="M3.600 12.400 12.400 3.600"/></symbol>
+  <symbol id="agent" viewBox="0 0 16 16"><circle cx="8" cy="5" r="3"/><path d="M2.500 14c.5-3 2.800-4.500 5.500-4.500s5 1.500 5.500 4.500"/></symbol>
+  <symbol id="process" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/><path d="M6 1v2M10 1v2M6 13v2M10 13v2M1 6h2M1 10h2M13 6h2M13 10h2"/></symbol>
+  <symbol id="logo" viewBox="0 0 16 16"><rect x="1" y="2" width="6" height="5" rx="2.500"/><rect x="9" y="9" width="6" height="5" rx=".5"/><path d="M7 4.500h2.500a2 2 0 0 1 2 2V9"/></symbol>
+  <symbol id="pin" viewBox="0 0 16 16"><path d="M5.500 2h5l-.5 4.500 2 2.500H4l2-2.500zM8 9v5"/></symbol>
+  <symbol id="open" viewBox="0 0 16 16"><path d="M9 2.500h4.500V7M13.500 2.500 8 8M11.500 9.500v4h-9v-9h4"/></symbol>
+</svg>
+<div id="root"></div>
+
+<script>
+(function(){
+"use strict";
+var S={screen:'floor',state:'normal',theme:'system',flow:'feature',view:'graph',pop:'',proto:'0',check:''};
+var SC='floor';
+var W={queued:'Queued',running:'Running',ci:'Waiting for CI',quiet:'Quiet, healthy',stalled:'Stalled',owner:'Waiting for you',failed:'Failed',tooling:'Tooling failed',done:'Done',cancelled:'Cancelled'};
+var T651='Refuse an approval a fenced VERDICT/HEAD disagrees with';
+function ic(id,cls){return '<svg class="i'+(cls?' '+cls:'')+'" aria-hidden="true"><use href="#'+id+'"/></svg>'}
+function st(k,text){return '<span class="st '+k+'">'+ic(k)+(text||W[k])+'</span>'}
+function down(){return S.state==='down'}
+function dur(m){if(down())m-=14;return m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min'}
+
+/* ---------- data (example) ---------- */
+var NEED=[
+ {id:'651',k:'owner',age:74,t:T651,why:'Merge decision says not yet: the check on the PC failed, pnpm not found.',act:'Decide issue #838.'},
+ {id:'779',k:'failed',age:125,t:'Bound the decision query output',why:'Tests still fail after repair 2 of 2.',short:'Tests fail after repair 2 of 2.',act:'Change the spec or stop it.'},
+ {id:'771',k:'tooling',age:48,t:'Cache the graph snapshot between gate steps',why:'CI could not run: no space left on the runner. The change was not judged.',short:'No space on the CI runner.',act:'Free disk, rerun CI.'},
+ {id:'805',k:'stalled',age:34,t:'Show the worktree hold in the stall reason',why:'No progress for 34 min and no worker lease.',short:'No worker lease.',act:'Check apipe run.'}];
+var RUN=[
+ {id:'812',k:'running',t:'Fold repeated schedule events',at:'Worker',m:'Worker, try 2 of 3, progress 2 min ago'},
+ {id:'798',k:'ci',t:'Name the missing required check',at:'CI',m:'CI, 8 of 11 checks, 9 min (controller record)'},
+ {id:'820',k:'quiet',t:'Record the review round in the journal',at:'Repair',m:'Repair 1 of 2, silent 26 min, lease valid'}];
+var QUEUE=[
+ {id:'826',t:'Refuse duplicate keys in the gate manifest',m:'Next: starts when a writing slot is free'},
+ {id:'831',t:'Trace escaped defects to a station',m:'Second'},
+ {id:'833',t:'Document the repair budget',m:'After #805'}];
+var FIN=[
+ {id:'475',k:'done',t:'Split the installed rules block',m:'Merged 11:20, no repairs'},
+ {id:'823',k:'done',t:'Allow a second repair',m:'Merged yesterday, 1 repair'},
+ {id:'790',k:'cancelled',t:'Count empty schedules per feature',m:'Replaced by #812, yesterday'}];
+var URG=['owner','failed','tooling','stalled','running','ci','quiet','queued','done','cancelled'];
+
+function need(){return (S.state==='empty'||S.state==='one'||S.state==='starting')?[]:NEED}
+function running(){return (S.state==='empty'||S.state==='starting')?[]:S.state==='one'?[RUN[0]]:RUN}
+function noRuns(){return S.state==='empty'||S.state==='starting'}
+
+/* ---------- flows ---------- */
+function runsAt(){
+  var r={contract:[['queued','3 queued']],worker:[['running','812']],tests:[['stalled','805']],ci:[['ci','798'],['tooling','771']],review:[],repair:[['quiet','820'],['failed','779']],merge:[['owner','651']]};
+  if(noRuns()) return {contract:[],worker:[],tests:[],ci:[],review:[],repair:[],merge:[]};
+  if(S.state==='one') return {contract:[],worker:[['running','812']],tests:[],ci:[],review:[],repair:[],merge:[]};
+  if(S.state==='crowd'){
+    r.worker=[['running','812'],['running','841'],['quiet','842'],['queued','843']];
+    r.tests=[['stalled','805'],['running','844'],['running','845']];
+  }
+  return r;
+}
+var FEAT={nodes:[
+  {id:'contract',kind:'process',n:'Contract',x:8,y:16,w:166,h:120,sub:'You approve it',h_:[[174,76]]},
+  {id:'worker',kind:'agent',n:'Worker',x:250,y:16,w:166,h:120,sub:'Writes the change',h_:[[250,76],[416,76]]},
+  {id:'tests',kind:'process',n:'Tests',x:492,y:16,w:166,h:120,sub:'Runs the suite',h_:[[492,76],[658,76],[535,136],[615,136]]},
+  {id:'ci',kind:'process',n:'CI',x:734,y:16,w:166,h:120,sub:'Required checks',h_:[[734,76],[764,136],[850,136]]},
+  {id:'review',kind:'agent',n:'Review',x:734,y:232,w:166,h:120,sub:'Independent verdict',h_:[[850,232],[734,292],[817,352]]},
+  {id:'repair',kind:'agent',n:'Repair',x:492,y:232,w:166,h:120,sub:'Fixes findings',extra:', at most 2',h_:[[535,232],[615,232],[642,232],[658,292]]},
+  {id:'merge',kind:'process',n:'Merge decision',x:250,y:232,w:166,h:120,sub:'Checks all evidence',h_:[[333,352],[250,264],[250,324]]}],
+ ends:[{id:'merged',n:'Merged',x:8,y:244,icon:'done'},{id:'you',n:'Your desk',x:8,y:304,icon:'owner'}],
+ /* id, path, label, lx, ly, above, run state */
+ edges:[
+  ['e1','M174 76H248','approved',212,71,1,'lit'],['e2','M416 76H490','done',454,71,1,'lit'],['e3','M658 76H732','passed',696,71,1,'lit',' 3x'],
+  ['e4','M850 136V230','passed',850,184,0,'lit',' 3x'],['e5','M535 136V230','failed',535,184,0,'alt'],['e6','M615 232V138','done',615,184,0,'lit',' 2x'],
+  ['e7','M764 136V204H642V230','failed',710,204,0,'alt'],['e8','M734 292H660','changes<br>requested',696,286,1,'loop'],
+  ['e9','M817 352V378H333V354','approved',575,378,0,'lit'],['e10','M250 264H176','merge',212,259,1,'alt'],['e11','M250 324H176','not yet',212,319,1,'now']]};
+var RES={nodes:[
+  {id:'ask',kind:'process',n:'Question',x:8,y:124,w:140,h:120,sub:'You write it',h_:[[148,184]]},
+  {id:'split',kind:'process',gate:1,n:'split',x:196,y:124,w:48,h:120,h_:[[244,156],[244,212],[220,244]]},
+  {id:'web',kind:'agent',n:'Search web',x:296,y:16,w:168,h:120,sub:'Finds sources',h_:[[296,76],[464,76]]},
+  {id:'code',kind:'agent',n:'Read code',x:296,y:232,w:168,h:120,sub:'Reads the repo',h_:[[296,292],[464,292]]},
+  {id:'join',kind:'process',gate:1,n:'join',x:516,y:124,w:48,h:120,h_:[[540,124],[540,244],[564,184]]},
+  {id:'judge',kind:'agent',n:'Judge',x:612,y:124,w:136,h:120,sub:'Looks for gaps',h_:[[612,184],[748,184],[680,244]]},
+  {id:'pub',kind:'process',tight:1,n:'Publish note',x:806,y:124,w:96,h:120,h_:[[806,184]]}],
+ ends:[],
+ edges:[
+  ['r1','M148 184H194','asked',172,179,1],['r2','M244 156H270V76H294','',0,0,0],['r3','M244 212H270V292H294','',0,0,0],
+  ['r4','M464 76H540V122','done',503,71,1],['r5','M464 292H540V246','done',503,287,1],['r6','M564 184H610','all',588,179,1],
+  ['r7','M748 184H804','sound',777,179,1],['r8','M680 244V378H220V246','gaps, at most 3 times',450,378,0]]};
+
+function chipHtml(c){
+  var label=c[0]==='queued'&&/queued/.test(c[1])?c[1]:c[1];
+  return '<button class="chip '+c[0]+'" data-go="run" title="'+(/queued/.test(c[1])?c[1]:'#'+c[1]+', '+W[c[0]])+'" aria-label="'+(/queued/.test(c[1])?c[1]:'Run '+c[1]+', '+W[c[0]])+'">'+ic(c[0])+label+'</button>';
+}
+function stationRuns(list,id){
+  if(!list.length) return '';
+  var l=list.slice().sort(function(a,b){return URG.indexOf(a[0])-URG.indexOf(b[0])});
+  if(l.length<=2) return '<div class="chips">'+l.map(chipHtml).join('')+'</div>';
+  var rest=l.slice(1);
+  return '<div class="chips">'+chipHtml(l[0])+'<button class="more" data-pop="st-'+id+'" aria-expanded="'+(S.pop==='st-'+id)+'" aria-label="'+rest.length+' more runs at this station"><span>'+rest.slice(0,3).map(function(c){return '<span class="'+c[0]+'">'+ic(c[0])+'</span>'}).join('')+'</span>+'+rest.length+'</button></div>';
+}
+function passes(a){return '<div class="passes">'+a.map(function(p){var k=p[0],stale=p[1];return '<span class="'+k+(stale?' stale':'')+'" role="img" aria-label="'+W[k]+(stale?', old head':'')+'" title="'+(stale?'Stale: result for an older head':W[k])+'">'+ic(k)+'</span>'}).join('')+'</div>'}
+var PASS={
+ contract:['Approved, 14 tests',passes([['done']])],
+ worker:['39 min, try 1',passes([['done']])],
+ tests:['14 of 14, 2 stale',passes([['done',1],['done',1],['done']])],
+ ci:['11 of 11, 2 stale',passes([['done',1],['done',1],['done']])],
+ review:['Approved, record',passes([['failed'],['failed'],['done']])],
+ repair:['Both repairs used','<div class="meter"><i></i><i></i>2 of 2 used</div>'],
+ merge:['pnpm not found','<div class="chips"><span class="chip owner" style="height:32px">'+ic('owner')+'Your move</span></div>']};
+
+function canvas(flow,mode){
+  var F=flow==='research'?RES:FEAT, at=runsAt(), run=mode==='run';
+  var paths='',labels='',nodes='',handles='';
+  F.edges.forEach(function(e){
+    var cls=run?(e[6]||''):(flow==='research'?'':(e[0]==='e5'||e[0]==='e7'?'alt':''));
+    paths+='<path id="'+e[0]+'" class="e '+cls+'" d="'+e[1]+'" marker-end="url(#arr-'+mode+')"/>';
+    if(e[2]){var extra=run&&e[7]?e[7]:'';if(run&&e[0]==='e8')extra=' 2x';
+      if(e[0]==='e8'&&extra)extra='<br>2x';
+      labels+='<span class="el'+(e[5]?' above':'')+(run&&cls!=='alt'?' hot':'')+'" data-e="'+e[0]+'" style="left:'+e[3]+'px;top:'+e[4]+'px">'+e[2]+extra+'</span>';}
+  });
+  F.nodes.forEach(function(n){
+    var pos='style="left:'+n.x+'px;top:'+n.y+'px;width:'+n.w+'px;height:'+n.h+'px"';
+    var cur=run&&n.id==='merge'?' cur owner':'';
+    var body='', label=n.n;
+    if(n.gate){nodes+='<div class="node process gate" '+pos+' role="group" aria-label="'+(n.n==='split'?'Split into both branches':'Join, waits for all branches')+'">'+ic('process')+'<span class="kind">'+n.n+'</span></div>';}
+    else{
+      if(run&&flow==='feature'){body='<p class="sub">'+PASS[n.id][0]+'</p>'+PASS[n.id][1];}
+      else if(flow==='research'){
+        var rr={web:['done','R-14'],code:['running','R-14']}[n.id];
+        body=rr&&!noRuns()&&S.state!=='one'?'<div class="chips">'+chipHtml(rr)+'</div>':(n.sub?'<p class="sub">'+n.sub+'</p>':'');
+      }else{
+        var l=at[n.id]||[];body=l.length?stationRuns(l,n.id):'<p class="sub">'+n.sub+'</p>';
+      }
+      var names=(!run&&flow==='feature'&&(at[n.id]||[]).length)?': '+at[n.id].map(function(c){return c[1]+' '+W[c[0]]}).join(', '):'';
+      var kind=n.kind+(n.extra&&!run?n.extra:'');
+      nodes+='<div class="node '+n.kind+(n.tight?' tight':'')+cur+'" '+pos+' role="group" aria-label="'+label+', '+kind+names+'"><div class="kind">'+ic(n.kind)+kind+'</div><h3>'+label+'</h3>'+body+'</div>';
+    }
+    n.h_.forEach(function(h){var dy=(n.kind==='process'&&h[1]===n.y)?0:0;handles+='<i class="handle'+(n.kind==='agent'?' round':'')+'" style="left:'+h[0]+'px;top:'+(h[1]+dy)+'px"></i>'});
+  });
+  F.ends.forEach(function(d){
+    var lit=(d.id==='you')&&(run||(need().length>0));
+    nodes+='<div class="end'+(lit?' lit':'')+'" style="left:'+d.x+'px;top:'+d.y+'px">'+ic(d.icon)+d.n+'</div>';
+  });
+  var pop='';
+  if(!run&&S.pop.indexOf('st-')===0){
+    var id=S.pop.slice(3), nd=FEAT.nodes.filter(function(n){return n.id===id})[0], l=at[id]||[];
+    if(nd&&l.length>2){
+      var titles={'812':'Fold repeated schedule events','841':'Show queue position','842':'Tidy gate names','843':'Explain a held worktree','805':'Show the worktree hold','844':'Cursor for event polling','845':'Name the release lock'};
+      pop='<div class="pop" style="left:'+nd.x+'px;top:'+(nd.y+nd.h+8)+'px" role="dialog" aria-label="Runs at '+nd.n+'">'+l.map(function(c){return '<button data-go="run"><b>#'+c[1]+'</b>'+st(c[0])+'<span class="meta">'+(titles[c[1]]||'Example run')+'</span></button>'}).join('')+'</div>';
+    }
+  }
+  handles+='<div class="legend"><span><i class="sq"></i>square: process</span><span><i class="pill"></i>round: agent</span></div>';
+  return '<div class="canvas-wrap" data-canvas><div class="sizer"><div class="canvas"><svg width="908" height="396" viewBox="0 0 908 396" aria-hidden="true"><defs><marker id="arr-'+mode+'" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path class="arrow" d="M0 0 10 5 0 10z"/></marker></defs>'+paths+'</svg>'+labels+nodes+handles+pop+'</div></div></div>';
+}
+
+function stationList(flow){
+  var at=runsAt();
+  var rows=flow==='research'?[
+   ['process','Question','asked: split',[]],['process','Split','to Search web and Read code, both',[]],['agent','Search web','done: join',noRuns()?[]:[['done','R-14']]],['agent','Read code','done: join',noRuns()?[]:[['running','R-14']]],['process','Join','waits for all, then Judge',[]],['agent','Judge','sound: Publish note. gaps: back to Split, at most 3 times',[]],['process','Publish note','ends the run',[]]]:[
+   ['process','Contract','approved: Worker',at.contract],['agent','Worker','done: Tests',at.worker],['process','Tests','passed: CI. failed: Repair',at.tests],['process','CI','passed: Review. failed: Repair',at.ci],['agent','Review','approved: Merge decision. changes requested: Repair',at.review],['agent','Repair','done: Tests. used up: your desk. At most 2 times',at.repair],['process','Merge decision','merge: Merged. not yet: your desk',at.merge]];
+  return '<ol class="stations">'+rows.map(function(r){return '<li><div class="n"><b>'+ic(r[0])+r[1]+'</b><span class="meta">'+r[0]+'</span>'+r[3].map(function(c){return st(c[0],(/queued/.test(c[1])?c[1]:'#'+c[1]+' '+W[c[0]].toLowerCase()))}).join('')+'</div><p class="meta">'+r[2]+'</p></li>'}).join('')+'</ol>';
+}
+
+/* ---------- blocks ---------- */
+function deskFull(){
+  var n=need();
+  if(S.state==='starting') return '<section class="panel desk" aria-label="Your desk"><div class="dh"><h2>Your desk</h2></div><div class="item"><b>Not known yet</b><p>WSL is still starting. This is not the same as nothing to do.</p></div></section>';
+  if(!n.length){
+    var one=S.state==='one';
+    return '<section class="panel desk" aria-label="Your desk"><div class="dh"><h2>Your desk</h2></div><div class="item">'+st('done','Nothing needs you')+'<p>This panel turns yellow, and Windows tells you, when something does.</p></div>'+(one?'<div class="item"><span class="meta">Meanwhile</span><h3>#812 '+RUN[0].t+'</h3>'+st('running')+'<p class="muted">'+RUN[0].m+'</p><button class="btn" data-go="run">Open run</button></div>':'')+'</section>';
+  }
+  return '<section class="panel desk on" aria-label="Your desk"><div class="dh"><h2>Your desk</h2><h2>'+n.length+'</h2></div><ul>'+n.map(function(x,i){return '<li class="item'+(i?'':' first')+'"><div class="row">'+st(x.k)+'<span class="meta">'+dur(x.age)+(down()?', as of 13:42':'')+'</span></div><h3>#'+x.id+' '+x.t+'</h3>'+(i?'<p>'+x.short+' <b>Do: '+x.act+'</b></p>':'<p>'+x.why+'</p><p><b>Do: '+x.act+'</b></p><div><button class="btn primary" data-go="run">Open run</button></div>')+'</li>'}).join('')+'</ul>'+(S.state==='bad'?'<p class="note">#760 cannot be read (journal record 41 is not valid). The others are shown as usual.</p>':'')+'</section>';
+}
+function deskBand(){
+  var n=need();
+  if(!n.length){
+    var msg=S.state==='starting'?['<b>Not known yet.</b> WSL is still starting.','']:['<b>Nothing needs you.</b> '+(S.state==='one'?'One run is at Worker: #812.':'No runs yet.'),''];
+    return '<section class="panel empty" aria-label="Your desk"><p>'+msg[0]+'</p></section>';
+  }
+  var x=n[0];
+  var pop=S.pop==='desk'?'<div class="pop" style="right:8px;top:calc(100% + 4px)">'+n.slice(1).map(function(y){return '<button data-go="run"><b>#'+y.id+'</b>'+st(y.k)+'<span class="meta">'+y.why+' Do: '+y.act+'</span></button>'}).join('')+(S.state==='bad'?'<p class="note">#760 cannot be read.</p>':'')+'</div>':'';
+  return '<section class="panel bandbar" aria-label="Your desk" style="border-color:var(--desk)"><div class="lab"><h2>Your desk</h2><span class="meta" style="color:inherit">'+n.length+' need you</span></div><div class="mid"><div class="row" style="justify-content:flex-start">'+st(x.k)+'<span class="meta">'+dur(x.age)+'</span></div><h3>#'+x.id+' '+x.t+'</h3><p class="meta">pnpm not found on the PC. <b style="color:var(--text)">Do: '+x.act+'</b></p></div><div class="acts"><button class="btn primary" data-go="run">Open run</button><button class="btn" data-pop="desk" aria-expanded="'+(S.pop==='desk')+'">'+(n.length-1)+' more '+n.slice(1).map(function(y){return '<span class="'+y.k+'" style="color:var(--c);display:inline-flex">'+ic(y.k)+'</span>'}).join('')+'</button></div>'+pop+'</section>';
+}
+function floorPanel(band){
+  var f=S.flow, q=noRuns()||S.state==='one'?0:3, nf=noRuns()?0:S.state==='one'?1:S.state==='crowd'?12:7;
+  var head='<div class="head"><h2>'+(f==='research'?'Research':'Feature line')+'</h2>'+(band?'<span class="meta">Queue '+q+(q?', next #826':'')+'</span>':'')+
+   '<div class="row"><div class="seg" role="group" aria-label="Flow"><button data-k="flow" data-v="feature" aria-pressed="'+(f==='feature')+'">Feature, '+nf+'</button><button data-k="flow" data-v="research" aria-pressed="'+(f==='research')+'">Research, '+(noRuns()||S.state==='one'?0:1)+'</button></div>'+
+   '<div class="seg" role="group" aria-label="Show as"><button data-k="view" data-v="graph" aria-pressed="'+(S.view==='graph')+'">Graph</button><button data-k="view" data-v="list" aria-pressed="'+(S.view==='list')+'">List</button></div></div></div>';
+  var body=S.view==='list'?stationList(f):canvas(f,'floor');
+  var start=S.state==='starting'?'<div class="empty" role="status"><div class="skeleton"><i></i></div><p><b>WSL is starting.</b> The pipeline runs there. The flow is drawn from the last session; runs appear when the pipeline answers.</p></div>':'';
+  return '<section class="panel" aria-label="Flow">'+head+start+body+'</section>';
+}
+function li(x,k){return '<li><span class="t">#'+x.id+' '+x.t+'</span>'+st(k||x.k)+'<span class="m">'+x.m+'</span></li>'}
+function queuePanel(){
+  var none=noRuns()||S.state==='one';
+  return '<section class="panel" data-queue aria-label="Queue"><div class="phead"><h2>Queue</h2><span class="meta">next first</span></div><ul class="list">'+(none?'<li><span class="m">'+(S.state==='starting'?'Not known yet.':'Nothing waits.')+'</span></li>':QUEUE.map(function(x){return li(x,'queued')}).join(''))+(S.state==='bad'?'<li><span class="t">#760</span>'+st('failed','Cannot be read')+'<span class="m">Journal record 41 is not valid</span></li>':'')+'</ul></section>';
+}
+function finPanel(){
+  var none=noRuns()||S.state==='one';
+  return '<section class="panel" aria-label="Recently finished"><div class="phead"><h2>Recently finished</h2></div><ul class="list">'+(none?'<li><span class="m">'+(S.state==='starting'?'Not known yet.':'Nothing finished yet.')+'</span></li>':FIN.map(function(x){return li(x)}).join(''))+'</ul></section>';
+}
+function onePanel(){
+  return '<section class="panel" data-queue aria-label="The one run"><div class="phead"><h2>#812 '+RUN[0].t+'</h2>'+st('running')+'</div><dl class="facts"><dt>At</dt><dd>Worker, try 2 of 3</dd><dt>Last progress</dt><dd>2 min ago, worker lease valid</dd><dt>Before this</dt><dd>13:10 first try ended without a commit</dd><dt>Queue</dt><dd>Nothing waits. Nothing has finished yet.</dd></dl></section>';
+}
+function emptyPanel(){
+  return '<section class="panel empty" data-queue><h2>No runs yet</h2><p>Start one with <code>apipe run</code>. Runs made by <code>apipe run</code> or <code>apipe controller</code> appear at their station, inside a flow or not.</p></section>';
+}
+function runningPanel(){
+  var r=running();
+  return '<section class="panel" aria-label="Running"><div class="phead"><h2>Running now</h2><span class="meta">'+r.length+'</span></div><ul class="list">'+(r.length?r.map(function(x){return li(x)}).join(''):'<li><span class="m">Nothing runs.</span></li>')+'</ul></section>';
+}
+
+function latestPanel(){
+  var E=[['13:54','running','#812 Worker reported progress.'],['13:47','ci','#798 CI: 8 of 11 checks passed.'],['13:30','quiet','#820 Repair 1 of 2 started to run its tests.'],['13:22','stalled','#805 marked stalled: no worker lease.']];
+  if(down())E=E.slice(2);
+  return '<section class="panel" aria-label="Latest events"><div class="phead"><h2>Latest events</h2><span class="meta">all runs, newest first</span></div><ol class="hist">'+E.map(function(e){return '<li class="'+e[1]+'"><time>'+e[0]+'</time>'+ic(e[1])+'<div>'+e[2]+'</div></li>'}).join('')+'</ol></section>';
+}
+function floorView(size){
+  var below=S.state==='empty'?emptyPanel():S.state==='one'?onePanel():'<div class="dock">'+queuePanel()+finPanel()+'</div>';
+  if(size==='band') return deskBand()+floorPanel(true)+below;
+  if(size==='wide'){
+    var mid=S.state==='empty'?emptyPanel():S.state==='one'?onePanel():runningPanel()+latestPanel();
+    return '<div class="col">'+deskFull()+'</div><div class="col">'+floorPanel(false)+mid+'</div><div class="col">'+queuePanel()+finPanel()+'</div>';
+  }
+  return '<div class="col">'+deskFull()+'</div><div class="col">'+floorPanel(false)+below+'</div>';
+}
+
+/* ---------- run view ---------- */
+function moveFull(){
+  return '<section class="panel desk on" aria-label="Your move"><div class="dh"><h2>Your move</h2><b>'+dur(74)+'</b></div><div class="item first">'+st('owner')+'<h3>Decide issue #838</h3><p>Merge decision: not yet. The check on the PC failed, <code>pnpm</code> not found. CI and review are green.</p><div class="row" style="justify-content:flex-start"><button class="btn primary">Open issue #838</button><button class="btn">Open PR #743</button></div><p class="meta">This app only shows. It cannot approve or merge. Next safe step: none until #838 is decided.</p></div></section>';
+}
+function moveBand(){
+  return '<section class="panel bandbar" aria-label="Your move" style="border-color:var(--desk)"><div class="lab"><h2>Your move</h2><span class="meta" style="color:inherit">'+dur(74)+'</span></div><div class="mid">'+st('owner')+'<h3>Decide issue #838</h3><p class="meta">pnpm not found on the PC. CI and review are green. This app cannot approve or merge.</p></div><div class="acts"><button class="btn primary">Open #838</button><button class="btn">PR #743</button></div></section>';
+}
+function hist(){
+  var H=[
+   ['13:47','owner','Merge decision checked again, no change.',['12:47','13:02','13:17','13:32','13:47'],5],
+   ['12:42','owner','Merge decision: not yet. Check on the PC failed, pnpm not found.'],
+   ['12:41','done','Review approved head <code>a41c9e2</code> (controller record).'],
+   ['12:27','done','CI passed, 11 checks, head <code>a41c9e2</code> (controller record).'],
+   ['12:01','done','Tests passed, 14 of 14.'],
+   ['11:58','done','Repair 2 of 2 finished.'],
+   ['11:33','failed','Review: changes requested. An unclosed fence hid the real HEAD line.'],
+   ['11:16','done','CI passed for <code>7d10b3c</code>. <span class="tag">stale: old head</span>'],
+   ['10:50','done','Tests passed, 14 of 14.'],
+   ['10:47','done','Repair 1 of 2 finished.'],
+   ['10:24','failed','Review: changes requested. A tilde fence was not seen as a fence.'],
+   ['10:09','done','CI passed for <code>3c9e1f0</code>. <span class="tag">stale: old head</span>'],
+   ['09:44','done','Tests passed, 14 of 14.'],
+   ['09:41','done','Worker finished, try 1.'],
+   ['09:02','queued','Run started with 14 contract tests.']];
+  if(down())H=H.slice(1);
+  return '<section class="panel" aria-label="What happened"><div class="phead"><h2>What happened</h2><span class="meta">newest first</span></div><ol class="hist">'+H.map(function(h){
+    var fold=h[3]?(S.pop==='fold'?'<p class="folded">'+h[3].join(', ')+'</p>':'')+'<button class="fold" data-pop="fold" aria-expanded="'+(S.pop==='fold')+'">'+h[4]+' times since 12:47</button>':'';
+    return '<li class="'+h[1]+'"><time>'+h[0]+'</time>'+ic(h[1])+'<div>'+h[2]+(fold?'<br>'+fold:'')+'</div></li>'}).join('')+'</ol><div class="note"><button class="btn">Load full history</button></div></section>';
+}
+function lanes(){
+  var total=down()?280:294;
+  function blocks(a){return a.map(function(b){var w=Math.min(b[1],total-b[0]);return '<i style="left:'+(b[0]/total*100)+'%;width:calc('+(w/total*100)+'% - 2px)"></i>'}).join('')}
+  var L=[['running','agent','Agents working','1 h 41 min',[[0,39],[82,23],[151,25]]],
+    ['ci','ci','Tests and CI','1 h 26 min',[[39,28],[105,29],[176,29]]],
+    ['failed','failed','Sent back by review','32 min',[[67,15],[134,17]]],
+    ['done','done','Review that approved','14 min',[[205,15]]],
+    ['owner','owner','Waiting for you',dur(74),[[220,74]]]];
+  return '<div class="lanes" role="group" aria-label="Where the time went"><div class="row"><h3>Where '+dur(294)+' went</h3><span class="meta">09:02 to '+(down()?'13:42':'13:56')+'</span></div>'+L.map(function(l){return '<div class="lane '+l[0]+'"><span>'+ic(l[1])+'<em>'+l[2]+', '+l[3]+'</em></span><div class="track">'+blocks(l[4])+'</div></div>'}).join('')+'<div class="axis" aria-hidden="true"><span>09:02</span><span>10:00</span><span>11:00</span><span>12:00</span><span>13:00</span><span>'+(down()?'13:42':'13:56')+'</span></div></div>';
+}
+function runPanel(){
+  var head='<div class="runhead"><div><h2>#651 '+T651+'</h2><p class="meta">issue-651-run4, PR #743, started 09:02</p></div><div class="seg" role="group" aria-label="Show as"><button data-k="view" data-v="graph" aria-pressed="'+(S.view==='graph')+'">Graph</button><button data-k="view" data-v="list" aria-pressed="'+(S.view==='list')+'">List</button></div></div>';
+  var list='<ol class="stations">'+[['process','Contract','done','Approved, 14 tests'],['agent','Worker','done','Try 1, 39 min'],['process','Tests','done','Passed 3 times, 14 of 14'],['process','CI','done','Passed 3 times; 2 are for old heads (stale). Controller record'],['agent','Review','done','Changes requested 2 times, then approved. Controller record'],['agent','Repair','done','2 of 2 used'],['process','Merge decision','owner','Current step. Not yet: pnpm not found']].map(function(r){return '<li'+(r[2]==='owner'?' aria-current="step"':'')+'><div class="n"><b>'+ic(r[0])+r[1]+'</b><span class="meta">'+r[0]+'</span>'+st(r[2])+'</div><p class="meta">'+r[3]+'</p></li>'}).join('')+'</ol>';
+  return '<section class="panel" aria-label="Run 651">'+head+(S.view==='list'?list:canvas('feature','run'))+lanes()+'</section>';
+}
+function facts(){
+  return '<section class="panel" aria-label="Recorded facts"><div class="phead"><h2>Recorded facts</h2></div><dl class="facts"><dt>Last progress</dt><dd>'+dur(74)+' ago</dd><dt>Worker lease</dt><dd>None recorded</dd><dt>Worktree hold</dt><dd>None</dd><dt>Milestones</dt><dd>1 of 1 verified: parser and tests</dd><dt>CI (controller record)</dt><dd>Passed for head <code>a41c9e2</code></dd><dt>Review (controller record)</dt><dd>Approved for head <code>a41c9e2</code></dd><dt>Verification</dt><dd>Available</dd><dt>Product direction</dt><dd>Not required</dd><dt>Traceability</dt><dd>14 verified, 0 missing, 0 stale</dd></dl></section>';
+}
+function runView(size){
+  if(noRuns()){
+    var p='<section class="panel empty"><h2>'+(S.state==='starting'?'WSL is starting':'No run to show')+'</h2><p>'+(S.state==='starting'?'The run opens when the pipeline answers.':'Start one with <code>apipe run</code>.')+'</p></section>';
+    return size==='band'?p:'<div class="col">'+deskFull()+'</div><div class="col">'+p+'</div>';
+  }
+  if(size==='band') return moveBand()+runPanel()+'<div class="dock">'+hist()+facts()+'</div>';
+  if(size==='wide') return '<div class="col">'+moveFull()+facts()+'</div><div class="col">'+runPanel()+'</div><div class="col">'+hist()+'</div>';
+  return '<div class="col">'+moveFull()+hist()+'</div><div class="col">'+runPanel()+facts()+'</div>';
+}
+
+/* ---------- small window ---------- */
+function cap(mini){
+  var min='<button aria-label="Minimise"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button>';
+  var max=mini?'':'<button aria-label="Maximise"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg></button>';
+  return '<div class="cap">'+min+max+'<button class="close" aria-label="Close to tray"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0 0 10"/></svg></button></div>';
+}
+function job(x,k,why,extra,first){return '<li><button class="job'+(first?' first':'')+'" data-go="run"><span class="no">#'+x.id+'</span><span class="t">'+x.t+'</span>'+st(k,extra)+'<span class="why">'+why+'</span></button></li>'}
+function miniWindow(){
+  var n=need(),r=running(),q=(noRuns()||S.state==='one')?[]:QUEUE;
+  var top=down()?'<div class="panel empty" role="alert">'+st('stalled','Disconnected from WSL')+'<p class="meta">Data from 13:42, 14 min old. <button class="btn">Retry now</button></p></div>':'';
+  if(S.state==='starting') top='<div class="panel empty" role="status"><div class="skeleton"><i></i></div><p><b>WSL is starting.</b></p><p class="meta">What needs you is not known yet.</p></div>';
+  var body=top;
+  if(n.length){
+    body+='<section class="panel group need"><h2><span>Needs you</span><span>'+n.length+'</span></h2><ul>'+n.map(function(x,i){return job(x,x.k,(i?'':'pnpm not found on the PC. ')+x.act+(i?'':'<span class="ticks" role="img" aria-label="Passes: tests, CI, review and repair twice, review approved, waiting for you"><i class="done"></i><i class="done a"></i><i class="done"></i><i class="done"></i><i class="failed a"></i><i class="done a"></i><i class="done"></i><i class="done"></i><i class="failed a"></i><i class="done a"></i><i class="done"></i><i class="done"></i><i class="done a"></i><i class="owner"></i></span>'),W[x.k]+', '+dur(x.age),!i)}).join('')+'</ul></section>';
+  } else if(S.state!=='starting') body+='<div class="panel empty">'+st('done','Nothing needs you')+(S.state==='empty'?'<p class="meta">No runs yet. Start one with <code>apipe run</code>.</p>':'')+'</div>';
+  if(r.length) body+='<section class="panel group"><h2><span>Running</span><span>'+r.length+'</span></h2><ul>'+r.map(function(x){return job(x,x.k,x.m)}).join('')+'</ul></section>';
+  if(q.length) body+='<section class="panel group"><h2><span>Queue</span><span>'+q.length+'</span></h2><ul>'+q.map(function(x){return job(x,'queued',x.m)}).join('')+(S.state==='bad'?'<li><button class="job"><span class="no">#760</span><span class="t">Cannot be read</span>'+st('failed')+'<span class="why">Journal record 41 is not valid</span></button></li>':'')+'</ul></section>';
+  if(q.length) body+='<section class="panel group"><h2><span>Recently finished</span></h2><ul>'+FIN.map(function(x){return job(x,x.k,x.m)}).join('')+'</ul></section>';
+  return '<div class="mini" role="group" aria-label="Small window"><div class="tbar"><div class="brand" data-tauri-drag-region>'+ic(n.length?'owner':'logo')+'<span>'+(S.state==='starting'?'Starting':n.length?n.length+' need you':'Nothing needs you')+'</span></div><button class="tool" aria-pressed="true" aria-label="Keep on top, on" title="Keep on top">'+ic('pin')+'</button><button class="tool" data-go="floor" aria-label="Open the main window" title="Open the main window">'+ic('open')+'</button>'+cap(true)+'</div><div class="mbody">'+body+'</div></div>';
+}
+
+/* ---------- tray and notifications ---------- */
+function tray(kind){
+  var base='<rect x="1" y="2" width="6" height="5" rx="2.5"/><rect x="9" y="9" width="6" height="5" rx=".5"/><path d="M7 4.5h2.5a2 2 0 0 1 2 2V9"/>';
+  var o='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">';
+  if(kind==='calm') return o+base+'</svg>';
+  if(kind==='running') return o+'<rect x="1" y="2" width="6" height="5" rx="2.5"/><path d="M7 4.5h2.5a2 2 0 0 1 2 2V7"/><path d="M7 8.5 15 12 7 15.5z" transform="translate(1 -.5)" fill="currentColor" stroke="none"/></svg>';
+  if(kind==='need') return o+'<path d="M8 .8 15.2 8 8 15.2.8 8z" fill="#ffd24a" stroke="#1d1700" stroke-width="1"/><path d="M8 4.5v4.2M8 10.8v1.4" stroke="#1d1700" stroke-width="1.8"/></svg>';
+  if(kind==='down') return o+'<circle cx="8" cy="8" r="6.2" stroke-width="1.8"/><path d="M3.6 12.4 12.4 3.6" stroke-width="1.8"/></svg>';
+  return o+'<circle cx="3" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="13" cy="8" r="1.6"  stroke-width="1"/></svg>';
+}
+function systemView(){
+  var T=[['calm','Nothing needs you','Outline mark. Tooltip: "Nothing needs you. 0 running."'],['running','Running','Mark with a play wedge. Tooltip: "3 running, 3 queued."'],['need','Needs you','Yellow diamond, for waiting, failed, tooling failed and stalled. Tooltip: "4 need you. First: #651."'],['down','Disconnected','Struck circle, no mark. Tooltip: "Disconnected from WSL. Data from 13:42."'],['start','WSL is starting','Three dots. Tooltip: "Starting WSL."']];
+  return '<div class="sheet" role="main"><section class="panel"><div class="phead"><h2>Tray icon</h2><span class="meta">dark and light taskbar, 16 px</span></div><ul class="trays">'+T.map(function(t){return '<li><span class="tb d">'+tray(t[0])+'</span><span class="tb l">'+tray(t[0])+'</span><div><b>'+t[1]+'</b><p class="meta">'+t[2]+'</p></div></li>'}).join('')+'</ul></section>'+
+  '<section class="panel"><div class="phead"><h2>Windows notification</h2><span class="meta">Windows draws the frame</span></div><div class="toast"><div class="row"><span class="meta">'+ic('logo')+' agentic-pipeline</span><span class="meta">13:56</span></div><h3>Waiting for you: #651</h3><p>Merge decision: not yet. pnpm not found on the PC.</p><div class="row" style="justify-content:flex-start"><button class="btn primary" data-go="run">Open run</button><button class="btn">Dismiss</button></div></div><div class="toast"><div class="row"><span class="meta">'+ic('logo')+' agentic-pipeline</span><span class="meta">13:56</span></div><h3>3 runs need you</h3><p>#779 failed, #771 tooling failed, #805 stalled.</p></div><div class="prose"><p>Sent once, when a run starts needing you. Not while the main window has focus. Never for running or finished work. No button approves, merges or cancels.</p></div></section>'+
+  '<section class="panel"><div class="phead"><h2>Tray menu</h2><span class="meta">right click</span></div><ul class="menu"><li><b>Open agentic-pipeline</b></li><li>Small window, on top</li><li class="sep">Notifications: on</li><li class="sep">Quit</li></ul><div class="prose"><p>Left click opens the main window. Closing the window keeps the app in the tray; the first time, a notification says so.</p></div></section></div>';
+}
+
+/* ---------- chrome ---------- */
+function titlebar(){
+  var conn=down()?'<div class="conn bad">'+ic('stalled')+'Disconnected</div>':S.state==='starting'?'<div class="conn">'+ic('queued')+'Starting WSL</div>':'<div class="conn">Live, 13:56</div>';
+  var sc=S.screen;
+  return '<div class="tbar"><div class="brand" data-tauri-drag-region>'+ic('logo')+'agentic-pipeline</div><nav class="tabs" aria-label="Screens"><button data-go="floor" '+(sc==='floor'?'aria-current="page"':'')+'>Floor</button><button data-go="run" '+(sc==='run'?'aria-current="page"':'')+'>Run #651</button></nav><div class="drag" data-tauri-drag-region></div>'+conn+'<button class="proto-btn" data-k="proto" data-v="'+(S.proto==='1'?'0':'1')+'" aria-expanded="'+(S.proto==='1')+'">Prototype</button><button class="tool" data-go="window" title="Small window, on top" aria-label="Open the small window">'+ic('pin')+'</button>'+cap(false)+'</div>';
+}
+function protoPanel(){
+  if(S.proto!=='1')return '';
+  function g(title,k,a){return '<div role="group" aria-label="'+title+'"><b>'+title+'</b>'+a.map(function(x){return '<button data-k="'+k+'" data-v="'+x[0]+'" aria-pressed="'+(S[k]===x[0])+'">'+x[1]+'</button>'}).join('')+'</div>'}
+  return '<div class="proto">'+g('Screen','screen',[['floor','Floor'],['run','Run'],['window','Small window'],['system','Tray and notification']])+g('State','state',[['normal','Normal'],['one','One run'],['crowd','Many runs'],['empty','Nothing'],['bad','One unreadable'],['down','Disconnected'],['starting','WSL starting']])+g('Flow','flow',[['feature','Feature'],['research','Research']])+g('Theme','theme',[['system','System'],['dark','Dark'],['light','Light']])+'<div><button data-handoff>Replay a handoff</button><button data-check="all">Check layout</button><button data-check="contrast">Check contrast</button></div><p>Example data: all features but #651 and all times are made up.</p></div>';
+}
+
+function sizeClass(){var w=window.innerWidth;return w<560?'small':w<1260?'band':w<1600?'side':'wide'}
+function render(){
+  var size=sizeClass(), sc=size==='small'?'window':S.screen, root=document.documentElement;
+  if(S.theme==='system')root.removeAttribute('data-theme');else root.setAttribute('data-theme',S.theme);
+  var cls='app '+size+(down()?' still':'')+(document.hidden?' paused':'');
+  var banner=down()&&sc!=='window'?'<div class="banner" role="alert">'+ic('stalled')+'<p><b>Disconnected from WSL.</b> You see data from 13:42, 14 min old. Trying again every 5 seconds.</p><button class="btn">Retry now</button></div>':'';
+  var html;
+  if(size==='small') html='<div class="'+cls+'">'+miniWindow()+'</div>';
+  else if(sc==='window') html='<div class="'+cls+'"><div class="tbar"><div class="drag"></div><button class="proto-btn" data-k="proto" data-v="'+(S.proto==='1'?'0':'1')+'">Prototype</button></div><div class="desktop" role="main">'+miniWindow()+'</div></div>';
+  else if(sc==='system') html='<div class="'+cls+'">'+titlebar()+systemView()+'</div>';
+  else html='<div class="'+cls+'">'+titlebar()+banner+'<div class="content" role="main">'+(sc==='run'?runView(size):floorView(size))+'</div></div>';
+  var keep=[].map.call(document.querySelectorAll('.col,.content,.proto,.mbody'),function(e){return e.scrollTop});
+  document.getElementById('root').innerHTML=html+protoPanel()+'<p class="sr" role="status" aria-live="polite">'+(need().length?need().length+' runs need you. First: number 651.':'')+'</p>';
+  [].forEach.call(document.querySelectorAll('.col,.content,.proto,.mbody'),function(e,i){e.scrollTop=keep[i]||0});
+  document.title=down()?'Disconnected - agentic-pipeline':S.state==='starting'?'Starting - agentic-pipeline':need().length?'Waiting for you: #651 - agentic-pipeline':'Nothing needs you - agentic-pipeline';
+  fit();
+}
+/* never below 1: larger flows pan; extra width enlarges up to 1.35 */
+function fit(){
+  [].forEach.call(document.querySelectorAll('[data-canvas]'),function(w){
+    var k=Math.max(1,Math.min(1.35,w.clientWidth/908));
+    w.querySelector('.canvas').style.transform='scale('+k+')';
+    var s=w.querySelector('.sizer');s.style.width=908*k+'px';s.style.height=396*k+'px';
+  });
+}
+function handoff(){
+  var p=document.getElementById('e2'),c=document.querySelector('.canvas');
+  if(!p||!c||document.hidden||down()||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  var t=document.createElement('i');t.className='token';t.style.offsetPath="path('"+p.getAttribute('d')+"')";c.appendChild(t);
+  t.animate([{offsetDistance:'0%'},{offsetDistance:'100%'}],{duration:600,easing:'cubic-bezier(.2,0,0,1)'}).onfinish=function(){t.remove()};
+}
+
+/* ---------- self check (design tool, not part of the product) ---------- */
+function rect(e){return e.getBoundingClientRect()}
+function hit(a,b){return a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1}
+function name(e){return (e.className&&e.className.baseVal===undefined?e.tagName.toLowerCase()+'.'+String(e.className).split(' ').join('.'):e.tagName.toLowerCase())+' "'+(e.textContent||'').trim().slice(0,30)+'"'}
+function measure(){
+  var out=[], app=document.querySelector('#root .app');
+  [].forEach.call(app.querySelectorAll('*'),function(e){
+    if(e.closest('svg')||e.closest('.sr')||e.classList.contains('sr'))return;
+    var r=rect(e); if(!r.width)return;
+    var cs=getComputedStyle(e);
+    var own=[].some.call(e.childNodes,function(n){return n.nodeType===3&&n.textContent.trim()});
+    if(own&&parseFloat(cs.fontSize)<13)out.push('small text '+cs.fontSize+': '+name(e));
+    if(e.tagName==='BUTTON'&&(r.height<43.5||r.width<43.5)&&!e.closest('.cap'))out.push('target '+Math.round(r.width)+'x'+Math.round(r.height)+': '+name(e));
+    if(cs.display!=='inline'&&e.clientWidth&&e.scrollWidth>e.clientWidth+1&&cs.overflowX!=='auto'&&!e.closest('.skeleton')&&!e.classList.contains('canvas')&&!e.classList.contains('sizer'))out.push('wider than box by '+(e.scrollWidth-e.clientWidth)+': '+name(e));
+    if(r.right>innerWidth+1&&!e.closest('.canvas-wrap'))out.push('off screen right: '+name(e));
+    if(e.classList.contains('node')&&e.scrollHeight>e.clientHeight+1)out.push('node content taller than node by '+(e.scrollHeight-e.clientHeight)+': '+name(e));
+  });
+  [].forEach.call(app.querySelectorAll('[data-canvas]'),function(w){
+    if(w.scrollWidth>w.clientWidth+1)out.push('canvas pans horizontally by '+(w.scrollWidth-w.clientWidth)+'px');
+    var labels=[].slice.call(w.querySelectorAll('.el')), boxes=[].slice.call(w.querySelectorAll('.node,.end'));
+    labels.forEach(function(l,i){
+      boxes.forEach(function(b){if(hit(rect(l),rect(b)))out.push('label on node: '+l.textContent+' / '+(b.querySelector('h3')||b).textContent)});
+      labels.slice(i+1).forEach(function(m){if(hit(rect(l),rect(m)))out.push('labels overlap: '+l.textContent+' / '+m.textContent)});
+    });
+    var svg=w.querySelector('.canvas>svg'), m=svg.getScreenCTM();
+    [].forEach.call(svg.querySelectorAll('path.e'),function(p){
+      var len=p.getTotalLength(), seen={};
+      for(var d=6;d<len-6;d+=4){
+        var q=p.getPointAtLength(d), x=q.x*m.a+m.e, y=q.y*m.d+m.f;
+        labels.concat(boxes).forEach(function(b){
+          if(b.getAttribute('data-e')===p.id)return;
+          var r=rect(b);
+          if(x>r.left+2&&x<r.right-2&&y>r.top+2&&y<r.bottom-2){var key=(b.querySelector('h3')||b).textContent;if(!seen[key]){seen[key]=1;out.push('arrow '+p.id+' crosses '+key)}}
+        });
+      }
+    });
+  });
+  var q=app.querySelector('[data-queue]');
+  if(q){var r=rect(q);var col=q.closest('.col,.content');var lim=col?Math.min(rect(col).bottom,innerHeight):innerHeight;out.push('queue block '+Math.round(r.top)+'..'+Math.round(r.bottom)+' of '+Math.round(lim)+(r.bottom<=lim+1?' (fully visible)':' (needs scrolling)'))}
+  [].forEach.call(app.querySelectorAll('.col,.content,.mbody,.sheet'),function(c,i){if(c.scrollHeight>c.clientHeight+1)out.push('scrolls: column '+i+' by '+(c.scrollHeight-c.clientHeight))});
+  return out;
+}
+function lum(hex){var n=parseInt(hex.slice(1),16);return [n>>16,n>>8&255,n&255].map(function(v){v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)}).reduce(function(s,v,i){return s+v*[.2126,.7152,.0722][i]},0)}
+function ratio(a,b){var x=lum(a),y=lum(b);return ((Math.max(x,y)+.05)/(Math.min(x,y)+.05)).toFixed(2)}
+function contrast(){
+  var out=[], root=document.documentElement, keep=root.getAttribute('data-theme');
+  ['dark','light'].forEach(function(th){
+    root.setAttribute('data-theme',th);
+    var cs=getComputedStyle(root), v=function(n){return cs.getPropertyValue('--'+n).trim()};
+    out.push('== '+th+' ==');
+    out.push('text: surface '+ratio(v('text'),v('surface'))+', raised '+ratio(v('text'),v('raised'))+', bg '+ratio(v('text'),v('bg')));
+    out.push('muted: surface '+ratio(v('muted'),v('surface'))+', raised '+ratio(v('muted'),v('raised'))+', bg '+ratio(v('muted'),v('bg'))+', owner tint '+ratio(v('muted'),v('owner-t')));
+    out.push('text on owner tint '+ratio(v('text'),v('owner-t'))+', text on stalled tint '+ratio(v('text'),v('stalled-t'))+', desk ink on desk '+ratio(v('desk-ink'),v('desk')));
+    ['queued','running','ci','quiet','stalled','owner','failed','tooling','done','cancelled'].forEach(function(s){
+      out.push(s+': surface '+ratio(v(s),v('surface'))+', raised '+ratio(v(s),v('raised'))+', own tint '+ratio(v(s),v(s+'-t'))+', bg '+ratio(v(s),v('bg'))+', on owner tint '+ratio(v(s),v('owner-t')));
+    });
+    out.push('non-text: edge on bg '+ratio(v('edge'),v('bg'))+', edge on surface '+ratio(v('edge'),v('surface'))+', focus on surface '+ratio(v('focus'),v('surface'))+', focus on bg '+ratio(v('focus'),v('bg')));
+  });
+  if(keep)root.setAttribute('data-theme',keep);else root.removeAttribute('data-theme');
+  return out;
+}
+function check(){
+  var lines=['viewport '+innerWidth+'x'+innerHeight];
+  if(S.check==='contrast') lines=lines.concat(contrast());
+  else{
+    var save=JSON.stringify(S);
+    [['floor','normal','feature'],['floor','crowd','feature'],['floor','one','feature'],['floor','empty','feature'],['floor','bad','feature'],['floor','down','feature'],['floor','starting','feature'],['floor','normal','research'],['run','normal','feature'],['run','down','feature'],['window','normal','feature'],['system','normal','feature']].forEach(function(c){
+      S.screen=c[0];S.state=c[1];S.flow=c[2];S.proto='0';S.view='graph';S.pop='';render();
+      lines.push('## '+c.join(' '));lines=lines.concat(measure());
+    });
+    Object.assign(S,JSON.parse(save));render();
+  }
+  var m=document.createElement('main');m.id='report';var pre=document.createElement('pre');pre.textContent=lines.join('\n');m.appendChild(pre);m.title='Click to close';m.onclick=function(e){e.stopPropagation();m.remove();render()};document.body.appendChild(m);
+}
+
+function read(){
+  var d={screen:'floor',state:'normal',theme:'system',flow:'feature',view:'graph',pop:'',proto:'0',check:''};
+  Object.assign(S,d);
+  location.hash.slice(1).split('&').forEach(function(p){var kv=p.split('=');if(kv[1]&&kv[0] in S)S[kv[0]]=kv[1]});
+}
+function start(){
+  var old=document.getElementById('report');if(old)old.remove();
+  read();if(S.state==='crowd'&&location.hash.indexOf('pop=')<0&&!S.check)S.pop='st-worker';
+  render();if(S.check)setTimeout(check,50);
+}
+document.addEventListener('click',function(e){
+  var t=e.target.closest('button');
+  if(!t){if(S.pop&&!e.target.closest('.pop')){S.pop='';render()}return}
+  if(t.dataset.check){S.proto='0';S.check=t.dataset.check;render();check();S.check='';return}
+  if(t.hasAttribute('data-handoff')){S.proto='0';render();handoff();return}
+  if(t.dataset.pop){S.pop=S.pop===t.dataset.pop?'':t.dataset.pop;render();return}
+  if(t.dataset.k){S[t.dataset.k]=t.dataset.v;if(t.dataset.k==='state')S.pop=t.dataset.v==='crowd'?'st-worker':'';render();return}
+  if(t.dataset.go){S.screen=t.dataset.go;S.pop='';render()}
+});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&(S.pop||S.proto==='1')){S.pop='';S.proto='0';render()}});
+document.addEventListener('visibilitychange',function(){var a=document.querySelector('.app');if(a)a.classList.toggle('paused',document.hidden)});
+window.addEventListener('resize',function(){if(!document.getElementById('report'))render()});
+window.addEventListener('hashchange',start);
+start();
+})();
+</script>
+</body>
+</html>
