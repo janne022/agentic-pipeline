@@ -215,10 +215,20 @@ attempt, contract and feature, and forward to the recorded repair.
 ## The index
 
 `.apipe/artifacts/analytics/index.db` is derived and git-ignored; delete it at
-any time. Each command says how old it is and rebuilds it first when a source or
-the analytics code changed. A rebuild goes into a new file that replaces the old
-one, so two refreshes at once or a killed one leave a usable index. Sources are
-opened read-only.
+any time. Each command says how old it is and rebuilds it first when a source,
+a package module that the readers use, or the life of a running verification
+changed. A rebuild goes into a new file that replaces the old one, so two
+refreshes at once or a killed one leave a usable index. Sources are opened
+read-only and no record in them changes.
+
+Two files are written outside `.apipe/artifacts/analytics/`:
+
+- `.apipe/artifacts/.gitignore` holding `*`, when there is none.
+- `controller.db-wal` and `controller.db-shm` beside a controller database in
+  WAL mode that no process has open. SQLite makes them to read such a database,
+  also read-only, and a read-only connection leaves them there. The one way
+  around them, opening the file as immutable, would read a half-written database
+  if a run started writing, so it is not used.
 
 Measured on 23 December 2026 (Windows 11 desktop), 50,000 journal events:
 `refresh` 4.7 s, `stations` 4.7 s, `patterns` 2.3 s, `trace` of a feature 1.8 s,

@@ -57,6 +57,17 @@ def test_an_older_journal_is_read_without_loss_and_says_what_is_absent(tmp_path)
     assert db.read_bytes() == before
 
 
+def test_reading_a_wal_database_changes_no_record_and_sees_what_is_not_checkpointed(tmp_path):
+    db = old_database(tmp_path / "c.db", [{"event_type": "FEATURE_CREATED"}])
+    with contextlib.closing(sqlite3.connect(db)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("INSERT INTO journal_events (seq, event_id, event_type) VALUES (2, 'evt-2', 'X')")
+        writer.commit()
+        before = db.read_bytes()
+        assert {e.id for e in read(db).events} == {"journal:evt-1", "journal:evt-2"}
+        assert db.read_bytes() == before, "the database is not written; docs/analytics.md names the -wal and -shm files"
+
+
 def test_a_missing_or_damaged_database_is_named(tmp_path):
     assert read(tmp_path / "none.db").status == "missing"
     bad = tmp_path / "bad.db"
