@@ -19,7 +19,7 @@ from typing import Callable
 # Dispatchers that hand argv to their own parser. Their subcommands are
 # enumerated by letting that parser build itself. `controller` is registered
 # as one feature: its ~30 operations are one subsystem.
-_NESTED_DISPATCHERS = ("agent", "install", "opencode", "run-trace")
+_NESTED_DISPATCHERS = ("agent", "analytics", "install", "opencode", "run-trace")
 _LEAF_DISPATCHERS = ("controller",)
 
 
@@ -89,6 +89,7 @@ def cli_ids() -> set[str]:
         "install": lambda: __import__("agentic_pipeline.install_claude", fromlist=["x"]).install_cli_main([]),
         "opencode": lambda: __import__("agentic_pipeline.opencode_adapter", fromlist=["x"]).opencode_cli_main([]),
         "run-trace": lambda: __import__("agentic_pipeline.run_trace", fromlist=["x"]).run_trace_main([]),
+        "analytics": lambda: __import__("agentic_pipeline.analytics.command", fromlist=["x"]).analytics_main([]),
     }
     ids: set[str] = set()
     top_children = _children(top)

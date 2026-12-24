@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -265,12 +266,23 @@ def atomic_write(target: Path, data: bytes, *, over_read_only: bool = False) -> 
         # a replace would pass a read-only file
         if not over_read_only and mode is not None and not os.access(real, os.W_OK):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        # Windows neither replaces nor removes a read-only file: both stay writable until after
+        unlock = os.name == "nt" and mode is not None and not mode & stat.S_IWRITE
         fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
-            os.chmod(tmp, _new_file_mode(real.parent) if mode is None else mode)
-            os.replace(tmp, real)
+            if mode is None:
+                os.chmod(tmp, _new_file_mode(real.parent))
+            else:
+                os.chmod(tmp, mode | stat.S_IWRITE if unlock else mode)
+            if unlock:
+                os.chmod(real, mode | stat.S_IWRITE)
+            try:
+                os.replace(tmp, real)
+            finally:
+                if unlock:
+                    os.chmod(real, mode)
         except BaseException:
             try:
                 os.unlink(tmp)
@@ -307,6 +319,9 @@ def init(harness: str, project: Path, *, force: bool = False) -> tuple[list[str]
                 conflicts.append(f"{target / n}.md: removed role was edited by hand")
         if conflicts and not force:
             return [], conflicts
+        for n in changes:  # before the first write: `atomic_write` refuses one, mid-way
+            if (target / n).exists() and not os.access(target / n, os.W_OK):
+                raise RenderError(f"{target / n} is read-only; nothing was written")
         target.mkdir(parents=True, exist_ok=True)
         for n, t in changes.items():
             atomic_write(target / n, t.encode("utf-8"))

@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import unicodedata
 from pathlib import Path, PurePath
 from typing import Callable
 
 from .agent_render import atomic_write
 from .conventions_schema import Conventions  # noqa: F401  (vendored layout)
+from .folder_links import leading_outside
 from .init_skips import vendored_dirs, walk
 from .manifest import DEFAULT_GATE_WHEEL_URL, GateSource, ManifestError, load_validate
 
@@ -726,9 +728,17 @@ def write_pr_template(repo_root: Path) -> Path:
 def init_repo(repo_root: Path, gate_source: "GateSource | None" = None,
               *, force: bool = False) -> int:
     """Set up `repo_root`. Vendored gate code is always refreshed; a proposal or
-    the PR template is kept when the target changed it, unless `force`."""
+    the PR template is kept when the target changed it, unless `force`. A folder to
+    write in that leads outside `repo_root` returns 2 with nothing written."""
     repo_root = Path(repo_root).resolve()
     release = gate_source is not None and gate_source.mode == "release"
+    written = [".apipe/pipeline.yaml.proposed", ".github/pull_request_template.md"]
+    if not release:
+        written.append(".apipe/pipeline/_")
+    if found := leading_outside(repo_root, written):
+        print(f"apipe init: {repo_root / found[0]} is {found[1]}; nothing was written. Make it "
+              "usable (or remove or replace it) and run `apipe init` again.", file=sys.stderr)
+        return 2
     proposed_path, proposal_written = write_manifest_proposal(
         repo_root, gate_source, force=force)
 

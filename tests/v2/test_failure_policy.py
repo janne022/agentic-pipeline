@@ -1,20 +1,28 @@
 """Controller policy for failed attempts (#151 part 2). Offline, deterministic."""
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import json
+import os
+import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from agentic_pipeline.testing_contracts import contract_hash as _contract_hash
 
+from agentic_pipeline import _controller_features
 from agentic_pipeline import failure_policy as fp
 from agentic_pipeline import model_routing as mr
 from agentic_pipeline import test_correction as tc
 from agentic_pipeline.failure_handoff import HandoffConfig
+from agentic_pipeline.run_trace import build_report
 from test_controller import ATTESTING, TEST_REPO, _controller, _init_git_repo, _sample_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+APPROVED = "TEST_CORRECTION_APPROVED"  # g0:allow:secrets #366 public event enum, not a credential
 STRONG = ("openai-codex", "gpt-6.1-sol")
 STANDARD = ("openai-codex", "gpt-6-luna")
 
@@ -294,3 +302,202 @@ def test_correction_without_case_ids_does_not_cover_failing_cases(env):
     with pytest.raises(env.mod.ControllerError) as exc:
         env.lease()
     assert exc.value.code == "failure_decision_open"
+
+
+# --- A correction clears only failures recorded before it, whatever the clock did (#860) ---
+
+def _move_clock(monkeypatch, hours):
+    """Every stamp the controller writes from here on is ``hours`` away from the real time."""
+    def stamp():
+        return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)).isoformat()
+    monkeypatch.setattr(_controller_features, "_now_iso", stamp)
+
+
+def _freeze_clock(monkeypatch):
+    stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+    monkeypatch.setattr(_controller_features, "_now_iso", lambda: stamp)
+
+
+def _assert_refused(env):
+    with pytest.raises(env.mod.ControllerError) as exc:
+        env.lease()
+    assert exc.value.code == "failure_decision_open"
+    assert env.ctrl.plan_retry("f", "M1")["retry"] is False
+    return exc.value
+
+
+def _assert_cleared(env):
+    assert env.ctrl.plan_retry("f", "M1")["retry"] is True
+    env.lease()
+
+
+def _sql(env, query, args=()):
+    with env.ctrl._connect() as conn:
+        return conn.execute(query, args).fetchall()
+
+
+def test_old_correction_does_not_clear_a_failure_recorded_after_the_clock_moved_back(env, monkeypatch):
+    env.fail(oracle_invalid=True)
+    _correct(env, ["case-1"])
+    _move_clock(monkeypatch, -1)
+    env.fail(oracle_invalid=True)
+    error = _assert_refused(env)
+    assert "request_test_correction" in error.required_action
+    assert "independent approval" in error.required_action
+
+
+@pytest.mark.parametrize("hours", [1, -1])
+def test_correction_clears_an_earlier_failure_whatever_the_clock_did_between(env, monkeypatch, hours):
+    env.fail(oracle_invalid=True)
+    _move_clock(monkeypatch, hours)
+    _correct(env, ["case-1"])
+    _assert_cleared(env)
+
+
+def test_same_stamp_failure_before_approval_is_cleared(env, monkeypatch):
+    _freeze_clock(monkeypatch)
+    env.fail(oracle_invalid=True)
+    _correct(env, ["case-1"])
+    _assert_cleared(env)
+
+
+def test_same_stamp_failure_after_approval_is_not_cleared(env, monkeypatch):
+    _freeze_clock(monkeypatch)
+    _correct(env, ["case-1"])
+    env.fail(oracle_invalid=True)
+    _assert_refused(env)
+
+
+def test_correction_without_approval_event_does_not_cover_and_a_new_one_does(env):
+    env.fail(oracle_invalid=True)
+    _correct(env, ["case-1"])
+    with env.ctrl._connect() as conn:  # as approved before #366: no journal event
+        assert conn.execute("DELETE FROM journal_events WHERE event_type = ?", (APPROVED,)).rowcount == 1
+    error = _assert_refused(env)
+    paths = ["tests/test_a.py"]
+    h = tc.correction_diff_hash(env.repo, env.base, paths)
+    assert "request_test_correction" in error.required_action
+    req = env.ctrl.request_test_correction("f", requester="w", reason="approve again", paths=paths,
+                                           case_ids=["case-1"], diff_hash=h)
+    env.ctrl.approve_test_correction("f", req["correction_id"], approver="reviewer", diff_hash=h,
+                                     contract_hash=env.contract_hash)
+    _assert_cleared(env)
+
+
+def test_approval_event_of_another_feature_or_correction_does_not_count(env):
+    env.fail(oracle_invalid=True)
+    _correct(env, ["case-1"])
+    with env.ctrl._connect() as conn:
+        conn.execute("UPDATE journal_events SET feature_id = 'other' WHERE event_type = ?", (APPROVED,))
+    _assert_refused(env)
+
+
+@pytest.mark.parametrize("earlier_has_event", [True, False], ids=["both journaled", "earlier before #366"])
+def test_the_approval_of_one_correction_does_not_count_for_another(env, earlier_has_event):
+    _correct(env, ["case-1"])  # covers the failure, approved before it
+    if not earlier_has_event:  # no event of its own: any other approval event would be the only one to find
+        with env.ctrl._connect() as conn:
+            assert conn.execute("DELETE FROM journal_events WHERE event_type = ?", (APPROVED,)).rowcount == 1
+    env.fail(oracle_invalid=True)
+    paths = ["tests/test_a.py"]
+    h = tc.correction_diff_hash(env.repo, env.base, paths)
+    req = env.ctrl.request_test_correction("f", requester="w", reason="another case", paths=paths,
+                                           case_ids=["case-2"], diff_hash=h)
+    env.ctrl.approve_test_correction("f", req["correction_id"], approver="reviewer", diff_hash=h,
+                                     contract_hash=env.contract_hash)  # approved after it, does not cover it
+    _assert_refused(env)
+
+
+def test_attempt_stores_the_journal_position_and_the_audit_view_does_not_show_it(env):
+    seq = _sql(env, "SELECT MAX(seq) FROM journal_events")[0][0]
+    first = env.fail()
+    assert _sql(env, "SELECT journal_seq FROM failure_attempts")[0][0] == seq > 0
+    assert "journal_seq" not in first and "journal_seq" not in env.ctrl.failure_attempts("f")[0]
+    with env.ctrl._connect() as conn:
+        conn.execute("DELETE FROM journal_events")
+    env.fail()
+    assert _sql(env, "SELECT journal_seq FROM failure_attempts ORDER BY attempt_id DESC")[0][0] == 0
+
+
+def _to_old_schema(env):
+    """The database as a controller of before this change left it: the same rows, no ``journal_seq``."""
+    with env.ctrl._connect() as conn:
+        conn.execute("ALTER TABLE failure_attempts DROP COLUMN journal_seq")
+
+
+def _dump(db):
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        return list(conn.iterdump())
+
+
+# (correction approved first, hours the clock moves between the two, cleared by the old comparison of stamps)
+OLD_ROWS = [(False, 0, True), (True, 0, False), (True, -1, True), (False, -1, False)]
+
+
+@pytest.mark.parametrize("approval_first,hours,cleared", OLD_ROWS)
+def test_old_database_keeps_its_answers_after_the_migration(env, monkeypatch, approval_first, hours, cleared):
+    steps = [lambda: env.fail(oracle_invalid=True), lambda: _correct(env, ["case-1"])]
+    if approval_first:
+        steps.reverse()
+    steps[0]()
+    _move_clock(monkeypatch, hours)
+    steps[1]()
+    _to_old_schema(env)
+    db = env.ctrl.db_path
+    before = build_report(db, "f")  # a read-only reader, on a database without the column
+    env.ctrl = env.mod.Controller(db, supervisor=ATTESTING)
+    assert [r[0] for r in _sql(env, "SELECT journal_seq FROM failure_attempts")] == [None]
+    assert build_report(db, "f") == before  # and with it
+    assert env.ctrl.plan_retry("f", "M1")["retry"] is cleared
+    once = _dump(db)
+    env.mod.Controller(db, supervisor=ATTESTING)
+    assert _dump(db) == once
+    if cleared:
+        env.lease()
+    else:
+        _assert_refused(env)
+
+
+def test_two_processes_migrate_an_old_database_at_once(env):
+    env.fail(oracle_invalid=True)
+    _to_old_schema(env)
+    db = env.ctrl.db_path
+    script = ("import sys\n"
+              "from agentic_pipeline.controller import Controller\n"
+              "for db in sys.argv[1:]:\n"
+              "    print('ready', flush=True)\n"
+              "    sys.stdin.readline()\n"
+              "    print('opening', flush=True)\n"
+              "    Controller(db)\n")
+    environ = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    copies = [db]
+    for n in range(4):  # the race is won or lost by chance: several old databases, one pair of processes
+        copy = db.with_name(f"old{n}.db")
+        with contextlib.closing(sqlite3.connect(db)) as source, contextlib.closing(sqlite3.connect(copy)) as target:
+            source.backup(target)
+        copies.append(copy)
+    children = [subprocess.Popen([sys.executable, "-c", script, *map(str, copies)], env=environ, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                for _ in range(2)]
+    try:
+        for copy in copies:
+            assert [c.stdout.readline() for c in children] == ["ready\n"] * 2
+            with contextlib.closing(sqlite3.connect(copy, isolation_level=None)) as lock:
+                lock.execute("BEGIN IMMEDIATE")  # both arrive while a writer holds the database
+                for c in children:
+                    c.stdin.write("go\n")
+                    c.stdin.flush()
+                assert [c.stdout.readline() for c in children] == ["opening\n"] * 2
+                lock.execute("COMMIT")
+        for c in children:
+            _, err = c.communicate(timeout=60)
+            assert c.returncode == 0, err
+    finally:
+        for c in children:
+            if c.poll() is None:
+                c.kill()
+                c.communicate()
+    for copy in copies:
+        with contextlib.closing(sqlite3.connect(copy)) as conn:
+            columns = [r[1] for r in conn.execute("PRAGMA table_info(failure_attempts)")]
+        assert columns.count("journal_seq") == 1

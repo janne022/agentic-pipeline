@@ -39,6 +39,7 @@ from typing import Any, Iterable, Iterator
 from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
 from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block, find_block
 from .agent_render import RenderError, atomic_write
+from .folder_links import is_link, leading_outside
 
 HOOK_MODULE = "agentic_pipeline.guard_hook"
 RELEASE_EXE = "apipe-guard"
@@ -97,8 +98,6 @@ FIRST_PARTY_SKILLS = tuple(sorted((*RUN_SKILLS, "pipeline-init", "abstraction-an
                                    "frontend-ux", "repo-graph", "systems-under-the-hood")))
 #: Hex characters of a skill hash in station.json: short enough for the target's secrets gate.
 SKILL_HASH_CHARS = 16
-#: The bit of a Windows reparse tag saying the entry stands for another name.
-_NAME_SURROGATE = 0x20000000
 
 #: "Rules" holds only what a hook, a gate or CI refuses in an installed target; the rest
 #: is guidance (#475). tests/test_rule_enforcers.py checks this against docs/rule-enforcers.md.
@@ -159,6 +158,11 @@ class InstallError(ValueError):
 
 def rules_block() -> str:
     return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
+
+
+def find_rules(text: str) -> tuple[tuple[int, int] | None, str | None]:
+    """`find_block` for the rules block; its heading tells a written block from a quoted one."""
+    return find_block(text, BLOCK_BEGIN, BLOCK_END, RULES_BODY.split("\n", 1)[0])
 
 
 def running_checkout() -> Path | None:
@@ -543,14 +547,6 @@ def _skill_dir(rel: str) -> str:
     return "/".join(rel.split("/")[:3])
 
 
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or a Windows reparse point that stands for another name (a junction, a
-    symlink made by WSL), which `islink` does not report. Other reparse points, such as
-    OneDrive placeholders, are normal files and folders."""
-    tag = getattr(st, "st_reparse_tag", 0)  # Windows only
-    return stat.S_ISLNK(st.st_mode) or bool(tag & _NAME_SURROGATE)
-
-
 def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     """(path, what it is) of the first part of `rel` below `target` that an install must not
     write into or through; None when `rel` is a real file or can become one."""
@@ -563,7 +559,7 @@ def _obstacle(target: Path, rel: str) -> tuple[str, str] | None:
             return None
         except OSError:
             return here, "not readable"
-        if _is_link(st):
+        if is_link(st):
             return here, "a link"
         if i < len(parts) and not stat.S_ISDIR(st.st_mode):
             return here, "not a folder"
@@ -588,7 +584,7 @@ def _unusable_dir(path: Path) -> str | None:
     try:
         followed = os.stat(path)
     except OSError:  # dangling, a loop, or a link Windows cannot follow (made by WSL)
-        return "a link that leads nowhere" if _is_link(st) else "not readable"
+        return "a link that leads nowhere" if is_link(st) else "not readable"
     return None if stat.S_ISDIR(followed.st_mode) else "not a folder"
 
 
@@ -654,6 +650,26 @@ def _preflight(target: Path, writes: Iterable[str] = ()) -> tuple[str, str] | No
     return next((found for rel in writes if (found := _unwritable_target(target, rel))), None)
 
 
+def _written_in_folders(target: Path, graph: bool) -> Iterator[str]:
+    """One file per folder of this repository's own files an install may write in, for
+    `leading_outside`.
+
+    `.claude` is not listed: it holds settings that people share between repositories, so a
+    link there is followed, and below `.claude/skills` the skill and design checks
+    (`_obstacle`, `_design_obstacle`) decide. Lazy: the manifest is looked for only after the
+    `.apipe` paths before it were checked for links. That check does not judge permissions, so
+    `_release_gate_source` must not raise on an `.apipe` that cannot be entered; then the look
+    at `.apipe/pipeline` names that folder.
+    """
+    yield from (".apipe/station.json", ".github/pull_request_template.md")
+    if graph:
+        yield ".apipe/graph/_"
+    if _release_gate_source(target)[0] is None:
+        yield ".apipe/pipeline/_"
+    if os.path.isfile(target / ".apipe" / "pipeline.yaml"):
+        yield ".github/workflows/pipeline.yml"
+
+
 def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     """(path, what it is) of the first part of design file `rel` that cannot be used; None
     when it is a file or can become one. Unlike `_obstacle`, a link that works is followed."""
@@ -671,7 +687,7 @@ def _design_obstacle(target: Path, rel: str) -> tuple[str, str] | None:
     try:
         followed = os.stat(target / rel)
     except OSError:
-        return rel, "a link that leads nowhere" if _is_link(st) else "not readable"
+        return rel, "a link that leads nowhere" if is_link(st) else "not readable"
     return None if stat.S_ISREG(followed.st_mode) else (rel, "not a file")
 
 
@@ -929,14 +945,16 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """
     text = text or ""
     flat = text.replace("\r\n", "\n")
-    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, rules_block(), force)
+    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, rules_block(), force,
+                                        RULES_BODY.split("\n", 1)[0])
     wording = {
         PROBLEM_UNBALANCED: "AGENTS.md: unbalanced apipe markers; fix by hand",
         PROBLEM_DIFFERS: "AGENTS.md: managed rules block differs",
     }
     if problems or new == flat:
-        return text, [wording.get(p, f"AGENTS.md: {p}; fix by hand") for p in problems]
-    span = find_block(text, BLOCK_BEGIN, BLOCK_END)[0]
+        return text, [wording.get(p.split(" on lines ")[0], f"AGENTS.md: {p}; fix by hand")
+                      for p in problems]
+    span = find_rules(text)[0]
     if span is None:
         eol = _eol(text, len(text))
         sep = "" if not text else eol if text.endswith("\n") else eol * 2
@@ -951,7 +969,7 @@ def _norm_md(text: str) -> str:
 
 def _strip_block(text: str) -> str:
     """`text` without its managed rules block (unchanged when there is none)."""
-    span = find_block(text, BLOCK_BEGIN, BLOCK_END)[0]
+    span = find_rules(text)[0]
     return text if span is None else text[:span[0]] + text[span[1]:]
 
 
@@ -965,7 +983,7 @@ def plan_docs(agents: str | None, claude: str | None, force: bool
         return agents_new, CLAUDE_MD, conflicts
     if _norm_md(claude) == _norm_md(CLAUDE_MD):
         return agents_new, claude, conflicts
-    if problem := find_block(claude, BLOCK_BEGIN, BLOCK_END)[1]:  # nothing to move safely
+    if problem := find_rules(claude)[1]:  # nothing to move safely
         return agents_new, claude, conflicts + [f"CLAUDE.md: {problem}; fix by hand"]
     lines = _strip_block(claude).replace("\r\n", "\n").split("\n")
     residual = "\n".join(ln for ln in lines if ln.strip() != "@AGENTS.md").strip()
@@ -974,7 +992,7 @@ def plan_docs(agents: str | None, claude: str | None, force: bool
     if not force:
         return agents_new, claude, conflicts + ["CLAUDE.md: holds content; --force moves it "
                                                 "into AGENTS.md"]
-    span = find_block(agents_new, BLOCK_BEGIN, BLOCK_END)[0]
+    span = find_rules(agents_new)[0]
     idx = len(agents_new) if span is None else span[0]
     before, rest = agents_new[:idx], agents_new[idx:]
     eol = _eol(agents_new, idx)
@@ -999,7 +1017,7 @@ def _release_gate_source(target: Path) -> tuple[Any, str | None]:
     from .manifest import ManifestError, load_validate
 
     path = target / ".apipe" / "pipeline.yaml"
-    if not path.is_file():
+    if not os.path.isfile(path):  # False, without raising, when `.apipe` cannot be entered
         return None, None
     try:
         source = load_validate(path).gate_source
@@ -1095,7 +1113,8 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
               "usable (or remove or replace it) and run the install again.", file=sys.stderr)
         return 2
 
-    if blocked := _preflight(target):
+    if blocked := (leading_outside(target, _written_in_folders(target, graph))
+                   or _preflight(target)):
         return refuse(blocked)
     settings_path = target / ".claude" / "settings.json"
     mcp_path = target / ".mcp.json"
@@ -1704,9 +1723,12 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"gate ladder file differs: .apipe/pipeline/{n}")
     if not (target / ".apipe" / "pipeline.yaml").is_file():
         findings.append(".apipe/pipeline.yaml missing (review .apipe/pipeline.yaml.proposed)")
-    if agents_md is None or find_block(agents_md, BLOCK_BEGIN, BLOCK_END)[0] is None:
+    span, problem = find_rules(agents_md or "")
+    if problem:
+        findings.append(f"AGENTS.md: {problem}; fix by hand")
+    elif span is None:
         findings.append("AGENTS.md rules block missing")
-    elif rules_block() not in agents_md:
+    elif agents_md[span[0]:span[1]] != rules_block():
         findings.append("AGENTS.md rules block differs from this version")
     if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
         findings.append("CLAUDE.md is not exactly @AGENTS.md")

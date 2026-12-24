@@ -159,7 +159,7 @@
   "table",
   "failure_attempts",
   "failure_attempts",
-  "CREATE TABLE failure_attempts (\n    attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    attempt_no INTEGER NOT NULL,\n    classification TEXT NOT NULL,\n    decision TEXT NOT NULL,\n    consumed_budget INTEGER NOT NULL,\n    product_streak INTEGER NOT NULL,\n    head_sha TEXT NOT NULL,\n    contract_hash TEXT NOT NULL,\n    failing_ids_json TEXT NOT NULL,\n    handoff_json TEXT NOT NULL,\n    recorded_by TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    budget_reset INTEGER NOT NULL DEFAULT 0,\n    resolved_by TEXT,\n    resolved_at TEXT,\n    resolution TEXT,\n    UNIQUE (feature_id, milestone_id, attempt_no),\n    UNIQUE (feature_id, idempotency_key)\n)"
+  "CREATE TABLE failure_attempts (\n    attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    feature_id TEXT NOT NULL,\n    milestone_id TEXT NOT NULL,\n    attempt_no INTEGER NOT NULL,\n    classification TEXT NOT NULL,\n    decision TEXT NOT NULL,\n    consumed_budget INTEGER NOT NULL,\n    product_streak INTEGER NOT NULL,\n    head_sha TEXT NOT NULL,\n    contract_hash TEXT NOT NULL,\n    failing_ids_json TEXT NOT NULL,\n    handoff_json TEXT NOT NULL,\n    recorded_by TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    budget_reset INTEGER NOT NULL DEFAULT 0,\n    resolved_by TEXT,\n    resolved_at TEXT,\n    resolution TEXT, journal_seq INTEGER,\n    UNIQUE (feature_id, milestone_id, attempt_no),\n    UNIQUE (feature_id, idempotency_key)\n)"
  ],
  [
   "table",

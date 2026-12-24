@@ -194,6 +194,13 @@ targets = ["controller", "_controller_*", "local_board", "graph_view", "repo_gra
 reason = "a fault or slow import in the controller, board, graph or MCP code must not reach the guard"
 
 [[tool.apipe.architecture.contracts]]
+name = "analytics-only-reads"
+kind = "forbidden"
+sources = ["guard_plugin", "guard_adapter", "guard_hook", "controller", "_controller_*", "belt", "belt_*"]
+targets = ["analytics", "analytics.*"]
+reason = "apipe analytics is a read model on what those record; nothing that records may depend on it (#831)"
+
+[[tool.apipe.architecture.contracts]]
 name = "repo-graph-is-a-library"
 kind = "forbidden"
 sources = ["repo_graph", "repo_graph.*"]
