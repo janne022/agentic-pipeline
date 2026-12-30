@@ -90,7 +90,7 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert (target / ".apipe" / "pipeline" / "run_gate.py").is_file()
     assert (target / ".apipe" / "pipeline.yaml.proposed").is_file()
     assert not (target / ".apipe" / "pipeline.yaml").exists()
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()  # Claude Code reads AGENTS.md itself
     md = (target / "AGENTS.md").read_text()
     assert install_claude.rules_block() in md
     assert install_claude.BLOCK_BEGIN in md and install_claude.BLOCK_END in md
@@ -284,6 +284,31 @@ def test_doctor_flags_claude_md_with_extra_text(target, capsys):
     (target / "CLAUDE.md").write_text("@AGENTS.md\nextra\n")
     assert doctor(target) == 1
     assert "CLAUDE.md is not exactly @AGENTS.md" in capsys.readouterr().out
+
+
+def test_an_existing_import_only_claude_md_is_kept_and_clean(target, capsys):
+    (target / "CLAUDE.md").write_bytes(b"@AGENTS.md\n")
+    assert install(target) == 0
+    commit_manifest(target)
+    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    capsys.readouterr()
+    assert doctor(target) == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,imports", [
+    (".claude/CLAUDE.md", "@../AGENTS.md"), ("CLAUDE.local.md", "@AGENTS.md")])
+def test_doctor_flags_a_file_that_hides_agents_md(target, capsys, name, imports):
+    assert install(target) == 0
+    commit_manifest(target)
+    (target / name).write_text("mine\n")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert f"{name}: hides AGENTS.md" in capsys.readouterr().out
+    (target / name).write_text(f"mine\n{imports}\n")
+    assert doctor(target) == 0, capsys.readouterr().out
+    (target / name).write_text("mine\n")
+    (target / "CLAUDE.md").write_text("@AGENTS.md\n")  # the root import loads it anyway
+    assert doctor(target) == 0, capsys.readouterr().out
 
 
 def test_unreadable_files_exit_2(target, capsys):

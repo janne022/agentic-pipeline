@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 04095fe3b86d src/agentic_pipeline/install_claude.py
-fingerprint: sha256:759a1d54432e6f63b019dd07064eea62f86ea111fcd1e57cad0a943f503712ab
+  - 25b0e6e4cb8f src/agentic_pipeline/install_claude.py
+fingerprint: sha256:e1ccb4fcd3b254fa1dd75e71f913cc956aa7ef2f1e3fd4b8075e9c3bd5b56da1
 ---
 
 # Install the Claude Code mode on another repo
@@ -39,7 +39,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
 | `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
-| `CLAUDE.md` | Exactly `@AGENTS.md`, so Claude Code, Codex and OpenCode read the same text. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
+| `CLAUDE.md` | Not created: Claude Code 2.1.277 or newer reads `AGENTS.md` itself, as Codex and OpenCode do. An older Claude Code needs a `CLAUDE.md` holding `@AGENTS.md`; add it by hand and it is kept. Without a root `CLAUDE.md`, a `.claude/CLAUDE.md` or `CLAUDE.local.md` hides `AGENTS.md`, and `doctor` reports one that does not import it. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
 | `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
 | `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
 

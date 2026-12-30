@@ -403,8 +403,8 @@ def _build(root, rel, decisions, graph, with_graph, force):
     for fr in (agents_rel, claude_rel):
         if not _inside(root, root / fr):
             problems.append(f"{fr}: resolves outside the repository")
-    # A service directory gets AGENTS.md only: Claude Code loads it natively
-    # when the folder has no CLAUDE.md. Only the repo root keeps a CLAUDE.md.
+    # AGENTS.md only: Claude Code loads it natively when there is no CLAUDE.md.
+    # An existing root CLAUDE.md gets the import, because it hides AGENTS.md.
     if problems:
         return files, problems
     old = _read(root / agents_rel)
@@ -421,9 +421,8 @@ def _build(root, rel, decisions, graph, with_graph, force):
         return files, problems
     old = _read(root / claude_rel)
     if old is None:
-        files.append((claude_rel, IMPORT_LINE + "\n", None))
         return files, problems
-    if (old is not None and IMPORT_BEGIN not in old and IMPORT_END not in old
+    if (IMPORT_BEGIN not in old and IMPORT_END not in old
             and _has_import_outside_fences(old)):
         text, probs = old, []
     else:

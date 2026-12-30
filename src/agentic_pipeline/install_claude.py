@@ -7,7 +7,8 @@ runs the station checkout's virtualenv named by $APIPE_HOME, `release` runs
 the `apipe-guard` console script next to the running interpreter), `apipe`/`apipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
 proposed manifest and the CI workflow (`init`, `citemplate`), the first-party skills
-(FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
+(FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`. Claude Code reads
+that file itself, so no `CLAUDE.md` is created; an existing one becomes exactly `@AGENTS.md`.
 
 Nothing differing is overwritten without `--force`, and a skill of the user's not even with it:
 `.apipe/station.json` records a hash of each skill file written, and only a missing file or one
@@ -52,6 +53,9 @@ MCP_SERVERS = {"apipe": "apipe-mcp", "apipe-dev": "apipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- apipe:claude-rules begin (managed by `apipe install claude`) -->"
 BLOCK_END = "<!-- apipe:claude-rules end -->"
 CLAUDE_MD = "@AGENTS.md\n"
+# Without a root CLAUDE.md, either of these stops Claude Code from reading AGENTS.md.
+HIDES_AGENTS_MD = (".claude/CLAUDE.md", "CLAUDE.local.md")
+IMPORTS_AGENTS_MD = re.compile(r"^@\S*AGENTS\.md\s*$", re.MULTILINE)
 HOME_VAR = "APIPE_HOME"
 GUARD_SOURCE = "src/agentic_pipeline/guard_hook.py"
 GUARD_PLUGIN_SOURCE = "src/agentic_pipeline/guard_plugin.py"
@@ -974,13 +978,13 @@ def _strip_block(text: str) -> str:
 
 
 def plan_docs(agents: str | None, claude: str | None, force: bool
-              ) -> tuple[str, str, list[str]]:
+              ) -> tuple[str, str | None, list[str]]:
     """(AGENTS.md text, CLAUDE.md text, conflicts): the rules block lives in AGENTS.md
-    and CLAUDE.md is exactly `@AGENTS.md`. Foreign CLAUDE.md content moves into
-    AGENTS.md (before the managed block) only with force."""
+    and an existing CLAUDE.md is exactly `@AGENTS.md` (None: absent, stays absent).
+    Foreign CLAUDE.md content moves into AGENTS.md (before the managed block) only with force."""
     agents_new, conflicts = apply_block(agents, force)
     if claude is None:
-        return agents_new, CLAUDE_MD, conflicts
+        return agents_new, None, conflicts
     if _norm_md(claude) == _norm_md(CLAUDE_MD):
         return agents_new, claude, conflicts
     if problem := find_rules(claude)[1]:  # nothing to move safely
@@ -1245,6 +1249,8 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
     for before_md, new_md, label, name in (
             (agents_before, agents_md, "AGENTS.md rules block", "AGENTS.md"),
             (md_before, claude_md, "CLAUDE.md (@AGENTS.md)", "CLAUDE.md")):
+        if new_md is None:
+            continue
         if before_md == new_md:
             print(f"unchanged {label}")
         else:
@@ -1608,6 +1614,8 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         mcp = _read_json(target / ".mcp.json")
         agents_md = _read_text(target / "AGENTS.md")
         claude_md = _read_text(target / "CLAUDE.md")
+        hiding = [name for name in HIDES_AGENTS_MD
+                  if (text := _read_text(target / name)) is not None and not IMPORTS_AGENTS_MD.search(text)]
         roles = agent_render.validate("claude", target)
     except (InstallError, RenderError) as exc:
         print(f"apipe install doctor: {exc}", file=sys.stderr)
@@ -1730,7 +1738,9 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("AGENTS.md rules block missing")
     elif agents_md[span[0]:span[1]] != rules_block():
         findings.append("AGENTS.md rules block differs from this version")
-    if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
+    if claude_md is None:
+        findings += [f"{name}: hides AGENTS.md; import AGENTS.md from it" for name in hiding]
+    elif _norm_md(claude_md) != _norm_md(CLAUDE_MD):
         findings.append("CLAUDE.md is not exactly @AGENTS.md")
     skill_findings, skill_notes = _skill_findings(target, root)
     findings += skill_findings

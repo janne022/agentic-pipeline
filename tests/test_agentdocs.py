@@ -63,7 +63,7 @@ def test_output_independent_of_location_and_decision_order(tmp_path):
 
 def test_service_less_repo_only_root(tmp_path):
     (res, _), _ = _gen(tmp_path)
-    assert sorted(r for r, _ in res) == ["AGENTS.md", "CLAUDE.md"]
+    assert sorted(r for r, _ in res) == ["AGENTS.md"]
 
 
 def test_monorepo_three_agents_md(tmp_path):
@@ -76,7 +76,7 @@ def test_monorepo_three_agents_md(tmp_path):
     assert not (tmp_path / "api" / "CLAUDE.md").exists()
 
 
-def test_two_services_agents_only_root_claude_is_bare_import(tmp_path):
+def test_two_services_get_agents_md_and_no_claude_md_anywhere(tmp_path):
     _svc(tmp_path, "svc-a", "pyproject.toml", "[project]\nname='a'\n")
     _svc(tmp_path, "svc-b")
     _gen(tmp_path)
@@ -84,7 +84,7 @@ def test_two_services_agents_only_root_claude_is_bare_import(tmp_path):
     assert (tmp_path / "svc-b" / "AGENTS.md").is_file()
     assert not (tmp_path / "svc-a" / "CLAUDE.md").exists()
     assert not (tmp_path / "svc-b" / "CLAUDE.md").exists()
-    assert (tmp_path / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (tmp_path / "CLAUDE.md").exists()
     services = ad.service_dirs(tmp_path, ad.EXCLUDED_DIRS)
     assert ad.check(tmp_path, services, DECISIONS) == []
 
@@ -112,7 +112,7 @@ def test_excluded_and_vendored_dirs_get_no_files(tmp_path):
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("AGENTS.md")) == ["AGENTS.md"]
     # even when handed in directly
     res, _ = ad.write(tmp_path, [".worktrees/w", "third/lib/sub"], [], None, ["third/lib"])
-    assert sorted(r for r, _ in res) == ["AGENTS.md", "CLAUDE.md"]
+    assert sorted(r for r, _ in res) == ["AGENTS.md"]
 
 
 def test_hand_text_survives_regeneration(tmp_path):
@@ -192,7 +192,7 @@ def test_no_graph_omission_note_and_check_passes_and_ignores_graph(tmp_path):
 
 def test_check_reports_missing_and_stale(tmp_path):
     services: list[str] = []
-    assert ad.check(tmp_path, services, DECISIONS) == ["AGENTS.md: missing", "CLAUDE.md: missing"]
+    assert ad.check(tmp_path, services, DECISIONS) == ["AGENTS.md: missing"]
     _gen(tmp_path)
     assert ad.check(tmp_path, services, DECISIONS + [{"id": "z", "title": "t", "scope": "*"}]) \
         == ["AGENTS.md: managed block differs"]
