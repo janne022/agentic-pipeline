@@ -87,6 +87,14 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   the machine is suspended. `apipe run` needs Linux, so on a Windows PC it runs
   under WSL; whether a sleeping Windows PC stops that clock in the same way has
   not been observed.
+- **Verification limit (#841).** One verification run may take 300 s. A run that
+  takes longer is ended with its process group and the belt stops with
+  `owner_decision`: nothing is recorded, no budget is used and no worker starts.
+  Run it again with `--verification-timeout SECONDS` (a whole number from 1 to
+  86400); the stop's `resume:` line is that command with twice the limit used,
+  and `--db`. The limit applies to the run it is given to, so repeat the option
+  on later runs. The worktree reservation of a verification lasts longer than
+  the limit set. Files the ended command left in the worktree are not removed.
 - **How the CI wait works (#795).** The belt starts
   `gh event listen --follow` for the pull request (check suite completed, PR state
   changed, head changed) and reads CI once the listener has said it is attached.

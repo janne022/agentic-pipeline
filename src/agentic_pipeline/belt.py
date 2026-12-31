@@ -69,7 +69,7 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        the QA repair, a worktree left off the head by a CI fix run, a worker's or repair worker's lease that is
                        no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
                        ``CI_READ_ERROR_LIMIT`` times in a row (#744), or ``gh`` answers without the pushed commit on a
-                       PR of the branch (#792)
+                       PR of the branch (#792), or a verification that ran over its time limit (#841)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
@@ -79,6 +79,11 @@ budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceil
 oracle_correction      ``plan_retry`` says ``test_correction_required``, or an earlier milestone's oracle
                        is invalid and names no failing case id (nothing is recorded, #742)
 =====================  =====================================================================
+
+A verification over its time limit (#841; the milestone's own, an earlier milestone's again, or the one after a
+repair or CI fix) is ended with its process group, records nothing and charges no budget. ``--verification-timeout``
+sets the limit (``Controller``'s default otherwise); the reservation lifetime is derived from it. No lease is held
+while a verification runs.
 
 Waiting (exit 3) is not a stop: a worker still running after ``worker_wait_seconds`` or CI
 still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
@@ -119,6 +124,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -163,6 +169,7 @@ CI_INFRA_ID = "ci-fix-infrastructure"
 CI_INFRA_TRIES = 2  # #756: fix runs of one failed head that may end in an infrastructure failure before a stop
 REVIEW_TRIES = 3  # reviewer runs started on one head; a run a usage limit ended is given back
 RERUN_CLASSIFICATIONS = ("infrastructure", "flaky")  # failures of the repaired head that verifying again can clear
+MAX_VERIFICATION_TIMEOUT = 86400  # #841: the largest --verification-timeout, in seconds (a day)
 
 
 def _milestones(feature: dict) -> list[dict]:
@@ -368,7 +375,7 @@ class RunResult:
             d = self.decision
             where = f" milestone {d.milestone_id}" if d.milestone_id else ""
             out += [f"STOP {d.reason}: feature {d.feature_id}{where}: {d.evidence.get('summary', '')}",
-                    f"needed: {d.needed}", f"resume: apipe run --feature {d.feature_id}"]
+                    f"needed: {d.needed}", f"resume: {d.evidence.get('resume') or f'apipe run --feature {d.feature_id}'}"]
         elif self.merge_verdict is not None:
             v = self.merge_verdict
             out.append(f"merge decision: {v.get('decision')} (PR #{v.get('pr')} at {v.get('head_sha')})")
@@ -484,6 +491,14 @@ def quota_from_env(env: Any = None) -> dict[str, Any]:
     return out
 
 
+class _VerificationTimedOut(Exception):
+    """#841: the verify command of ``milestone_id`` ran over ``seconds``; nothing was recorded."""
+
+    def __init__(self, milestone_id: str, seconds: float) -> None:
+        super().__init__(milestone_id, seconds)
+        self.milestone_id, self.seconds = milestone_id, seconds
+
+
 class Belt:
     def __init__(self, controller: Any, implementer: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
                  harness: str, project: Path, state_dir: Path,
@@ -497,8 +512,9 @@ class Belt:
                  descends: Callable[[Path, str, str], bool] | None = None,
                  at_head: Callable[[Path, str], bool] | None = None,
                  review_base: Callable[[str, str], str | None] | None = None,
-                 hold_note: str = "", quota: dict[str, Any] | None = None) -> None:
+                 hold_note: str = "", quota: dict[str, Any] | None = None, resume_flags: str = "") -> None:
         self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
+        self.resume_flags = resume_flags  # the options a printed resume command repeats (#841)
         self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
         self.ctl = controller
         self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
@@ -535,7 +551,10 @@ class Belt:
             if steps > 60 + 40 * len(_milestones(feature)):
                 raise RuntimeError(f"belt made no progress on {feature_id} after {steps} steps "
                                    f"(feature_state={feature['feature_state']})")
-            out = self._step(feature)
+            try:
+                out = self._step(feature)
+            except _VerificationTimedOut as timed_out:
+                out = self._verification_timeout_stop(timed_out)
             if out is not None:
                 return dataclasses.replace(out, notes=notes, feature_id=feature_id)
 
@@ -1282,6 +1301,19 @@ class Belt:
         self._save()
 
     # -- verification -----------------------------------------------------------
+    def _verification_timeout_stop(self, hit: _VerificationTimedOut) -> RunResult:
+        limit = f"{hit.seconds:g}"
+        higher = min(math.ceil(hit.seconds * 2), MAX_VERIFICATION_TIMEOUT)
+        resume = (f"apipe run --feature {shlex.quote(self.fid)}{self.resume_flags} "
+                  f"--verification-timeout {higher}")
+        return self._stop(
+            "owner_decision", hit.milestone_id,
+            f"the verification of milestone {hit.milestone_id} ran longer than the limit of {limit} s "
+            f"(--verification-timeout) and was ended; nothing was recorded or charged",
+            f"raise the limit with --verification-timeout SECONDS (this run used {limit}, at most "
+            f"{MAX_VERIFICATION_TIMEOUT}), or make the verification command faster",
+            {"stop": "verification_timeout", "limit_seconds": hit.seconds, "resume": resume})
+
     def _execute(self, f: dict, m: dict, strategy: dict, plan: dict) -> dict | None:
         """Run one milestone's independent verification; the failure it reports, or None when it passed."""
         failure = None
@@ -1289,6 +1321,10 @@ class Belt:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, m["id"], **plan, expected_revision=f["revision"],
                 idempotency_key=self._key("verify", m["id"], f["revision"]))
+        except subprocess.TimeoutExpired as exc:
+            if exc.cmd != plan.get("command_argv"):
+                raise  # not the verify command: some other program the verification ran
+            raise _VerificationTimedOut(m["id"], exc.timeout) from None
         except ControllerError as exc:
             failure = {"failing_ids": [], "output": str(exc)}
             if f.get("qa_state") == "TARGETED_REVIEW" and exc.category in WAIT_CATEGORIES:
@@ -1944,7 +1980,9 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                 "process_supervision_unavailable",
                 f"the belt starts workers and verification under a process supervisor, which is not available: "
                 f"{supervisor.capabilities().get('reason')}. It needs Linux with a child subreaper; no worker was started")
-        controller = Controller(args.db, process_supervisor=supervisor)
+        limit = getattr(args, "verification_timeout", None)  # #841
+        controller = Controller(args.db, process_supervisor=supervisor,
+                                **({} if limit is None else {"verification_timeout": limit}))
         feature = controller.get_feature(args.feature)
         recorded = str(feature.get("canonical_worktree") or "")
         if not recorded or not Path(recorded).is_dir():
@@ -1980,7 +2018,9 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                     harness=args.harness, project=project, state_dir=state_dir, review_base=getattr(ports, "review_base", None),
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
                     ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
-                    hold_note=HOLD_LIMIT, quota=quota_from_env())
+                    hold_note=HOLD_LIMIT, quota=quota_from_env(),
+                    resume_flags=f" --db {shlex.quote(str(args.db.resolve()))}"
+                                 + (f" --harness {shlex.quote(args.harness)}" if args.harness != "claude" else ""))
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)
