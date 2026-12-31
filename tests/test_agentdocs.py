@@ -230,3 +230,116 @@ def test_cli_write_unbalanced_exits_1_writes_nothing(tmp_path, capsys):
     assert main(["docs", "agents", "--repo", str(tmp_path), "--write"]) == 1
     assert not (tmp_path / "CLAUDE.md").exists()
     assert "nothing written" in capsys.readouterr().err
+
+
+# --- files that hide AGENTS.md from Claude Code ------------------------------
+
+_HIDING = (".claude/CLAUDE.md", "CLAUDE.local.md")
+
+
+def _hiding_file(root: Path, name: str, data: str | bytes) -> Path:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+    return path
+
+
+@pytest.mark.parametrize("name,text", [
+    (".claude/CLAUDE.md", "@../AGENTS.md\n"),
+    (".claude/CLAUDE.md", "mine\n\nSee @../AGENTS.md for the rules.\n"),
+    (".claude/CLAUDE.md", "- @../AGENTS.md\n"),
+    (".claude/CLAUDE.md", "\ufeff@../AGENTS.md\r\nmore\r\n"),
+    (".claude/CLAUDE.md", "Read @../AGENTS.md.\n"),
+    ("CLAUDE.local.md", "@AGENTS.md\n"),
+    ("CLAUDE.local.md", "@./AGENTS.md"),
+    ("CLAUDE.local.md", "See @AGENTS.md for the rules.\n"),
+    ("CLAUDE.local.md", "- @AGENTS.md\n"),
+    ("CLAUDE.local.md", "\ufeff@AGENTS.md\r\n"),
+    ("CLAUDE.local.md", "@AGENTS.md.\n"),
+    ("CLAUDE.local.md", "```\ncode\n```\n@AGENTS.md\n"),
+    ("CLAUDE.local.md", "a `span` then @AGENTS.md\n"),
+])
+def test_an_import_of_the_root_agents_md_counts(tmp_path, name, text):
+    _hiding_file(tmp_path, name, text)
+    assert ad.hiding_agents_md(tmp_path) == []
+
+
+@pytest.mark.parametrize("name,text", [
+    (".claude/CLAUDE.md", "@AGENTS.md\n"),  # resolves to .claude/AGENTS.md
+    (".claude/CLAUDE.md", "mine\n"),
+    ("CLAUDE.local.md", ""),
+    ("CLAUDE.local.md", "@docs/AGENTS.md\n"),
+    ("CLAUDE.local.md", "@OLD_AGENTS.md\n"),
+    ("CLAUDE.local.md", "@../AGENTS.md\n"),
+    ("CLAUDE.local.md", "foo@AGENTS.md\n"),
+    ("CLAUDE.local.md", "```\n@AGENTS.md\n```\n"),
+    ("CLAUDE.local.md", "~~~md\n@AGENTS.md\n~~~\n"),
+    ("CLAUDE.local.md", "- item\n\n      ```\n      @AGENTS.md\n      ```\n"),
+    ("CLAUDE.local.md", "````\n```\n@AGENTS.md\n````\n"),
+    ("CLAUDE.local.md", "```\n@AGENTS.md\n"),  # never closed
+    ("CLAUDE.local.md", "`@AGENTS.md`\n"),
+    ("CLAUDE.local.md", "use `` @AGENTS.md `` here\n"),
+    ("CLAUDE.local.md", "a `span over\n@AGENTS.md lines` end\n"),
+    ("CLAUDE.local.md", "text\n\n    @AGENTS.md\n"),
+    ("CLAUDE.local.md", "<!--\n@AGENTS.md\n-->\n"),
+    ("CLAUDE.local.md", "@other.md\n"),  # transitive imports are not followed
+])
+def test_anything_else_hides_agents_md(tmp_path, name, text):
+    (tmp_path / "other.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    _hiding_file(tmp_path, name, text)
+    assert ad.hiding_agents_md(tmp_path) == [name]
+
+
+def test_hiding_files_are_listed_together_and_absent_ones_are_not(tmp_path):
+    assert ad.hiding_agents_md(tmp_path) == []
+    for name in _HIDING:
+        _hiding_file(tmp_path, name, "mine\n")
+    assert ad.hiding_agents_md(tmp_path) == list(_HIDING)
+
+
+def test_a_hiding_file_that_is_a_link_to_agents_md_does_not_hide_it(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("rules\n", encoding="utf-8")
+    try:
+        (tmp_path / "CLAUDE.local.md").symlink_to("AGENTS.md")
+    except OSError:
+        pytest.skip("no symlinks here")
+    assert ad.hiding_agents_md(tmp_path) == []
+
+
+@pytest.mark.parametrize("bad", ["not-utf8", "a-directory"])
+def test_an_unreadable_hiding_file_is_named(tmp_path, bad):
+    if bad == "not-utf8":
+        _hiding_file(tmp_path, "CLAUDE.local.md", b"\xff\xfe bad")
+    else:
+        (tmp_path / "CLAUDE.local.md").mkdir()
+    with pytest.raises(ad.UnreadableError, match="CLAUDE.local.md"):
+        ad.hiding_agents_md(tmp_path)
+
+
+@pytest.mark.parametrize("name", _HIDING)
+def test_docs_agents_writes_and_checks_claude_md_when_a_file_hides_agents_md(
+        tmp_path, capsys, name):
+    mine = _hiding_file(tmp_path, name, "mine\n")
+    args = ["docs", "agents", "--repo", str(tmp_path)]
+    assert main([*args, "--write"]) == 0
+    assert (tmp_path / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert mine.read_bytes() == b"mine\n"
+    assert main([*args, "--check"]) == 0
+    (tmp_path / "CLAUDE.md").unlink()
+    capsys.readouterr()
+    assert main([*args, "--check"]) == 1
+    assert "CLAUDE.md: missing" in capsys.readouterr().out
+    mine.write_text("@../AGENTS.md\n" if "/" in name else "@AGENTS.md\n", encoding="utf-8")
+    assert main([*args, "--check"]) == 0
+    assert main([*args, "--write"]) == 0
+    assert not (tmp_path / "CLAUDE.md").exists()
+
+
+def test_docs_agents_reports_an_unreadable_hiding_file(tmp_path, capsys):
+    _hiding_file(tmp_path, "CLAUDE.local.md", b"\xff")
+    args = ["docs", "agents", "--repo", str(tmp_path)]
+    assert main([*args, "--write"]) == 1
+    assert "CLAUDE.local.md" in capsys.readouterr().err
+    assert not (tmp_path / "AGENTS.md").exists() and not (tmp_path / "CLAUDE.md").exists()
+    assert main([*args, "--check"]) == 1
+    assert "CLAUDE.local.md" in capsys.readouterr().out

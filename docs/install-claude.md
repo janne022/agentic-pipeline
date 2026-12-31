@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 25b0e6e4cb8f src/agentic_pipeline/install_claude.py
-fingerprint: sha256:e1ccb4fcd3b254fa1dd75e71f913cc956aa7ef2f1e3fd4b8075e9c3bd5b56da1
+  - b34d5fe89bac src/agentic_pipeline/install_claude.py
+fingerprint: sha256:a12bd5fd92ed445679e2e112c55cadb4aa589263b79e1ae17b87b1823f3a14c5
 ---
 
 # Install the Claude Code mode on another repo
@@ -39,11 +39,36 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
 | `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
-| `CLAUDE.md` | Not created: Claude Code 2.1.277 or newer reads `AGENTS.md` itself, as Codex and OpenCode do. An older Claude Code needs a `CLAUDE.md` holding `@AGENTS.md`; add it by hand and it is kept. Without a root `CLAUDE.md`, a `.claude/CLAUDE.md` or `CLAUDE.local.md` hides `AGENTS.md`, and `doctor` reports one that does not import it. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
+| `CLAUDE.md` | Created, holding exactly `@AGENTS.md`, only when there is no root `CLAUDE.md` and the target's `.claude/CLAUDE.md` or `CLAUDE.local.md` does not import the root `AGENTS.md`; your file is not edited, and `apipe docs agents` does the same. Otherwise not created (see "When Claude Code reads `AGENTS.md`" below). An existing one is kept when it is that one line. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
 | `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
 | `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
 
 It also builds the code graph snapshot of the target unless `--no-graph` is given.
+
+## When Claude Code reads `AGENTS.md`
+
+Claude Code reads `AGENTS.md` itself when no `CLAUDE.md`, `.claude/CLAUDE.md` or
+`CLAUDE.local.md` is in the working directory or above it
+([memory documentation](https://code.claude.com/docs/en/memory.md)). The
+installer and `doctor` look only at the files in the target. **One in a directory
+above the target also hides `AGENTS.md` and is not detected.**
+
+In the target, an import counts when an `@path` outside code resolves to the root
+`AGENTS.md` from the file that holds it: `@../AGENTS.md` in `.claude/CLAUDE.md`,
+`@AGENTS.md` in `CLAUDE.local.md`. Imports through further files are not
+followed, so such a file is reported.
+
+Some sessions read `CLAUDE.md` files only:
+
+- Claude Code before 2.1.277;
+- before 2.1.281, some sessions, such as those on Amazon Bedrock or with
+  telemetry disabled;
+- the built-in plugin that reads `AGENTS.md` is disabled (`/plugin`);
+- in some cases, the first session after an upgrade from 2.1.276 or earlier
+  (the next one reads it).
+
+Where that applies, add a `CLAUDE.md` holding `@AGENTS.md` by hand; the installer
+keeps it.
 
 ## APIPE_HOME
 

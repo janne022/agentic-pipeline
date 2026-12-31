@@ -311,6 +311,60 @@ def test_doctor_flags_a_file_that_hides_agents_md(target, capsys, name, imports)
     assert doctor(target) == 0, capsys.readouterr().out
 
 
+@pytest.mark.parametrize("name", [".claude/CLAUDE.md", "CLAUDE.local.md"])
+def test_install_writes_claude_md_when_a_file_hides_agents_md(target, capsys, name):
+    mine = target / name
+    mine.parent.mkdir(exist_ok=True)
+    mine.write_bytes(b"mine\n")
+    assert install(target, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert [ln for ln in out.splitlines() if ln.startswith("would write CLAUDE.md") and name in ln]
+    assert not (target / "CLAUDE.md").exists()
+    assert install(target) == 0
+    out = capsys.readouterr().out
+    assert len([ln for ln in out.splitlines() if ln.startswith("wrote CLAUDE.md") and name in ln]) == 1
+    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert mine.read_bytes() == b"mine\n"
+    commit_manifest(target)
+    assert install(target) == 0
+    capsys.readouterr()
+    assert install(target) == 0
+    assert "unchanged CLAUDE.md" in capsys.readouterr().out
+    assert doctor(target) == 0, capsys.readouterr().out
+    # doctor names the file and both remedies; running the installer again is one
+    (target / "CLAUDE.md").unlink()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert f"{name}: hides AGENTS.md; run the installer again, or import AGENTS.md" in out
+    assert install(target) == 0
+    assert doctor(target) == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", [".claude/CLAUDE.md", "CLAUDE.local.md"])
+@pytest.mark.parametrize("bad", ["not-utf8", "a-directory"])
+def test_an_unreadable_hiding_file_exits_2(target, capsys, name, bad):
+    assert install(target) == 0
+    commit_manifest(target)
+    mine = target / name
+    if bad == "not-utf8":
+        mine.write_bytes(b"\xff\xfe")
+    else:
+        mine.mkdir()
+    before = {p: p.read_bytes() for p in target.rglob("*") if p.is_file() and ".git" not in p.parts}
+    capsys.readouterr()
+    assert install(target) == 2
+    assert name in capsys.readouterr().err
+    assert doctor(target) == 2
+    assert name in capsys.readouterr().err
+    assert before == {p: p.read_bytes() for p in target.rglob("*")
+                      if p.is_file() and ".git" not in p.parts}
+    # with a root CLAUDE.md the file is not looked at, as before
+    (target / "CLAUDE.md").write_bytes(b"@AGENTS.md\n")
+    assert install(target) == 0
+    assert doctor(target) == 0, capsys.readouterr().out
+
+
 def test_unreadable_files_exit_2(target, capsys):
     (target / ".mcp.json").write_text("{not json")
     assert install(target) == 2

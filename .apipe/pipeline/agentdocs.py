@@ -364,6 +364,88 @@ def _has_import_outside_fences(text: str) -> bool:
     return False
 
 
+# --- files that hide AGENTS.md ----------------------------------------------
+
+# Without a root CLAUDE.md, either of these stops Claude Code from reading AGENTS.md.
+HIDES_AGENTS_MD = (".claude/CLAUDE.md", "CLAUDE.local.md")
+
+_SPAN = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+_AT_PATH = re.compile(r"(?<!\S)@((?:\\ |\S)+)")
+
+
+class UnreadableError(ValueError):
+    """A file that has to be looked at cannot be read as UTF-8 text."""
+
+
+def _prose(text: str) -> str:
+    """`text` without what Claude Code takes no import from: code fences and spans,
+    comments. Every line indented by four counts as code, which errs towards "not
+    imported"."""
+    lines: list[str] = []
+    fence = ""
+    for line in text.lstrip("\ufeff").splitlines():
+        m = _FENCE.match(line.lstrip(" \t>-*+"))
+        if fence:
+            if m and m[1].startswith(fence) and not m[2].strip():
+                fence = ""
+            lines.append("")
+        elif m:
+            fence = m[1]
+            lines.append("")
+        else:
+            lines.append("" if line.startswith(("    ", "\t")) else line)
+    # "x", not a blank: what follows a span directly is no import
+    return _COMMENT.sub(" ", _SPAN.sub("x", "\n".join(lines)))
+
+
+def _resolved(path: Path) -> Path:
+    """`..` taken out of the text of the path first, then links followed."""
+    parts: list[str] = []
+    for part in path.absolute().parts:
+        if part == ".." and len(parts) > 1:
+            parts.pop()
+        else:
+            parts.append(part)
+    return Path(*parts).resolve()
+
+
+def _imports_agents_md(root: Path, path: Path, text: str) -> bool:
+    want = _resolved(root / "AGENTS.md")
+    for token in _AT_PATH.findall(_prose(text)):
+        token = token.replace("\\ ", " ")
+        names = [token]
+        bare = token.rstrip(".,;:!?")  # a sentence may end after the path
+        try:
+            if bare != token and not (path.parent / token).exists():
+                names.append(bare)
+            for name in names:
+                at = Path(name).expanduser() if name.startswith("~/") else Path(name)
+                if _resolved(path.parent / at) == want:
+                    return True
+        except (OSError, ValueError, RuntimeError):  # not a path: no import
+            continue
+    return False
+
+
+def hiding_agents_md(root: Path) -> list[str]:
+    """The names among HIDES_AGENTS_MD under `root` that exist and do not import the
+    root AGENTS.md. Raises UnreadableError. Imports through further files are not
+    followed, and directories above `root` are not looked at."""
+    out: list[str] = []
+    for name in HIDES_AGENTS_MD:
+        path = root / name
+        try:
+            text = _read(path)
+            if text is None or _resolved(path) == _resolved(root / "AGENTS.md"):
+                continue
+        except (OSError, UnicodeDecodeError, RuntimeError) as exc:
+            raise UnreadableError(f"cannot read {path}: {exc}") from exc
+        if not _imports_agents_md(root, path, text):
+            out.append(name)
+    return out
+
+
 def targets(services: list[str], vendored: list[str] = ()) -> list[str]:
     """Repo root plus services, minus excluded and vendored directories."""
     out: set[str] = set()
@@ -404,7 +486,8 @@ def _build(root, rel, decisions, graph, with_graph, force):
         if not _inside(root, root / fr):
             problems.append(f"{fr}: resolves outside the repository")
     # AGENTS.md only: Claude Code loads it natively when there is no CLAUDE.md.
-    # An existing root CLAUDE.md gets the import, because it hides AGENTS.md.
+    # The root gets a CLAUDE.md import when one exists, or when another file
+    # (HIDES_AGENTS_MD) would keep AGENTS.md from being read.
     if problems:
         return files, problems
     old = _read(root / agents_rel)
@@ -421,6 +504,11 @@ def _build(root, rel, decisions, graph, with_graph, force):
         return files, problems
     old = _read(root / claude_rel)
     if old is None:
+        try:
+            if hiding_agents_md(root):
+                files.append((claude_rel, IMPORT_LINE + "\n", None))
+        except UnreadableError as exc:
+            problems.append(str(exc))
         return files, problems
     if (IMPORT_BEGIN not in old and IMPORT_END not in old
             and _has_import_outside_fences(old)):
