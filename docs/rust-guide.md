@@ -27,13 +27,13 @@ Read on 2026-12-24. Only this table names exact versions.
 | What | Version | Note |
 |---|---|---|
 | Rust, stable | 1.101.0 | pin this in `rust-toolchain.toml` and `rust-version` [releases] |
-| `tauri` | 2.13.1 | needs Rust 1.92 [2.13] [crates] |
+| `tauri` | [2.13.1](https://docs.rs/crate/tauri/2.13.1) | needs Rust 1.92 [2.13] |
 | single-instance plugin | 2.x | needs Rust 1.94 [single] |
-| `tokio` / `tokio-util` | 1.55.0 / 0.7.20 | [crates] |
-| `serde` / `serde_json` / `thiserror` | 1.0.230 / 1.0.157 / 2.0.24 | [crates] |
-| `process-wrap` / `windows` | 11.1.0 / 0.101 | the `windows` version `process-wrap` asks for [wrap-toml] |
-| `ts-rs` | 12.0.1 | [crates] |
-| `proptest` / `insta` | 1.12.0 / 1.49.0 | [crates] |
+| `tokio` / `tokio-util` | [1.55.0](https://docs.rs/crate/tokio/1.55.0) / [0.7.20](https://docs.rs/crate/tokio-util/0.7.20) | |
+| `serde` / `serde_json` / `thiserror` | [1.0.230](https://docs.rs/crate/serde/1.0.230) / [1.0.157](https://docs.rs/crate/serde_json/1.0.157) / [2.0.24](https://docs.rs/crate/thiserror/2.0.24) | |
+| `process-wrap` / `windows` | [11.1.0](https://docs.rs/crate/process-wrap/11.1.0) / [0.101](https://docs.rs/crate/windows/0.101.0) | the `windows` version `process-wrap` asks for [wrap-toml] |
+| `ts-rs` | [12.0.1](https://docs.rs/crate/ts-rs/12.0.1) | |
+| `proptest` / `insta` | [1.12.0](https://docs.rs/crate/proptest/1.12.0) / [1.49.0](https://docs.rs/crate/insta/1.49.0) | |
 
 ## Folder tree
 
@@ -148,11 +148,14 @@ panic = "unwind"
   waits for it [blocking], so it must end by itself. Check: review.
 - Never drop a `JoinHandle` by accident: that detaches the task [join]. Use `TaskTracker` with a
   `CancellationToken` [shutdown]. Check: review.
+- `TaskTracker::spawn` panics outside a runtime context [tracker] [spawn]; in the synchronous
+  `setup`, use `spawn_on(.., tauri::async_runtime::handle().inner())` [rt-handle]. Check: review.
 - In `select!`, the losing futures are dropped, so every branch is cancel safe [select].
-  `Lines::next_line` is; `read_line` is not [bufread]; `write_all` is not [select]. Check: review.
-- Every line from the helper has a length limit: `LinesCodec::new_with_max_length`; the default has
-  none [lines]. An over-long line ends the connection (our choice). Check: a test with the fake
-  helper.
+  `read_line` is not [bufread], nor is `write_all` [select]. Check: review.
+- Read helper lines with `framed.next()` (`StreamExt` of `futures` or `tokio-stream`) on a
+  `FramedRead` with `LinesCodec::new_with_max_length`: cancel safe [framed] and limited, unlike the
+  default codec [lines] or `Lines::next_line` [bufread]. An over-long line ends the connection (our
+  choice). Check: a test with the fake helper.
 - Every wait on the helper has a timeout, writes included. Check: a test with a helper that says
   nothing and one that stops reading.
 - Drain stdout and stderr in separate tasks: a child that fills a pipe waits, which can deadlock
@@ -180,19 +183,16 @@ panic = "unwind"
 - Only the helper opens the database, inside WSL, read-only. No SQLite crate in the Windows app
   (#842). Check: a `cargo deny` ban [deny].
 
-```rust
-pub async fn end(mut child: Child, stdin: ChildStdin) -> std::io::Result<()> {
-    drop(stdin);
-    match timeout(GRACE, child.wait()).await {
-        Ok(status) => status.map(|_| ()),
-        Err(_) => child.kill().await,
-    }
-}
-```
-
-Spawning, in `transport/wsl.rs` (not compiled):
+Spawning and ending, in `transport/wsl.rs`. `process-wrap` needs `tokio1`, not a default feature;
+`CREATE_NO_WINDOW` needs a Windows-only `windows` dependency with `Win32_System_Threading` [wrap-toml].
 
 ```rust
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+#[cfg(windows)]
+use process_wrap::tokio::{CreationFlags, JobObject};
+#[cfg(windows)]
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
 let mut cmd = CommandWrap::with_new("wsl.exe", |c| {
     c.args(["--distribution", distro.as_str(), "--exec", helper.as_str(), "bridge"])
         .env("WSL_UTF8", "1")
@@ -201,8 +201,21 @@ let mut cmd = CommandWrap::with_new("wsl.exe", |c| {
         .stderr(Stdio::piped());
 });
 #[cfg(windows)]
-cmd.wrap(CreationFlags(CREATE_NO_WINDOW)).wrap(JobObject);
+cmd.wrap(CreationFlags(CREATE_NO_WINDOW.0)).wrap(JobObject);
 cmd.wrap(KillOnDrop);
+let child = cmd.spawn()?;
+
+pub async fn end(mut child: Box<dyn ChildWrapper>) -> std::io::Result<()> {
+    if let Some(mut stdin) = child.stdin().take() {
+        // A failed or stuck write must not stop the kill below.
+        let _ = timeout(GRACE, stdin.write_all(b"{\"type\":\"shutdown\"}\n")).await;
+    } // stdin is dropped here
+    if let Ok(status) = timeout(GRACE, child.wait()).await {
+        return status.map(|_| ());
+    }
+    child.start_kill()?;
+    child.wait().await.map(|_| ())
+}
 ```
 
 - Set creation flags through `process-wrap`'s `CreationFlags`, not on the command: it keeps them
@@ -242,11 +255,12 @@ injected clock.
   for strict local input such as settings. Check: review.
 - A tagged enum takes a `#[serde(other)]` unit variant for message types it does not know
   [serde-variant]. Check: a test that feeds it an unknown type.
-- Python and Rust share `protocol-fixtures/*.ndjson`: both test suites read them. Check: cargo test
-  and pytest.
+- Python and Rust share `protocol-fixtures/*.ndjson`: both test suites read them. Check:
+  `cargo nextest run` and pytest.
 - Rust types generate the TypeScript with `ts-rs` [ts-rs]. It maps 64-bit integers to `bigint`,
   which `JSON.parse` does not give: use `u32`, or set `TS_RS_LARGE_INT = "number"` [ts-rs]. Check:
-  CI runs `cargo test`, then `git status --porcelain src/bindings` prints nothing.
+  CI runs `cargo nextest run`, whose tests include the `ts-rs` export [ts-rs], then
+  `git status --porcelain src/bindings` prints nothing.
 
 ```rust
 #[derive(serde::Deserialize)]
@@ -359,7 +373,7 @@ cargo deny check
 | 2 | `let g = state.lock()?; tx.send(*g).await` | `let snap = { *state.lock()? }; tx.send(snap).await` | `await_holding_lock` |
 | 3 | `tokio::spawn(supervise(token));` | `tracker.spawn(supervise(token.clone()));` | review |
 | 4 | `std::fs::write(p, b)` in an async fn | `tokio::fs::write(p, b).await` | review |
-| 5 | `select!` with `read_line(&mut s)` | `select!` with `lines.next_line()` | review |
+| 5 | `select!` with `read_line(&mut s)` | `select!` with `framed.next()`, a `FramedRead` with a length limit | review |
 | 6 | `LinesCodec::new()` | `LinesCodec::new_with_max_length(1 << 20)` | test |
 | 7 | `child.kill()` to stop the helper | `drop(stdin)`, wait, then kill | test |
 | 8 | `format!("wsl -d {d} -- {h} bridge")` | `cmd.args(["--distribution", d, "--exec", h, "bridge"])` | `disallowed_methods`, review |
@@ -368,7 +382,7 @@ cargo deny check
 
 Mistake 4 with work that computes rather than does I/O: `tokio::task::spawn_blocking(move ||
 count(input)).await?`. For mistake 9, send a request that carries a `oneshot::Sender` and await the
-receiver.
+receiver. Mistake 3 assumes async code; in `setup` use `spawn_on`.
 
 ## To try first on a real PC
 
@@ -391,8 +405,8 @@ None of these is a rule until someone has seen it.
 ## Known limitations
 
 - There is no Rust in the repository yet, so no tool named here has run on app code.
-- `cargo check` accepted the `FromHelper` and `end` examples and the right forms of the ten
-  mistakes. Not compiled: the `process-wrap` spawn, the manifests, `clippy.toml`. No test ran.
+- `cargo check` accepted the Rust examples and the right forms of the ten mistakes, for Linux and Windows (MSVC). Not
+  compiled: the `setup` call, the manifests, `clippy.toml`. Nothing was linked or run.
 - Pages were read on 2026-12-24; `ipc-src`, `wrap` and `wsl-help` are moving branches.
 
 ## Changing it
@@ -410,10 +424,10 @@ re-stamp. Check this file with `uv run python scripts/doc-stale.py docs`.
 [clippy]: https://github.com/rust-lang/rust-clippy/blob/master/README.md
 [clippy-cfg]: https://doc.rust-lang.org/clippy/lint_configuration.html
 [command]: https://docs.rs/tokio/latest/tokio/process/struct.Command.html
-[crates]: https://crates.io/
 [csp]: https://v2.tauri.app/security/csp/
 [deny]: https://embarkstudios.github.io/cargo-deny/checks/index.html
 [flags]: https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags
+[framed]: https://docs.rs/tokio-util/latest/tokio_util/codec/struct.FramedRead.html
 [frontend]: https://v2.tauri.app/develop/calling-frontend/
 [insta]: https://docs.rs/insta/latest/insta/
 [instant]: https://doc.rust-lang.org/std/time/struct.Instant.html
@@ -432,6 +446,7 @@ re-stamp. Check this file with `uv run python scripts/doc-stale.py docs`.
 [pause]: https://docs.rs/tokio/latest/tokio/time/fn.pause.html
 [releases]: https://releases.rs/
 [rt]: https://docs.rs/tauri/latest/tauri/async_runtime/
+[rt-handle]: https://docs.rs/tauri/latest/tauri/async_runtime/enum.RuntimeHandle.html
 [rust-cache]: https://github.com/Swatinem/rust-cache
 [rustup]: https://rust-lang.github.io/rustup/overrides.html
 [select]: https://docs.rs/tokio/latest/tokio/macro.select.html
@@ -440,12 +455,14 @@ re-stamp. Check this file with `uv run python scripts/doc-stale.py docs`.
 [shutdown]: https://tokio.rs/tokio/topics/shutdown
 [single]: https://v2.tauri.app/plugin/single-instance/
 [size]: https://v2.tauri.app/concept/size/
+[spawn]: https://docs.rs/tokio/latest/tokio/task/fn.spawn.html
 [std-process]: https://doc.rust-lang.org/std/process/index.html
 [structure]: https://v2.tauri.app/start/project-structure/
 [targets]: https://doc.rust-lang.org/cargo/reference/cargo-targets.html
 [tauri-state]: https://v2.tauri.app/develop/state-management/
 [tauri-test]: https://docs.rs/tauri/latest/tauri/test/
 [tokio-state]: https://tokio.rs/tokio/tutorial/shared-state
+[tracker]: https://docs.rs/tokio-util/latest/tokio_util/task/task_tracker/struct.TaskTracker.html
 [ts-rs]: https://docs.rs/ts-rs/latest/ts_rs/
 [updater]: https://v2.tauri.app/plugin/updater/
 [utf8]: https://github.com/microsoft/WSL/issues/4607
