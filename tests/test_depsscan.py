@@ -43,8 +43,10 @@ CLEAN_DIFF = (
     "+def real():\n+    return 1\n"
 )
 
-TODAY = date(2026, 9, 26)
-TODAY_ISO = TODAY.isoformat()
+# The CLI ages evidence against the real clock, so a fixed date goes stale. Yesterday,
+# not today: a refresh stamps today, and the tests must tell the two apart.
+RECENT = date.today() - timedelta(days=1)
+RECENT_ISO = RECENT.isoformat()
 
 
 # --- helpers -----------------------------------------------------------------
@@ -76,12 +78,12 @@ def make_record(**over):
                 "source": "shields:pypi/dm",
                 "value": "150K/month",
                 "threshold": "100000/month",
-                "measured_at": TODAY_ISO,
+                "measured_at": RECENT_ISO,
             },
         },
-        "advisories": {"source": "osv", "queried_at": TODAY_ISO, "matches": []},
+        "advisories": {"source": "osv", "queried_at": RECENT_ISO, "matches": []},
         "decided_by": "janne",
-        "decided_at": TODAY_ISO,
+        "decided_at": RECENT_ISO,
         "reason": "the stdlib client cannot do async; the team knows requests",
     }
     record.update(over)
@@ -171,7 +173,7 @@ class TestThreeStates:
                 "popularity": {
                     "state": "below-threshold", "source": "shields:pypi/dm",
                     "value": "50K/month", "threshold": "100000/month",
-                    "measured_at": TODAY_ISO,
+                    "measured_at": RECENT_ISO,
                 },
             },
             reason="accepted by janne: internal use only",
@@ -182,7 +184,7 @@ class TestThreeStates:
                 "popularity": {
                     "state": "unverified", "source": "shields:pypi/dm",
                     "value": None, "threshold": "100000/month",
-                    "measured_at": TODAY_ISO,
+                    "measured_at": RECENT_ISO,
                 },
             },
         )
@@ -351,7 +353,7 @@ class TestRefusedUnknown:
         record["chosen"]["popularity"] = {
             "state": "unverified", "source": "shields:pypi/dm",
             "value": None, "threshold": "100000/month",
-            "measured_at": TODAY_ISO,
+            "measured_at": RECENT_ISO,
         }
         write_record(repo, "mystery", record)
         return record
@@ -426,7 +428,7 @@ class TestRefusedUnknown:
         record["chosen"]["popularity"] = {
             "state": "unverified", "source": "shields:pypi/dm",
             "value": None, "threshold": "100000/month",
-            "measured_at": TODAY_ISO,
+            "measured_at": RECENT_ISO,
         }
         write_record(tmp_path, "httpx", record)
 
@@ -434,7 +436,7 @@ class TestRefusedUnknown:
         npm["chosen"]["popularity"] = {
             "state": "unverified", "source": "api.npmjs.org:weekly",
             "value": None, "threshold": "1000000/week",
-            "measured_at": TODAY_ISO,
+            "measured_at": RECENT_ISO,
         }
         npm["ecosystem"] = "npm"
         write_record(tmp_path, "pnpm", npm)
@@ -593,7 +595,7 @@ class TestRefusedUnknown:
         )
         assert pop["state"] == "popular"
         assert pop["last_attempt_at"] == date.today().isoformat()
-        assert pop["measured_at"] == TODAY_ISO
+        assert pop["measured_at"] == RECENT_ISO
 
     def test_osv_query_body_names_ecosystem_name_version(self, tmp_path):
         write_manifest(tmp_path)
@@ -666,7 +668,7 @@ class TestOfflineDeterminism:
                 "popularity": {
                     "state": "below-threshold", "source": "shields:pypi/dm",
                     "value": "50K/month", "threshold": "100000/month",
-                    "measured_at": TODAY_ISO,
+                    "measured_at": RECENT_ISO,
                 },
             },
             reason="accepted by janne",
@@ -780,7 +782,7 @@ class TestThresholdProvenance:
         assert "shields:pypi/dm" in out          # source
         assert "150K/month" in out               # raw value, as the registry said it
         assert "100000/month" in out             # threshold
-        assert TODAY_ISO in out                  # measured_at
+        assert RECENT_ISO in out                 # measured_at
 
     def test_report_states_thresholds_are_policy_not_fact(self, tmp_path, capsys):
         write_manifest(tmp_path)
@@ -812,12 +814,12 @@ class TestFreshness:
         write_manifest(tmp_path, "version: 1\ndeps:\n  max_age_days: 90\n")
         record = make_record()
         record["chosen"]["popularity"]["measured_at"] = (
-            TODAY - timedelta(days=200)
+            RECENT - timedelta(days=200)
         ).isoformat()
         write_record(tmp_path, "old", record)
         result = depsscan.scan_repo(tmp_path, load_validate(
             tmp_path / ".apipe" / "pipeline.yaml"
-        ), today=TODAY)
+        ), today=RECENT)
         assert result.exit_code == 1
         assert any("deps-evidence-stale" in f.format() for f in result.findings)
 
@@ -826,7 +828,7 @@ class TestFreshness:
         write_record(tmp_path, "new", make_record())
         result = depsscan.scan_repo(tmp_path, load_validate(
             tmp_path / ".apipe" / "pipeline.yaml"
-        ), today=TODAY)
+        ), today=RECENT)
         assert result.exit_code == 0
 
 
