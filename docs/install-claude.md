@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - b34d5fe89bac src/agentic_pipeline/install_claude.py
-fingerprint: sha256:a12bd5fd92ed445679e2e112c55cadb4aa589263b79e1ae17b87b1823f3a14c5
+  - 528e9043235e src/agentic_pipeline/install_claude.py
+fingerprint: sha256:28d158f57408bd17b66439753872690e5254b0a7a1406b12351f6a09a09b524e
 ---
 
 # Install the Claude Code mode on another repo
@@ -39,7 +39,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
 | `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
-| `CLAUDE.md` | Created, holding exactly `@AGENTS.md`, only when there is no root `CLAUDE.md` and the target's `.claude/CLAUDE.md` or `CLAUDE.local.md` does not import the root `AGENTS.md`; your file is not edited, and `apipe docs agents` does the same. Otherwise not created (see "When Claude Code reads `AGENTS.md`" below). An existing one is kept when it is that one line. A `CLAUDE.md` holding only the old rules block migrates without `--force`; any other content is a conflict until `--force`, which moves it into `AGENTS.md` (before the managed block) and writes the one-line file. |
+| `CLAUDE.md`, `.claude/CLAUDE.md` | Never written. An existing one is migrated into `AGENTS.md` and removed (see "Migrating `CLAUDE.md`" below). `CLAUDE.local.md` is never touched. |
 | `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
 | `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
 
@@ -53,22 +53,50 @@ Claude Code reads `AGENTS.md` itself when no `CLAUDE.md`, `.claude/CLAUDE.md` or
 installer and `doctor` look only at the files in the target. **One in a directory
 above the target also hides `AGENTS.md` and is not detected.**
 
+An installed target therefore needs Claude Code 2.1.277 or later, and 2.1.281 or
+later for some sessions, such as those on Amazon Bedrock or with telemetry
+disabled. There is no `CLAUDE.md` fallback for older versions. `AGENTS.md` is
+also not read while the built-in plugin that reads it is disabled (`/plugin`),
+and in some cases in the first session after an upgrade from 2.1.276 or earlier.
+
 In the target, an import counts when an `@path` outside code resolves to the root
 `AGENTS.md` from the file that holds it: `@../AGENTS.md` in `.claude/CLAUDE.md`,
 `@AGENTS.md` in `CLAUDE.local.md`. Imports through further files are not
 followed, so such a file is reported.
 
-Some sessions read `CLAUDE.md` files only:
+## Migrating `CLAUDE.md`
 
-- Claude Code before 2.1.277;
-- before 2.1.281, some sessions, such as those on Amazon Bedrock or with
-  telemetry disabled;
-- the built-in plugin that reads `AGENTS.md` is disabled (`/plugin`);
-- in some cases, the first session after an upgrade from 2.1.276 or earlier
-  (the next one reads it).
+| File in the target | `apipe install claude` |
+| --- | --- |
+| Root `CLAUDE.md` holding only `@AGENTS.md`, the old rules block, or both | Removed, and the run says so. No `--force` needed. |
+| Root `CLAUDE.md` with other content | Conflict until `--force`, which moves the content into `AGENTS.md` (before the managed block) and removes the file. |
+| `.claude/CLAUDE.md` that does not import the root `AGENTS.md` | The same: conflict until `--force`. |
+| The same with relative `@path` imports | Conflict also with `--force`, which names them: in `AGENTS.md` they would resolve to other files. Add `@../AGENTS.md` to the file, or move the text yourself. |
+| `.claude/CLAUDE.md` that imports the root `AGENTS.md` | Left alone. |
+| `CLAUDE.local.md` that does not import the root `AGENTS.md` | Private: never read into `AGENTS.md`, edited or removed, also with `--force`. The install finishes and warns; add `@AGENTS.md` to the file. |
 
-Where that applies, add a `CLAUDE.md` holding `@AGENTS.md` by hand; the installer
-keeps it.
+`AGENTS.md` is written before anything is removed, and a file that changed after
+the installer read it (or an `AGENTS.md` that did) is kept, with exit 1. Text
+that `AGENTS.md` already holds as a paragraph of its own is not moved again, so
+running the install again after a failure is safe. `--dry-run` lists what would
+be removed.
+
+Links:
+
+- a `CLAUDE.md` that is a link to `AGENTS.md`, to `CLAUDE.local.md` or to the
+  other `CLAUDE.md` is only unlinked; what it names is not touched (a
+  `.claude/CLAUDE.md` that leads to `AGENTS.md` is left alone);
+- a link to another file of the repository is treated as a file with that
+  content: the link is removed, never its target;
+- the install stops with exit 2, and writes and removes nothing, when
+  `AGENTS.md` is a link to a file named `CLAUDE.md` or `CLAUDE.local.md`, when
+  there is something to migrate and it or `AGENTS.md` resolves outside the
+  repository, or when a root `CLAUDE.md` link leads nowhere.
+
+`apipe install doctor` reports any root `CLAUDE.md`, and a `.claude/CLAUDE.md` or
+`CLAUDE.local.md` that does not import the root `AGENTS.md`. `apipe docs agents`
+creates no `CLAUDE.md`; without a root one, its `--write` and `--check` report
+such a file as a problem and do not edit it (`--write` then writes nothing).
 
 ## APIPE_HOME
 
@@ -624,7 +652,8 @@ command again. The folders: `.apipe`, `.apipe/pipeline` (vendored gates only),
 These are followed, as before:
 
 - a linked folder whose destination is inside the target;
-- a linked file, `AGENTS.md` for example, wherever it leads;
+- a linked file, `AGENTS.md` for example, wherever it leads (except as said
+  under "Migrating `CLAUDE.md`");
 - a target that is itself reached through a link;
 - a working link at `.claude` or below it, also one that leads outside the
   target. Settings and roles are written through it; the skill files follow
@@ -739,7 +768,8 @@ and nothing is written.
 replaces your own edits to the generated workflow, the role files and the gate
 files (and the rest under "Overwrite rules"). To see them first, run the same
 command with `--dry-run` without `--force`, which lists each conflict; or commit
-before you run it and read `git diff` afterwards.
+before you run it and read `git diff` afterwards. It also moves the content of a
+`CLAUDE.md` into `AGENTS.md` and removes the file ("Migrating `CLAUDE.md`").
 
 `--apply` runs
 it for you, but not when `CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` is set

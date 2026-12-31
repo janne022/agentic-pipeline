@@ -378,10 +378,10 @@ class UnreadableError(ValueError):
     """A file that has to be looked at cannot be read as UTF-8 text."""
 
 
-def _prose(text: str) -> str:
+def _prose(text: str, keep_indented: bool = False) -> str:
     """`text` without what Claude Code takes no import from: code fences and spans,
     comments. Every line indented by four counts as code, which errs towards "not
-    imported"."""
+    imported"; `keep_indented` errs the other way."""
     lines: list[str] = []
     fence = ""
     for line in text.lstrip("\ufeff").splitlines():
@@ -394,7 +394,8 @@ def _prose(text: str) -> str:
             fence = m[1]
             lines.append("")
         else:
-            lines.append("" if line.startswith(("    ", "\t")) else line)
+            code = not keep_indented and line.startswith(("    ", "\t"))
+            lines.append("" if code else line)
     # "x", not a blank: what follows a span directly is no import
     return _COMMENT.sub(" ", _SPAN.sub("x", "\n".join(lines)))
 
@@ -426,6 +427,17 @@ def _imports_agents_md(root: Path, path: Path, text: str) -> bool:
         except (OSError, ValueError, RuntimeError):  # not a path: no import
             continue
     return False
+
+
+def relative_imports(text: str) -> list[str]:
+    """The `@path`s of `text` that are looked up from the folder of the file holding it,
+    so that they mean something else once the text is in a file of another folder."""
+    out: list[str] = []
+    for token in _AT_PATH.findall(_prose(text, keep_indented=True)):
+        name = token.replace("\\ ", " ").rstrip(".,;:!?")
+        if name and not re.match(r"~|/|[A-Za-z]:", name) and name not in out:
+            out.append(name)
+    return out
 
 
 def hiding_agents_md(root: Path) -> list[str]:
@@ -485,9 +497,9 @@ def _build(root, rel, decisions, graph, with_graph, force):
     for fr in (agents_rel, claude_rel):
         if not _inside(root, root / fr):
             problems.append(f"{fr}: resolves outside the repository")
-    # AGENTS.md only: Claude Code loads it natively when there is no CLAUDE.md.
-    # The root gets a CLAUDE.md import when one exists, or when another file
-    # (HIDES_AGENTS_MD) would keep AGENTS.md from being read.
+    # AGENTS.md only: Claude Code loads it natively when there is no CLAUDE.md, so
+    # none is created. An existing root one gets the import; without it, a file of
+    # HIDES_AGENTS_MD that keeps AGENTS.md from being read is a problem.
     if problems:
         return files, problems
     old = _read(root / agents_rel)
@@ -505,8 +517,9 @@ def _build(root, rel, decisions, graph, with_graph, force):
     old = _read(root / claude_rel)
     if old is None:
         try:
-            if hiding_agents_md(root):
-                files.append((claude_rel, IMPORT_LINE + "\n", None))
+            for name in hiding_agents_md(root):
+                line = "@../AGENTS.md" if "/" in name else IMPORT_LINE
+                problems.append(f"{name}: hides AGENTS.md from Claude Code; add `{line}` to it")
         except UnreadableError as exc:
             problems.append(str(exc))
         return files, problems

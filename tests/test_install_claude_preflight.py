@@ -404,13 +404,11 @@ def test_untrustworthy_markers_stop_the_install(target, capsys, name, text, says
 
 
 @pytest.mark.parametrize("fails,done,not_done", [
-    ("CLAUDE.md", [".claude/settings.json", ".mcp.json", "AGENTS.md"], ".apipe/station.json"),
+    ("AGENTS.md", [".claude/settings.json", ".mcp.json"], ".apipe/station.json"),
     ("run_gate.py", ["AGENTS.md", ".claude/agents/"], ".apipe/station.json"),
 ], ids=["a-single-file", "in-the-gate-ladder"])
 def test_a_write_that_fails_halfway_names_the_path_and_what_was_written(
         target, capsys, monkeypatch, fails, done, not_done):
-    if fails == "CLAUDE.md":  # written only when the target has one to migrate
-        (target / fails).write_bytes(OLD_BLOCK.encode())
     real = os.replace
     fail_replace(monkeypatch, fails)
     assert install(target) == 2

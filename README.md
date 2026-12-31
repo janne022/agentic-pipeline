@@ -408,8 +408,9 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 target repository: the guard hook in `.claude/settings.json` (run from this
 checkout, no copy), `.mcp.json` entries for `apipe` and `apipe-dev`, the agent
 roles, the gate ladder, a proposed manifest and a marked rules block in
-`AGENTS.md` (an existing `CLAUDE.md` becomes `@AGENTS.md`; a new one is created
-only when `.claude/CLAUDE.md` or `CLAUDE.local.md` would otherwise hide `AGENTS.md`). It refuses to overwrite differing content without `--force`, and
+`AGENTS.md`. It creates no `CLAUDE.md` and migrates an existing one into
+`AGENTS.md`, so the target needs Claude Code 2.1.277 or later (2.1.281 for some
+sessions, such as Bedrock or telemetry disabled). It refuses to overwrite differing content without `--force`, and
 `--dry-run` prints the plan. `apipe install doctor --harness claude --repo
 <target>` checks it (exit 0 clean, 1 findings, 2 unreadable). See
 [docs/install-claude.md](docs/install-claude.md).

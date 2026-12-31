@@ -316,23 +316,37 @@ def test_an_unreadable_hiding_file_is_named(tmp_path, bad):
         ad.hiding_agents_md(tmp_path)
 
 
-@pytest.mark.parametrize("name", _HIDING)
-def test_docs_agents_writes_and_checks_claude_md_when_a_file_hides_agents_md(
-        tmp_path, capsys, name):
+@pytest.mark.parametrize("name,line", [
+    (".claude/CLAUDE.md", "@../AGENTS.md"), ("CLAUDE.local.md", "@AGENTS.md")])
+def test_docs_agents_reports_a_hiding_file_and_creates_no_claude_md(tmp_path, capsys, name, line):
     mine = _hiding_file(tmp_path, name, "mine\n")
     args = ["docs", "agents", "--repo", str(tmp_path)]
-    assert main([*args, "--write"]) == 0
-    assert (tmp_path / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
-    assert mine.read_bytes() == b"mine\n"
-    assert main([*args, "--check"]) == 0
-    (tmp_path / "CLAUDE.md").unlink()
-    capsys.readouterr()
+    says = f"{name}: hides AGENTS.md from Claude Code; add `{line}` to it"
+    assert main([*args, "--write"]) == 1
+    assert says in capsys.readouterr().err
+    assert not (tmp_path / "AGENTS.md").exists() and not (tmp_path / "CLAUDE.md").exists()
     assert main([*args, "--check"]) == 1
-    assert "CLAUDE.md: missing" in capsys.readouterr().out
-    mine.write_text("@../AGENTS.md\n" if "/" in name else "@AGENTS.md\n", encoding="utf-8")
-    assert main([*args, "--check"]) == 0
+    assert says in capsys.readouterr().out
+    assert mine.read_bytes() == b"mine\n"
+    mine.write_text(line + "\n", encoding="utf-8")
     assert main([*args, "--write"]) == 0
+    assert main([*args, "--check"]) == 0
     assert not (tmp_path / "CLAUDE.md").exists()
+    # an existing root CLAUDE.md loads AGENTS.md, so nothing is hidden then
+    mine.write_text("mine\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    assert main([*args, "--write"]) == 0
+    assert main([*args, "--check"]) == 0
+
+
+@pytest.mark.parametrize("text,names", [
+    ("see @docs/a.md and @b.md.\n", ["docs/a.md", "b.md"]),
+    ("- item\n\n    - @nested.md\n", ["nested.md"]),
+    ("@AGENTS.md @../x.md @../x.md\n", ["AGENTS.md", "../x.md"]),
+    ("@~/me.md @/etc/a.md @C:/a.md a@b.com `@span.md`\n```\n@fenced.md\n```\n<!-- @c.md -->\n", []),
+])
+def test_relative_imports(text, names):
+    assert ad.relative_imports(text) == names
 
 
 def test_docs_agents_reports_an_unreadable_hiding_file(tmp_path, capsys):
