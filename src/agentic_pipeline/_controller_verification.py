@@ -25,7 +25,7 @@ import uuid
 
 from . import lease_clock, test_correction
 from ._controller_git import git_text, run_git
-from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen
+from .acceptance_executor import digest, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
 from .process_supervisor import prove_root_ended, read_boot_id
 from .process_supervisor import run_group_with_timeout as _run_group_with_timeout
@@ -422,6 +422,7 @@ class _VerificationMixin:
         ``ignored`` are new git-ignored files and ``lost`` were in the approved harness without git tracking them.
         ``receipts``: verification receipts of VERIFIED milestones that are missing or changed, with the content
         each had (None when it cannot be told)."""
+        from . import controller as _hub  # tests patch freeze on agentic_pipeline.controller
         with self._connect() as conn:
             feature = self._require_feature_row(conn, feature_id)
             owned = self._owned_receipt_paths(conn, feature)
@@ -453,7 +454,7 @@ class _VerificationMixin:
         try:
             baseline = json.loads(feature["harness_baseline_json"] or "{}")
             if baseline and feature["harness_sha256"]:
-                current = freeze(worktree)
+                current = _hub.freeze(worktree)
                 frozen = {key.removesuffix("#line") for key in set(baseline) | set(current)
                           if baseline.get(key) != current.get(key)}
         except (OSError, ValueError, RuntimeError):
