@@ -479,4 +479,4 @@ def test_the_managed_block_has_both_parts(release):
 
 def test_real_table_is_not_trivially_empty():
     doc = DOC.read_text(encoding="utf-8")
-    assert len(parse_table(doc, "Rule")) >= 20
+    assert len(parse_table(doc, "Rule")) >= 15

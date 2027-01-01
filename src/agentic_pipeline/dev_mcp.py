@@ -53,7 +53,7 @@ from .mcp_server import (
 )
 
 SERVER_NAME = "apipe-dev-mcp"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 WSL_DISTRO = "hermes-runner"
 WSL_USER = "dev"
 _WSL_NAME = re.compile(r"[A-Za-z0-9._-]+")
