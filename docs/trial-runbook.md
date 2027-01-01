@@ -92,9 +92,19 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   `owner_decision`: nothing is recorded, no budget is used and no worker starts.
   Run it again with `--verification-timeout SECONDS` (a whole number from 1 to
   86400); the stop's `resume:` line is that command with twice the limit used,
-  and `--db`. The limit applies to the run it is given to, so repeat the option
+  `--db`, and the harness, wait-hours and `--json` options of the run. At 86400
+  no higher limit exists: make the command faster; the line then has no limit
+  option. The limit applies to the run it is given to, so repeat the option
   on later runs. The worktree reservation of a verification lasts longer than
-  the limit set. Files the ended command left in the worktree are not removed.
+  the limit set.
+- **Files a timed-out verification left (#841).** The belt never deletes them.
+  When the worktree is dirty, the stop's `needed:` line names up to 10 of the
+  files: remove or stash them (`git stash -u`), then run the `resume:` line.
+  Resuming without that stops the same way, with no budget used and no worker.
+  This holds for the same milestone on the same head until its verification
+  gives another result. Without the belt's state file (`belt/<feature>.json`
+  beside the database), a dirty worktree is a failed attempt, as after any
+  other cause.
 - **How the CI wait works (#795).** The belt starts
   `gh event listen --follow` for the pull request (check suite completed, PR state
   changed, head changed) and reads CI once the listener has said it is attached.

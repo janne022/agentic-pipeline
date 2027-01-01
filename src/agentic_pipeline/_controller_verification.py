@@ -314,6 +314,21 @@ class _VerificationMixin:
                 continue
         return paths
 
+    def verification_dirty_paths(self, feature_id: str) -> list[str]:
+        """The files for which a verification refuses the worktree as dirty, sorted; empty when clean or when git
+        cannot list them. Read only: nothing is removed."""
+        with self._connect() as conn:
+            feature = self._require_feature_row(conn, feature_id)
+            owned = self._owned_receipt_paths(conn, feature)
+        worktree = Path(feature["canonical_worktree"])
+        try:
+            listed = [git_text(worktree, [*args, "-z"]).split("\0") for args in (
+                ["diff", "--name-only"], ["diff", "--cached", "--name-only"],
+                ["ls-files", "--others", "--exclude-standard"])]
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            return []
+        return sorted({path for paths in listed for path in paths if path} - owned)
+
     def request_milestone_verification(
         self,
         feature_id: str,

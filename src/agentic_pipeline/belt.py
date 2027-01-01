@@ -83,7 +83,9 @@ oracle_correction      ``plan_retry`` says ``test_correction_required``, or an e
 A verification over its time limit (#841; the milestone's own, an earlier milestone's again, or the one after a
 repair or CI fix) is ended with its process group, records nothing and charges no budget. ``--verification-timeout``
 sets the limit (``Controller``'s default otherwise); the reservation lifetime is derived from it. No lease is held
-while a verification runs.
+while a verification runs. The belt marks the milestone and head: while the mark is set, a verification refused as
+``dirty_worktree_cannot_verify`` is the same stop again (files the ended command left are the owner's to remove;
+the belt never deletes them). Any other result of that milestone's verification, or a new head, clears the mark.
 
 Waiting (exit 3) is not a stop: a worker still running after ``worker_wait_seconds`` or CI
 still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
@@ -492,11 +494,12 @@ def quota_from_env(env: Any = None) -> dict[str, Any]:
 
 
 class _VerificationTimedOut(Exception):
-    """#841: the verify command of ``milestone_id`` ran over ``seconds``; nothing was recorded."""
+    """#841: the verify command of ``milestone_id`` ran over ``seconds``; nothing was recorded. ``refused``: this
+    run did not start it, the worktree that command left dirty was refused."""
 
-    def __init__(self, milestone_id: str, seconds: float) -> None:
+    def __init__(self, milestone_id: str, seconds: float, *, refused: bool = False) -> None:
         super().__init__(milestone_id, seconds)
-        self.milestone_id, self.seconds = milestone_id, seconds
+        self.milestone_id, self.seconds, self.refused = milestone_id, seconds, refused
 
 
 class Belt:
@@ -582,6 +585,8 @@ class Belt:
 
     # -- one iteration -------------------------------------------------------
     def _step(self, f: dict) -> RunResult | None:
+        marks = self.st.get("timed_out") or {}
+        self._clear_timed_out(*[mid for mid, mark in marks.items() if mark["head"] != f["head_sha"]])  # #841
         state = f["feature_state"]
         pd = self.ctl.get_product_direction(self.fid)
         if pd.get("required") and pd.get("state") != "approved":
@@ -1301,22 +1306,40 @@ class Belt:
         self._save()
 
     # -- verification -----------------------------------------------------------
+    def _clear_timed_out(self, *mids: str) -> None:
+        marks = self.st.get("timed_out") or {}
+        if [marks.pop(mid) for mid in mids if mid in marks]:
+            self._save()
+
     def _verification_timeout_stop(self, hit: _VerificationTimedOut) -> RunResult:
         limit = f"{hit.seconds:g}"
-        higher = min(math.ceil(hit.seconds * 2), MAX_VERIFICATION_TIMEOUT)
-        resume = (f"apipe run --feature {shlex.quote(self.fid)}{self.resume_flags} "
-                  f"--verification-timeout {higher}")
+        resume = f"apipe run --feature {shlex.quote(self.fid)}{self.resume_flags}"
+        if hit.seconds < MAX_VERIFICATION_TIMEOUT:
+            used = getattr(self.ctl, "_verification_timeout", hit.seconds)  # this run's limit, maybe raised already
+            higher = used if used > hit.seconds else min(hit.seconds * 2, MAX_VERIFICATION_TIMEOUT)
+            resume += f" --verification-timeout {math.ceil(higher)}"
+            needed = (f"raise the limit with --verification-timeout SECONDS (it was {limit}, at most "
+                      f"{MAX_VERIFICATION_TIMEOUT}), or make the verification command faster")
+        else:
+            needed = (f"make the verification command faster: {MAX_VERIFICATION_TIMEOUT} s is the largest "
+                      f"--verification-timeout, so a higher limit cannot help")
+        dirty = self.ctl.verification_dirty_paths(self.fid)
+        if dirty or hit.refused:  # the pipeline never deletes them itself
+            names = ", ".join(map(repr, dirty[:10])) or "see git status"  # repr: a name cannot add a line
+            if len(dirty) > 10:
+                names += f" and {len(dirty) - 10} more"
+            needed = f"remove or stash these files in {self.project} before resuming: {names}. Then {needed}"
+        what = (f"the verification of milestone {hit.milestone_id} ran longer than the limit of {limit} s "
+                f"(--verification-timeout) and was ended")
+        if hit.refused:
+            what += ", and the worktree is still dirty, so it was not run again"
         return self._stop(
-            "owner_decision", hit.milestone_id,
-            f"the verification of milestone {hit.milestone_id} ran longer than the limit of {limit} s "
-            f"(--verification-timeout) and was ended; nothing was recorded or charged",
-            f"raise the limit with --verification-timeout SECONDS (this run used {limit}, at most "
-            f"{MAX_VERIFICATION_TIMEOUT}), or make the verification command faster",
-            {"stop": "verification_timeout", "limit_seconds": hit.seconds, "resume": resume})
+            "owner_decision", hit.milestone_id, f"{what}; nothing was recorded or charged", needed,
+            {"stop": "verification_timeout", "limit_seconds": hit.seconds, "dirty_paths": dirty, "resume": resume})
 
     def _execute(self, f: dict, m: dict, strategy: dict, plan: dict) -> dict | None:
         """Run one milestone's independent verification; the failure it reports, or None when it passed."""
-        failure = None
+        failure, mark = None, (self.st.get("timed_out") or {}).get(m["id"])
         try:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, m["id"], **plan, expected_revision=f["revision"],
@@ -1324,8 +1347,13 @@ class Belt:
         except subprocess.TimeoutExpired as exc:
             if exc.cmd != plan.get("command_argv"):
                 raise  # not the verify command: some other program the verification ran
+            self.st.setdefault("timed_out", {})[m["id"]] = {"head": f["head_sha"], "seconds": exc.timeout}
+            self._save()
             raise _VerificationTimedOut(m["id"], exc.timeout) from None
         except ControllerError as exc:
+            if mark and exc.code == "dirty_worktree_cannot_verify":
+                raise _VerificationTimedOut(m["id"], mark["seconds"], refused=True) from None
+            self._clear_timed_out(m["id"])
             failure = {"failing_ids": [], "output": str(exc)}
             if f.get("qa_state") == "TARGETED_REVIEW" and exc.category in WAIT_CATEGORIES:
                 failure["infrastructure_error"] = True  # no worker could answer it: verify the repaired head again
@@ -1341,6 +1369,7 @@ class Belt:
                 failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}",
                            "layer": hit["layer"]}
         else:
+            self._clear_timed_out(m["id"])
             v = res.get("verification") or {}
             if v.get("passed") is False:
                 failure = {"failing_ids": list(v.get("failing_ids") or []), "output": str(v.get("output", "")),
@@ -1378,6 +1407,7 @@ class Belt:
                 plan = self.verifier.plan(f, earlier, strategy)
                 failure = self._execute(f, earlier, strategy, plan)
             except testing_contracts.ContractError as exc:
+                self._clear_timed_out(earlier["id"])
                 plan, failure = {}, {"failing_ids": [], "output": f"verification refused: {exc}"}
             if failure is not None:
                 head = f["head_sha"]
@@ -1427,6 +1457,7 @@ class Belt:
         try:
             plan = self.verifier.plan(f, m, strategy)
         except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
+            self._clear_timed_out(mid)
             d = self.st.get("dispatch")
             if not d or d["milestone_id"] != mid or d.get("failure"):
                 d = self.st["dispatch"] = {"milestone_id": mid, "run_id": self._recovered_run_id(f, mid), "lease_id": None}
@@ -2014,13 +2045,19 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                         worker_wait_seconds=float(worker_hours) * 3600,
                         review_source=ControllerReview(args.db.resolve(), args.feature,
                                                        root=getattr(controller, "root", None)))  # #794
+        resume_flags = f" --db {shlex.quote(str(args.db.resolve()))}"  # #841: the options of this run
+        if args.harness != "claude":
+            resume_flags += f" --harness {shlex.quote(args.harness)}"
+        for option, hours in (("--worker-wait-hours", worker_hours), ("--ci-wait-hours", ci_hours)):
+            if hours != DEFAULT_WAIT_HOURS:
+                resume_flags += f" {option} {hours}"
+        if args.as_json:
+            resume_flags += " --json"
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir, review_base=getattr(ports, "review_base", None),
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
                     ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
-                    hold_note=HOLD_LIMIT, quota=quota_from_env(),
-                    resume_flags=f" --db {shlex.quote(str(args.db.resolve()))}"
-                                 + (f" --harness {shlex.quote(args.harness)}" if args.harness != "claude" else ""))
+                    hold_note=HOLD_LIMIT, quota=quota_from_env(), resume_flags=resume_flags)
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)

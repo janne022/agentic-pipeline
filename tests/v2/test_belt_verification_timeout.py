@@ -5,6 +5,7 @@ Fakes: the model, QA, CI and merge (the rigs of the other belt tests).
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -16,7 +17,7 @@ import pytest
 from agentic_pipeline import belt, cli
 from test_belt_failed_ci import FIX, _fix_rig
 from test_belt_repair import _repair_rig
-from test_belt_reverify import ATTESTING, FID, _rig
+from test_belt_reverify import ATTESTING, FID, _rig, _Stop
 
 pytestmark = [pytest.mark.real_spec_verification,
               pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs the process supervisor")]
@@ -99,9 +100,9 @@ def test_the_timeout_of_another_program_is_not_reported_as_the_verification_limi
         run.run(FID)
 
 
-def _run_cli_rig(tmp_path, monkeypatch, code: str, *, limit: float | None = None):
-    """``apipe run`` over a rig whose every verification runs ``code``."""
-    ctrl, run, repo = _rig(tmp_path)
+def _run_cli_rig(tmp_path, monkeypatch, code: str, *, limit: float | None = None, made_rig=None):
+    """``apipe run`` over a rig (``made_rig``, else the plain one) whose every verification runs ``code``."""
+    ctrl, run, repo = made_rig or _rig(tmp_path)
     real_plan = run.verifier.plan
     run.verifier.plan = lambda *a: dict(real_plan(*a), command_argv=_command(code))
 
@@ -142,13 +143,14 @@ def test_a_verification_over_the_limit_is_a_stop_not_a_traceback(tmp_path, monke
 def test_a_second_run_with_a_higher_limit_succeeds_without_another_worker(tmp_path, monkeypatch, capsys):
     pids = tmp_path / "pids"
     code = ("import os, subprocess, sys, time\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'])\n"
-            f"open({str(pids)!r}, 'a').write(f'{{os.getpid()}} {{child.pid}} ')\n"
-            "child.wait()")
+            f"if not os.path.exists({str(pids)!r}):\n"  # only the first verification is slow
+            "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"    open({str(pids)!r}, 'a').write(f'{{os.getpid()}} {{child.pid}} ')\n"
+            "    child.wait()")
     ctrl, run, _ = _run_cli_rig(tmp_path, monkeypatch, code)
-    assert _apipe_run(tmp_path, "--verification-timeout", "1") == 1
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1  # room to start and write the pids under load
     out = capsys.readouterr().out
-    assert "limit of 1 s (--verification-timeout)" in out and "this run used 1," in out
+    assert "limit of 10 s (--verification-timeout)" in out and "it was 10," in out
     for pid in map(int, pids.read_text().split()):  # the whole process group is gone
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
@@ -205,3 +207,127 @@ def test_the_limit_reaches_the_run(monkeypatch, argv, limit):
     monkeypatch.setattr(belt, "run_cli", lambda args: got.append(args.verification_timeout) or 0)
     assert cli.main(["run", "--feature", FID, *argv]) == 0
     assert got == [limit]
+
+
+def _leaving(tmp_path, monkeypatch, place: str, names=("leftover.txt",)):
+    """``apipe run`` over the place's rig: its slow verification creates ``names``, then outlasts the limit."""
+    rig, nth = PLACES[place][:2]
+    args = ("DEFECTS_FOUND", "APPROVED") if rig is _repair_rig else ()
+    ctrl, run, repo = _run_cli_rig(tmp_path, monkeypatch, "pass", made_rig=rig(tmp_path, *args))
+    quick, seen = run.verifier.plan, []
+    slow = f"import time\nfor n in {list(names)!r}: open(n, 'w').close()\ntime.sleep(120)"
+
+    def plan(*a):
+        seen.append(1)
+        planned = quick(*a)
+        return dict(planned, command_argv=_command(slow)) if len(seen) == nth else planned
+
+    run.verifier.plan = plan
+    return ctrl, run, repo
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_files_left_by_a_timed_out_command_stop_again_without_a_charge(tmp_path, monkeypatch, capsys, place):
+    milestone, verified, workers = PLACES[place][2:]
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, place)
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    out = capsys.readouterr().out
+    assert f"STOP owner_decision: feature {FID} milestone {milestone}:" in out, out
+    assert "remove or stash these files" in out and "'leftover.txt'" in out
+    charged, started = _charged(ctrl), list(run.implementer.starts)
+    assert run.verifier.milestones == verified
+
+    for _ in range(2):  # the mark stays while the worktree stays dirty
+        assert _apipe_run(tmp_path, "--verification-timeout", "120") == 1
+        out = capsys.readouterr().out
+        assert f"STOP owner_decision: feature {FID} milestone {milestone}:" in out, out
+        assert "was not run again" in out and "'leftover.txt'" in out
+        assert _resume_line(out)[-2:] == ["--verification-timeout", "120"]
+        assert _charged(ctrl) == charged and _rows(ctrl) == (0, 0) and run.implementer.starts == started
+        assert (repo / "leftover.txt").exists()  # never deleted by the pipeline
+
+    (repo / "leftover.txt").unlink()
+    assert _apipe_run(tmp_path, "--verification-timeout", "120") == 0, capsys.readouterr()
+    assert run.implementer.starts == workers
+
+
+def test_the_stop_names_ten_of_the_files_left(tmp_path, monkeypatch, capsys):
+    names = [f"left{n:02}.txt" for n in range(13)]
+    _leaving(tmp_path, monkeypatch, "milestone", names)
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    (needed,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("needed: ")]
+    assert [n for n in names if n in needed] == names[:10] and "and 3 more" in needed
+
+
+def test_a_dirty_worktree_without_the_mark_is_a_failed_attempt_as_before(tmp_path):
+    ctrl, run, repo = _rig(tmp_path, stop_worker_at=2)
+    start = run.implementer.start
+
+    def start_and_litter(*a):
+        started = start(*a)
+        (repo / "stray.txt").write_text("x")
+        return started
+
+    run.implementer.start = start_and_litter
+    with pytest.raises(_Stop):  # the retry starts a second worker
+        run.run(FID)
+    (attempt,) = ctrl.failure_attempts(FID, "M1")
+    assert "dirty_worktree_cannot_verify" in str(attempt) or "clean git worktree" in str(attempt), attempt
+
+
+def _refusal(code: str) -> belt.ControllerError:
+    return belt.ControllerError(code, "$", "e", "o", category="ACCEPTANCE_GAP", retryable=True)
+
+
+@pytest.mark.parametrize("later", ["passed", "failed", "refused", "new_head"])
+def test_the_mark_is_cleared_by_any_other_result_or_a_new_head(tmp_path, later):
+    ctrl, run, _ = _rig(tmp_path)
+    run.fid, run.st = FID, {}
+    f, m, plan = ctrl.get_feature(FID), {"id": "M1"}, {"command_argv": ["verify"]}
+    results: list = []
+
+    def verify(*a, **k):
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    ctrl.run_independent_milestone_verification = verify
+    dirty = _refusal("dirty_worktree_cannot_verify")
+    results += [subprocess.TimeoutExpired(["verify"], 1), dirty]
+    for refused in (False, True):
+        with pytest.raises(belt._VerificationTimedOut) as hit:
+            run._execute(f, m, {}, plan)
+        assert hit.value.refused is refused
+
+    if later == "new_head":
+        run.st["timed_out"]["M1"]["head"] = "0" * 40
+        run.ctl.get_product_direction = lambda fid: {"required": True, "state": "pending"}  # ends the step
+        run._step(f)
+    else:
+        results.append({"passed": {}, "failed": _refusal("verification_command_failed"),
+                        "refused": _refusal("verification_writer_active")}[later])
+        run._execute(f, m, {}, plan)
+    assert run._load()["timed_out"] == {}
+    results.append(dirty)
+    assert "dirty_worktree_cannot_verify" in run._execute(f, m, {}, plan)["output"]
+
+
+@pytest.mark.parametrize("seconds, suggested", [(86400, None), (50000, "86400"), (7, "14")])
+def test_the_upper_bound_is_not_suggested_again(tmp_path, seconds, suggested):
+    ctrl, run, _ = _rig(tmp_path)
+    run.fid, run.st = FID, {}
+    ctrl._verification_timeout = seconds
+    result = run._verification_timeout_stop(belt._VerificationTimedOut("M1", seconds))
+    resume = _resume_line("\n".join(result.render()))
+    assert resume[-2:] == (["--verification-timeout", suggested] if suggested else ["--feature", FID])
+    assert ("a higher limit cannot help" in result.decision.needed) is (suggested is None)
+
+
+def test_the_resume_command_keeps_the_wait_hours_and_json(tmp_path, monkeypatch, capsys):
+    _run_cli_rig(tmp_path, monkeypatch, "import time; time.sleep(60)", limit=1)
+    options = ["--worker-wait-hours", "6.0", "--ci-wait-hours", "0.5", "--json"]
+    assert _apipe_run(tmp_path, *options) == 1
+    resume = shlex.split(json.loads(capsys.readouterr().out)["decision"]["evidence"]["resume"])
+    assert resume == ["apipe", "run", "--feature", FID, "--db", str((tmp_path / "c.db").resolve()), *options,
+                      "--verification-timeout", "2"]
