@@ -437,6 +437,15 @@ class ClaudeImplementer:
                                                           f"({type(exc).__name__})")}
         return dict(record)
 
+    def would_launch(self, run_id: str) -> bool:
+        """#826: whether ``start`` of this run id starts a new worker: no record of it, or one the controller shows no
+        start for. False for an unreadable store, where ``start`` waits."""
+        try:
+            stored = self.store.get(run_id)
+        except ClaudeAdapterError:
+            return False
+        return stored is None or self._never_launched(run_id, stored)
+
     def _never_launched(self, run_id: str, stored: dict[str, Any]) -> bool:
         """#826: a launch record whose lease the controller shows no start for: an earlier run ended in between."""
         lease = stored.get("lease_id")

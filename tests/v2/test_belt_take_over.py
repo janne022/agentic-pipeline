@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
 from test_belt_holds_and_proof import CALLS, PUSHED, _alive, _drivers, _end, _kill_run_while_the_worker_hangs, _leases
 from test_belt_supervised_run import FID, SECOND, Rig, _one_milestone, _two_milestones, _wait_for
+from test_controller import _controller
 
 pytestmark = [pytest.mark.real_spec_verification,
               pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the process supervisor is Linux only")]
@@ -148,6 +150,94 @@ def test_three_kills_in_a_row_never_leave_two_live_workers(rig, kind):
     calls = r.worker_calls
     _ok(r.run(**_drivers(kind)))
     assert r.worker_calls == calls + 1 and "'draft2.txt'" in _prompt(r, calls)
+
+
+def _over_the_ceiling(r: Rig, monkeypatch) -> None:
+    """5 calls are recorded for M1 and the next runs allow 1."""
+    _controller().Controller(r.db).record_telemetry(FID, dedup_key="five-calls", milestone_id="M1", model="m",
+                                                    provider="claude", calls=5)
+    monkeypatch.setenv("APIPE_BELT_MAX_CALLS", "1")
+
+
+def _stops_for_the_budget(r: Rig, kind: str) -> None:
+    calls = r.worker_calls
+    for _ in range(2):  # the same stop again
+        done = r.run(**_drivers(kind))
+        assert "Traceback" not in done.stderr, done.stderr
+        assert done.returncode == 1 and "STOP budget_exhausted" in done.stdout, done.stdout + done.stderr
+        assert "Quota ceiling exceeded on calls: " in done.stdout, done.stdout
+        assert r.worker_calls == calls
+        assert "ACTIVE" not in [status for _, status in _leases(r.db)]
+
+
+# a repair killed after its successor's lease was saved has used both of its tries: that limit stops it first
+@pytest.mark.parametrize("kind, point", [
+    (kind, point) for kind in KINDS for point in (None, "lease-unsaved", "lease-saved", "launching")
+    if not (kind == "repair" and point in ("lease-saved", "launching"))])
+def test_an_exceeded_ceiling_starts_no_successor(rig, monkeypatch, kind, point):
+    r = _rig(rig, kind, DRAFT, _good(kind))
+    pid = _kill_run_while_the_worker_hangs(r, **_drivers(kind))
+    calls = r.worker_calls
+    _end(pid)
+    if point:  # killed between the successor's lease and its start
+        # the CI fix successor's lease is a take-over lease, which the driver counts as "work"
+        killed = r.run(kill_at={"kind": "work" if kind == "ci_fix" else kind, "point": point}, **_drivers(kind))
+        assert killed.returncode == -9, killed.stdout + killed.stderr
+        assert r.worker_calls == calls
+    _over_the_ceiling(r, monkeypatch)
+    before = len(_leases(r.db))
+    _stops_for_the_budget(r, kind)
+    assert len(_leases(r.db)) == before  # no lease was taken
+    monkeypatch.setenv("APIPE_BELT_MAX_CALLS", "1000")
+    _ok(r.run(**_drivers(kind)))
+    assert r.worker_calls == calls + 1 and "You continue" in _prompt(r, calls)
+
+
+def test_an_exceeded_ceiling_starts_no_ci_fix_worker_under_a_lease_that_is_still_active(rig, monkeypatch):
+    r = _rig(rig, "ci_fix", DRAFT, _good("ci_fix"))
+    pid = _kill_run_while_the_worker_hangs(r, **_drivers("ci_fix"))
+    _end(pid)
+    killed = r.run(kill_at={"kind": "work", "point": "lease-saved"}, **_drivers("ci_fix"))
+    assert killed.returncode == -9, killed.stdout + killed.stderr
+    calls, leases = r.worker_calls, _leases(r.db)
+    assert leases[-1][1] == "ACTIVE"
+    _over_the_ceiling(r, monkeypatch)
+    done = r.run(keep_holds=True, **_drivers("ci_fix"))
+    assert done.returncode == 1 and "STOP budget_exhausted" in done.stdout, done.stdout + done.stderr
+    assert r.worker_calls == calls and _leases(r.db) == leases
+    monkeypatch.setenv("APIPE_BELT_MAX_CALLS", "1000")
+    _ok(r.run(keep_holds=True, **_drivers("ci_fix")))
+    assert r.worker_calls == calls + 1
+
+
+@pytest.mark.parametrize("point", ["lease-unsaved", "lease-saved", "launching"])
+def test_an_exceeded_ceiling_starts_no_ci_fix_worker_under_a_take_over_of_its_first_lease(rig, monkeypatch, point):
+    """The run ended between the CI fix lease and the worker start: there is no run, so a worker would be new."""
+    r = _rig(rig, "ci_fix", _good("ci_fix"))
+    killed = r.run(kill_at={"kind": "ci_fix", "point": point}, **_drivers("ci_fix"))
+    assert killed.returncode == -9, killed.stdout + killed.stderr
+    assert _controller().Controller(r.db).expire_leases(now_epoch=time.time() + 10**6)
+    _over_the_ceiling(r, monkeypatch)
+    before = len(_leases(r.db))
+    _stops_for_the_budget(r, "ci_fix")
+    assert r.worker_calls == 1 and len(_leases(r.db)) == before
+    monkeypatch.setenv("APIPE_BELT_MAX_CALLS", "1000")
+    _ok(r.run(**_drivers("ci_fix")))
+    assert r.worker_calls == 2
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_finished_result_is_taken_over_past_an_exceeded_ceiling(rig, monkeypatch, kind):
+    r = _rig(rig, kind, {**_good(kind), "wait": True})
+    pid = _kill_run_while_the_worker_hangs(r, **_drivers(kind))
+    calls = r.worker_calls
+    _finish(r, pid)
+    head = _git(r, "rev-parse", "HEAD")
+    _over_the_ceiling(r, monkeypatch)
+    done = r.run(**_drivers(kind))
+    assert "Traceback" not in done.stderr, done.stderr
+    assert r.worker_calls == calls and r.feature()["head_sha"] == head, done.stdout + done.stderr
+    assert "Quota ceiling" not in done.stdout and "ACTIVE" not in [status for _, status in _leases(r.db)]
 
 
 def test_an_unrecorded_commit_without_a_result_is_named_to_the_successor(rig):

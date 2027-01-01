@@ -954,6 +954,19 @@ class Belt:
                 why = f"{why}; {self.hold_note}"
         return RunResult("waiting", waiting_on=why)
 
+    def _quota_stop(self, mid: str) -> RunResult | None:
+        """The stop before a new worker of ``mid`` when a quota ceiling is exceeded, else None."""
+        quota = self.ctl.check_quota_ceilings(self.fid, mid, ceilings=self.quota)
+        if not quota.get("exceeded"):
+            return None
+        return self._stop("budget_exhausted", mid, quota.get("reason", "quota ceiling exceeded"),
+                          f"raise the quota ceiling or change the approach for {mid}", quota)
+
+    def _would_launch(self, run_id: str) -> bool:
+        """#826: True when the worker port says that starting ``run_id`` starts a new worker."""
+        ask = getattr(self.implementer, "would_launch", None)
+        return ask is not None and ask(run_id)
+
     def _strategy(self, f: dict, m: dict) -> dict:
         invariants = [i for i in (f.get("contract") or {}).get("invariants", []) if m["id"] in i.get("milestone_ids", [])]
         try:
@@ -970,10 +983,9 @@ class Belt:
         leased = m["state"] in _WORKING_STATES
         takeover = bool(d.get("takeover"))  # #826: no worker starts, so no quota is asked for
         if not leased and not takeover:
-            quota = self.ctl.check_quota_ceilings(fid, mid, ceilings=self.quota)
-            if quota.get("exceeded"):
-                return self._stop("budget_exhausted", mid, quota.get("reason", "quota ceiling exceeded"),
-                                  f"raise the quota ceiling or change the approach for {mid}", quota)
+            stopped = self._quota_stop(mid)
+            if stopped is not None:
+                return stopped
         strategy = self._strategy(f, m)
         retry = self.st.get("retry", {}).get(mid) or {}
         routing = d.get("routing")
@@ -1233,10 +1245,9 @@ class Belt:
             return self._defects_stop(f"milestone {mid} is {m['state']}; the repair cannot start", defects)
         takeover = bool(rep.get("takeover"))
         if leased is None and not takeover:
-            quota = self.ctl.check_quota_ceilings(fid, mid, ceilings=self.quota)
-            if quota.get("exceeded"):
-                return self._stop("budget_exhausted", mid, quota.get("reason", "quota ceiling exceeded"),
-                                  f"raise the quota ceiling or change the approach for {mid}", quota)
+            stopped = self._quota_stop(mid)
+            if stopped is not None:
+                return stopped
         surfaces = sorted({s for x in milestones for s in x["surfaces"]})
         strategy = self._strategy(f, m)
         packages = [self.ctl.build_session_package(fid, x["id"]) for x in milestones]
@@ -1951,6 +1962,12 @@ class Belt:
             run_id, new = f"{rep['run_id']}-recover-r{f['revision']}", None
             if left is not None and left[1] == "unfinished":
                 run_id = new = f"belt-{self.fid}-cifix-{rep['head'][:12]}-r{f['revision']}"
+            # before the lease: the run that goes on under it may have no worker yet, and then one is started
+            if not rep.get("done") and (new is not None or self._would_launch(
+                    left[0]["run_id"] if left is not None else rep["run_id"])):
+                stopped = self._quota_stop(m["id"])
+                if stopped is not None:
+                    return stopped
             try:
                 lease = self.ctl.acquire_lease(
                     self.fid, m["id"], worker_id=f"belt-{self.harness}", run_id=run_id,
@@ -2003,11 +2020,10 @@ class Belt:
         milestones = _milestones(f)
         m = next(x for x in milestones if x["id"] == mid)
         leased = m["state"] in _WORKING_STATES
-        if not leased:
-            quota = self.ctl.check_quota_ceilings(fid, mid, ceilings=self.quota)
-            if quota.get("exceeded"):
-                return self._stop("budget_exhausted", mid, quota.get("reason", "quota ceiling exceeded"),
-                                  f"raise the quota ceiling or change the approach for {mid}", quota)
+        if not leased or self._would_launch(run_id):  # #826: a lease can be held with no worker started yet
+            stopped = self._quota_stop(mid)
+            if stopped is not None:
+                return stopped
         surfaces = sorted({s for x in milestones for s in x["surfaces"]})
         strategy = self._strategy(f, m)
         packages = [self.ctl.build_session_package(fid, x["id"]) for x in milestones]

@@ -43,6 +43,12 @@ if cfg.get("stop_before_m2"):  # #826: the run ends once M1 is verified, before 
     belt.Belt._schedule = stop_once_m1_is_verified
 
 
+if cfg.get("keep_holds"):  # #826: this run releases no hold, so a lease a killed run took stays active
+    from agentic_pipeline.controller import Controller
+
+    Controller.release_stranded_worker_holds = lambda self, feature_id, *, actor: []
+
+
 def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 

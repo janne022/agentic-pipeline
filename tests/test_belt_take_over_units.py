@@ -97,3 +97,14 @@ def test_the_worker_is_not_started_when_its_stream_cannot_be_recorded(tmp_path):
     ("belt-feat-a-cifix-0123456789ab-r9", "cifix"), ("recovered-lease-1", "work")])
 def test_the_kind_of_a_run_is_read_from_the_belts_own_run_id(run_id, kind):
     assert belt._run_kind("feat-a", run_id) == kind
+
+
+@pytest.mark.parametrize("run_id, starts", [("r1", False), ("r2", True)], ids=["recorded", "unknown"])
+def test_only_a_run_without_a_record_would_start_a_worker(tmp_path, run_id, starts):
+    assert _implementer(tmp_path, ended=True).would_launch(run_id) is starts
+
+
+def test_an_unreadable_run_store_starts_no_worker(tmp_path):
+    implementer = _implementer(tmp_path, ended=True)
+    implementer.store.path.write_text("not json", encoding="utf-8")
+    assert implementer.would_launch("r2") is False
