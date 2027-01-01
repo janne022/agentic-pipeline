@@ -122,8 +122,13 @@ def git_toplevel(start: str | Path) -> Path | None:
     return None
 
 
-def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str | None:
-    """Return the plugin's block message for this call, or ``None`` to allow."""
+def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str,
+                    *, issue_links: bool = True) -> str | None:
+    """Return the plugin's block message for this call, or ``None`` to allow.
+
+    Without ``issue_links`` rule G-I is left out: the caller runs it after the
+    push gates (``issue_link_refusal``).
+    """
     plugin = _load_plugin()
     # The plugin reads its manifest and workspace from this variable. A Claude
     # Code session's workspace is the work tree its cwd belongs to -- not the
@@ -132,7 +137,8 @@ def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str
     os.environ.setdefault("HERMES_KANBAN_WORKSPACE", workspace_root(cwd))  # g0:allow:secrets #146 env var name, not a credential
     if tool_name in SHELL_TOOLS:
         directive = plugin._on_pre_tool_call(
-            "terminal", {"command": tool_input.get("command")}
+            "terminal", {"command": tool_input.get("command"), "cwd": cwd},
+            issue_links=issue_links,
         )
     elif tool_name in WRITE_TOOLS:
         path = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -143,6 +149,13 @@ def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str
     if directive and directive.get("action") == "block":
         return str(directive.get("message") or "pipeline-guard blocked this call")
     return None
+
+
+def issue_link_refusal(command: str, cwd: str) -> str | None:
+    """Rule G-I's block message, or ``None``. A help: last, so that its cost never
+    keeps a rule or gate that refuses for security from deciding (#893)."""
+    directive = _load_plugin()._check_issue_relationships(command, cwd)
+    return None if directive is None else str(directive["message"])
 
 
 DESIGNER_AGENT = "designer"
@@ -1877,7 +1890,8 @@ def main() -> int:
         cwd = str(payload.get("cwd") or os.getcwd())
         if not isinstance(tool_input, dict):
             return _block("pipeline-guard: unreadable tool_input (fail-closed)")
-        message = designer_scope_violation(payload, cwd) or guard_directive(tool_name, tool_input, cwd)
+        message = (designer_scope_violation(payload, cwd)
+                   or guard_directive(tool_name, tool_input, cwd, issue_links=False))
         if message:
             return _block(message)
         command = tool_input.get("command") if tool_name in SHELL_TOOLS else None
@@ -1894,6 +1908,10 @@ def main() -> int:
                     "Fix the findings (or add a reviewed allow marker), then push again.\n\n"
                     + "\n\n".join(failures)
                 )
+        if isinstance(command, str):
+            message = issue_link_refusal(command, cwd)
+            if message:
+                return _block(message)
         _print_nudge(tool_name, tool_input)
         return 0
     except Exception as exc:  # fail closed, like the plugin
