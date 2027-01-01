@@ -8,8 +8,8 @@ covers:
   - tests/test_rule_enforcers.py
 file_hashes:
   - 7fdd999666b1 src/agentic_pipeline/enforcers.py
-  - 97283c9373cf tests/test_rule_enforcers.py
-fingerprint: sha256:8e8f8bb55bdd86a890b36d38b650da1e584f840e2e2664783f9f63e6a5801953
+  - 7fa4d90fe535 tests/test_rule_enforcers.py
+fingerprint: sha256:bcf6850d702dac986976c471eceffb10a19afda967d798fe5dee52b6cbf608f3
 ---
 
 # Rule to enforcer table
@@ -129,6 +129,9 @@ The managed "Pipeline rules" block has a "Rules" and a "Guidance" part. Its
 source is `RULES_BODY` in `src/agentic_pipeline/install_claude.py`, shipped to
 targets, so "Rules" there holds only what an installed target refuses. Every
 sentence under "Rules" needs a row above with an enforcer.
+A target whose manifest pins a released wheel gets the same block with another
+"Gates." command (`apipe gate`); the test checks the table against that
+rendering too.
 
 | Guidance | Why no rule |
 |---|---|
