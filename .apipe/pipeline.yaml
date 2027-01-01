@@ -30,8 +30,7 @@ release:
     - CLAUDE.md
     - AGENTS.md
     - CLAUDE.local.md
-    - .claude/skills/
-    - .claude/commands/
+    - .claude/
     - skills/
     - tools/
     - scripts/

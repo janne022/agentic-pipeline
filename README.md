@@ -1283,7 +1283,9 @@ the merge; a list you shorten counts from the next run. This repository's own
 list in `.apipe/pipeline.yaml` adds `tools/` and `scripts/`, the guard, the role
 sources and modules that take part in deciding a merge; the list is not
 complete. What those modules import, and the other code the gates run from
-`src/`, is not listed.
+`src/`, is not listed. It also names the whole root `.claude/` folder in place of
+the default's two folders in it; nested `.claude/` folders below the root are not
+covered (#787).
 
 `release.full_suite` makes such a run wait on a workflow that runs the whole test
 suite, for a repository whose pull-request CI runs only part of it:

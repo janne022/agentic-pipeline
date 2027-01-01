@@ -999,9 +999,19 @@ def test_every_script_this_repositorys_gates_name_is_in_owner_paths():
     assert {"tools/affected_tests.py", "tools/graph_cache.py", "scripts/doc-stale.py"} <= set(scripts)
     assert mergedecide._left_to_owner(scripts, manifest.release_owner_paths) == scripts
     entries = manifest.release_owner_paths
-    assert set(DEFAULTS) <= set(entries)
+    # every default entry is listed, or lies in a listed folder
+    assert all(d in entries or any(e.endswith("/") and d.startswith(e) for e in entries) for d in DEFAULTS)
     for entry in set(entries) - set(DEFAULTS):  # a misspelt entry protects nothing
         assert (repo / entry).is_dir() if entry.endswith("/") else (repo / entry).is_file(), entry
+
+
+def test_this_repository_leaves_its_whole_root_claude_folder_to_the_owner():
+    """#787, owner decision of 1 January 2027. Nested ``.claude/`` folders are not covered."""
+    repo = Path(__file__).resolve().parents[2]
+    entries = load_validate(repo / ".apipe" / "pipeline.yaml").release_owner_paths
+    left = [".claude/rules/x.md", ".claude/output-styles/x.md", ".claude/skills/a/SKILL.md",
+            ".claude/commands/a.md", ".Claude/rules/x.md"]
+    assert mergedecide._left_to_owner(left + ["src/agentic_pipeline/board.py"], entries) == left
 
 
 def test_the_list_in_the_candidate_worktree_counts_for_nothing(station):
