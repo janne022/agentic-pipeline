@@ -316,7 +316,7 @@ class _DispatchMixin:
             feature = self._require_feature_row(conn, feature_id)
             resolved = {r["milestone_id"]: r["seq"] for r in conn.execute(
                 "SELECT milestone_id, MAX(seq) AS seq FROM journal_events WHERE feature_id = ? "
-                "AND event_type = 'FAILURE_DECISION_RESOLVED' GROUP BY milestone_id", (feature_id,))}
+                "AND event_type = 'FAILURE_DECISION_RESOLVED' GROUP BY milestone_id", (feature_id,))}  # g0:allow:secrets public journal event name
             rows = conn.execute(
                 "SELECT seq, milestone_id, source_head_sha, lease_id FROM journal_events WHERE feature_id = ? "
                 "AND contract_hash = ? AND event_type = 'MILESTONE_LEASE_ACQUIRED' ORDER BY seq",  # g0:allow:secrets public journal event name
