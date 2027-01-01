@@ -31,7 +31,10 @@ class _CoreMixin:
     def __init__(self, db_path: str | Path, *, root: Path | None = None,
                  process_supervisor: ProcessSupervisor | None = None,
                  supervisor: TrustedSupervisor | None = None,
-                 ci_admission_authority: ci_admission.CIAdmissionAuthority | None = None):
+                 ci_admission_authority: ci_admission.CIAdmissionAuthority | None = None,
+                 verification_timeout: float | None = None):
+        if verification_timeout is not None:  # #841: else the class default; the reservation TTL follows it
+            self._verification_timeout = float(verification_timeout)
         self.ci_admission_authority = ci_admission_authority
         self.process_supervisor = process_supervisor
         if supervisor is None and process_supervisor is not None:

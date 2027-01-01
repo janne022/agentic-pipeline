@@ -47,6 +47,16 @@ def _trace_cmd(args) -> int:
         return 1
     return 0
 
+def _verification_seconds(raw: str) -> int:
+    """``apipe run --verification-timeout``: a positive whole number of seconds with an upper bound (#841)."""
+    from .belt import MAX_VERIFICATION_TIMEOUT
+
+    if not (raw.isascii() and raw.isdigit() and len(raw) <= 9 and 0 < int(raw) <= MAX_VERIFICATION_TIMEOUT):
+        raise argparse.ArgumentTypeError(
+            f"{raw!r} is not a whole number of seconds from 1 to {MAX_VERIFICATION_TIMEOUT}")
+    return int(raw)
+
+
 def main(argv: list[str] | None = None) -> int:
     # The console script calls main() with no argv; read the real command
     # line before anything else looks at it.
@@ -475,6 +485,9 @@ def main(argv: list[str] | None = None) -> int:
                             "release it (#168)")
     p_run.add_argument("--ci-wait-hours", type=float, default=4.0,
                        help="how long this run waits for pending CI before it exits waiting (default: 4)")
+    p_run.add_argument("--verification-timeout", type=_verification_seconds, default=None, metavar="SECONDS",
+                       help="time limit of one verification run, a whole number of seconds up to 86400 "
+                            "(default: 300)")
     p_run.add_argument("--json", action="store_true", dest="as_json")
     p_run.add_argument("--no-merge", action="store_true",
                        help="end with the merge decision although release.auto_merge is on")

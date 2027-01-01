@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - 7b186b66e3b7 src/agentic_pipeline/_controller_base.py
+  - 3ce30d7a3a24 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 81c89bab666b src/agentic_pipeline/_controller_dispatch.py
   - cf9d50e7f069 src/agentic_pipeline/_controller_release.py
-  - 75f9f4637242 src/agentic_pipeline/_controller_verification.py
+  - cd147346cc09 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 2dc4b76786b3 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:440d04d3d547720b1870cf943006ad171fb9d17774cbcf986c8e40d6e21e56f2
+fingerprint: sha256:71bafb82610c3ecb07797412b8401eeb1b6c183020a89aeb8b473febfce030b4
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -313,7 +313,8 @@ starts no second worker and does not go on.
 Only one `apipe run` works on a feature at a time (#820): the run holds a kernel lock
 on `belt/<feature>.lock` beside the controller database until its process ends. A second
 one exits 2 with `run_in_progress` and does nothing. A run that finds the worktree held
-by another verification (`worktree_verification_in_progress`) ends waiting (exit 3); it
+by another verification or, when it verifies, by a writer lease
+(`worktree_verification_in_progress`, `verification_writer_active`) ends waiting (exit 3); it
 is not a failed attempt. A run that died after the controller recorded a routing decision
 goes on with that decision: the same idempotency key with the same content returns the
 record, and with other content is refused (`idempotency_payload_conflict`). A decision
