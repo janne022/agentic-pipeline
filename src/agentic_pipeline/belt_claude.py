@@ -340,19 +340,24 @@ class ClaudeImplementer:
     def __init__(self, adapter: ClaudeAdapter, project: Path, run: Runner, *, sleep: Callable[[float], None],
                  clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS, store: RunStore,
                  alive: Callable[[int], bool] = pid_alive, supervised: bool = False,
-                 boot_id: Callable[[], str | None] = read_boot_id) -> None:
+                 boot_id: Callable[[], str | None] = read_boot_id,
+                 nothing_started: Callable[[str], bool] | None = None) -> None:
         self.adapter, self.project, self.run = adapter, Path(project), run
         self.sleep, self.clock, self.exit_wait = sleep, clock, exit_wait
         self.store, self.alive, self.boot_id = store, alive, boot_id
         # Workers run under the controller's process supervisor (#666). Only the process that started one can
         # verify that it ended, so a run an earlier belt process started is never resumed or relaunched here.
         self.supervised = supervised
+        self.nothing_started = nothing_started  # the controller's record of a lease (#826)
 
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict:
         run_id = task["run_id"]
         try:
             stored = self.store.get(run_id)
-            if stored is not None:
+            if stored is not None and self._never_launched(run_id, stored):
+                self.store.delete(run_id)
+                self.store.release_claim(run_id)
+            elif stored is not None:
                 return self._known(run_id, stored, context)
         except ClaudeAdapterError as exc:
             return self._wait_record(run_id, f"run store {exc}; cannot tell whether run {run_id} was started")
@@ -379,7 +384,7 @@ class ClaudeImplementer:
                                              f"{self._clear_hint(run_id)}")
         try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
             self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host,
-                                       "boot_id": boot})
+                                    "boot_id": boot, "lease_id": owner["lease_id"]})
         except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
             try:
                 if self.store.get(run_id) is None:
@@ -396,6 +401,9 @@ class ClaudeImplementer:
                 self.store.release_claim(run_id)
             except Exception:  # noqa: BLE001 - the entry stays and fails closed
                 pass
+            refused = exc.__cause__
+            if getattr(refused, "code", None) == "lease_worker_may_run":  # #826: a wait, not a failed run
+                return self._wait_record(run_id, f"run {run_id} was not launched: {refused.required_action}")
             return {"run_id": run_id, "start_error": str(exc), "retryable": exc.retryable}
         stored = {k: record.get(k) for k in ("run_id", "session_id", "project_dir", "started_at", "role",
                                              "feature_id", "milestone_id", "lease_id")}
@@ -409,6 +417,12 @@ class ClaudeImplementer:
             return {**record, **self._wait_record(run_id, f"run {run_id} launched but could not be recorded "
                                                           f"({type(exc).__name__})")}
         return dict(record)
+
+    def _never_launched(self, run_id: str, stored: dict[str, Any]) -> bool:
+        """#826: a launch record whose lease the controller shows no start for: an earlier run ended in between."""
+        lease = stored.get("lease_id")
+        return bool(self.supervised and self.nothing_started and stored.get("launching") and lease
+                    and not self.adapter.knows(run_id) and self.nothing_started(lease))
 
     def _clear_hint(self, run_id: str) -> str:
         return (f"; after checking that no claude process runs on {self.project}, remove the entry {run_id} from "
@@ -840,7 +854,8 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None,
                  state_dir: Path | None = None, spawn: Callable[..., Any] | None = None,
-                 worker_wait_seconds: float = 0.0, review_source: ControllerReview | None = None) -> Ports:
+                 worker_wait_seconds: float = 0.0, review_source: ControllerReview | None = None,
+                 nothing_started: Callable[[str], bool] | None = None) -> Ports:
     """``spawn`` is the belt's supervised-launch capability (``belt.Spawn``). A write role is started through it,
     under its lease. Without it the default transport refuses to start a write role: nothing unsupervised runs.
     A reviewer holds no lease, so it starts as a plain child of the belt. ``worker_wait_seconds`` is how long the
@@ -855,7 +870,8 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
                                        timeout_seconds=max(DEFAULT_TIMEOUT_SECONDS, worker_wait_seconds))
     store = RunStore(state_root)
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
-                                               store=store, supervised=default_transport and spawn is not None),
+                                               store=store, supervised=default_transport and spawn is not None,
+                                               nothing_started=nothing_started),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
                  merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep, review_source=review_source),
                  review_base=github_review_base(project, run, sleep))

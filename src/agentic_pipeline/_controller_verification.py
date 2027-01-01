@@ -234,9 +234,10 @@ class _VerificationMixin:
         raise ControllerError("worktree_writer_unverified", "$.canonical_worktree", "verified termination of prior writers",
                               worktree, category="ACCEPTANCE_GAP", retryable=False,
                               required_action=f"lease {lease['lease_id']} ended and the end of its worker is not proven here; "
-                                              "apipe run releases the hold only on proof that the worker and the earlier "
-                                              "run ended (docs/portable-lifecycle-contract.md, 'Releasing a stranded "
-                                              "hold'); do not reuse this worktree")
+                                              "only the process that started it, or proof that it ended (#735), releases "
+                                              "the hold ('Operating worktree holds' in docs/portable-lifecycle-contract.md): "
+                                              "apipe run releases it on proof that the worker and the earlier run ended; "
+                                              "do not reuse this worktree")
 
     def _require_no_verification_reservation(self, conn: sqlite3.Connection, worktree: str,
                                              *, for_verification: bool = False) -> None:

@@ -346,7 +346,16 @@ def test_a_failed_start_that_may_have_left_a_process_keeps_the_hold(rig, kind, p
 @pytest.mark.parametrize("point", ["intent", "unobserved"])
 def test_a_later_recorded_worker_never_clears_an_open_start(rig, point):
     lease, _, _ = rig.hold("takeover", point)
+    later = rig.controller()
+    with pytest.raises(AssertionError, match="lease_worker_may_run"):  # #826: no later start under an open one
+        rig.start_worker_on(lease)
+    # A controller from before #826 did start one: hide the intent from it, then put it back.
+    (intent,) = rig.rows("SELECT intent_id, lease_id FROM spawn_intents")
+    with later._connect() as conn:
+        conn.execute("DELETE FROM spawn_intents")
     rig.end(rig.start_worker_on(lease))
+    with later._connect() as conn:
+        conn.execute("INSERT INTO spawn_intents VALUES (?, ?)", intent)
     ctl, released, notes = rig.release()
     assert released == [] and lease in notes and "besides its recorded worker" in notes, notes
     assert "without the worker" not in notes

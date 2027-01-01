@@ -356,6 +356,19 @@ def _read_token(pid: int) -> str | None:
     return _read_env_value(pid, TOKEN_ENV)
 
 
+def find_token_holder(lease_id: str) -> int | None:
+    """Pid of a living process whose supervision token names ``lease_id`` (#826), or None.
+
+    A process whose environment cannot be read (another user's) is no evidence either way, as in the supervisor's
+    own attribution; a process that cleared its environment is not found.
+    """
+    me = os.getpid()
+    for info in _snapshot().values():
+        if info.pid != me and not info.defunct and (_read_token(info.pid) or "").split(":")[1:2] == [lease_id]:
+            return info.pid
+    return None
+
+
 class ProcessSupervisor:
     """Spawn, track, terminate and attest worker process trees (Linux)."""
 
@@ -522,7 +535,8 @@ class ProcessSupervisor:
         sorted pids of escapees that were killed.
 
         ``on_spawn`` is called once the root exists, with its identity (None if unreadable); if it raises,
-        the group is killed like after any other error (#817).
+        the group is killed like after any other error (#817), and its exception becomes the cause of the
+        ``RuntimeError`` when something survived (#826).
         """
         import tempfile
 
@@ -544,26 +558,34 @@ class ProcessSupervisor:
                                       "env_keys": sorted(child_env), "escapees_killed": []}
             timed_out = False
             seen: dict[tuple[int, int], None] = {}
+            survivors: list[int] = []
+            escaped: set[int] = set()
+            failed: Exception | None = None
             try:
-                if on_spawn is not None:
-                    on_spawn(_identity(info))
-                # The root stays a zombie (not reaped) until the group is killed and the
-                # descent recorded, so its pid, pgid and sid cannot be reused meanwhile (#384).
-                timed_out = not self._wait_exit(popen.pid, timeout)
-                if root_ident is not None:
-                    self._note_descent(popen.pid, seen, root_ident)
-            finally:
-                survivors = self._kill_group(pgid, keep=popen.pid)
                 try:
-                    popen.wait(timeout=5)  # reaps the root and stores its return code
-                except subprocess.TimeoutExpired:
-                    pass
-                killed, escaped = self._kill_escapees(mark, seen)
-                record["escapees_killed"] = sorted(killed)
+                    if on_spawn is not None:
+                        on_spawn(_identity(info))
+                    # The root stays a zombie (not reaped) until the group is killed and the
+                    # descent recorded, so its pid, pgid and sid cannot be reused meanwhile (#384).
+                    timed_out = not self._wait_exit(popen.pid, timeout)
+                    if root_ident is not None:
+                        self._note_descent(popen.pid, seen, root_ident)
+                finally:
+                    survivors = self._kill_group(pgid, keep=popen.pid)
+                    try:
+                        popen.wait(timeout=5)  # reaps the root and stores its return code
+                    except subprocess.TimeoutExpired:
+                        pass
+                    killed, escaped = self._kill_escapees(mark, seen)
+                    record["escapees_killed"] = sorted(killed)
+            except Exception as exc:  # noqa: BLE001 - kept, and raised below
+                failed = exc  # raised again below, unless something survived: that must not be hidden (#826)
             if survivors:
-                raise RuntimeError(f"verifier process group {pgid} survived SIGKILL: {survivors}")
+                raise RuntimeError(f"verifier process group {pgid} survived SIGKILL: {survivors}") from failed
             if escaped:
-                raise RuntimeError(f"verifier escapee processes survived SIGKILL: {sorted(escaped)}")
+                raise RuntimeError(f"verifier escapee processes survived SIGKILL: {sorted(escaped)}") from failed
+            if failed is not None:
+                raise failed
             if timed_out:
                 out.seek(0)
                 raise subprocess.TimeoutExpired(list(argv), timeout, out.read())

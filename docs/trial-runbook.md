@@ -83,7 +83,8 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   foreground, or under `tmux`/`screen`.
 - **What a restart can continue from (#735, #817).** Run the same `apipe run`
   command again. It releases a worktree hold only when it can prove now, on Linux,
-  that every recorded worker of the lease and the earlier `apipe run` have ended.
+  that every recorded worker of the lease and the earlier `apipe run` have ended,
+  and that no living process carries the lease's supervision token (#826).
   That covers a worker that finished normally (also a feature waiting in
   `QA_DEFECTS` for its repair worker) and one whose run crashed or was stopped.
   Otherwise it prints the lease and the reason (worker still running, earlier
@@ -91,9 +92,11 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   incomplete record), starts no second worker and does
   not go on. You do not clear a hold by hand. A run that was stopped between a
   finished CI fix worker and its hand-over goes on too, and the lease it takes
-  over leaves no hold (#824). A hold whose record cannot show what was started
-  (from before that rule, or a run that ended between taking a lease and recording
-  its worker) stays: after checking that no worker runs on the worktree, continue
+  over leaves no hold (#824). A run that was killed after it took a lease and
+  before its worker started goes on too (#826). While an earlier worker may live,
+  no second one starts, also when the run's state file is lost: the run waits
+  (exit 3) and names the lease. A hold whose record cannot show what was started
+  (from before these rules, or a run that ended during a worker start) stays: after checking that no worker runs on the worktree, continue
   in a new worktree outside it, on a new branch, as a new feature. The full rule is
   in "Releasing a stranded hold" in `docs/portable-lifecycle-contract.md`.
 - **Waits.** The run waits `--worker-wait-hours` (default 4) for a running worker
@@ -229,8 +232,8 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   ended (#735); the pushed head is kept
   and no second repair worker starts for it. `apipe controller expire-leases`
   does not release a hold: it cannot prove that, and it only marks a lapsed lease
-  expired. No command releases a repair lease for which no worker process was
-  recorded; after checking that no worker runs on the worktree, continue in a new
+  expired. No command releases a repair lease for which a worker start is recorded
+  without its process; after checking that no worker runs on the worktree, continue in a new
   worktree outside it, on a new branch, as a new feature. On the repaired head only an
   infrastructure failure (a controller wait included) is verified again by the next
   run, without a worker; the same one twice, or any other failure, stops for good.

@@ -92,6 +92,7 @@ FROZEN_REFUSAL_CODES = [
     "landing_not_submitted",
     "landing_readback_unverified",
     "lease_not_found",
+    "lease_worker_may_run",
     "milestone_dag_cycle",
     "milestone_dependency_unsatisfied",
     "milestone_not_found",
