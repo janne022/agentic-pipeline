@@ -1040,7 +1040,7 @@ def _git_source_is_current(worktree: Path, expected_head: str, allowed_untracked
             return False
         untracked = git_text(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
         return set(filter(None, untracked)).issubset(allowed_untracked or set())
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):  # UnicodeError: a name that is not UTF-8 is dirty
         return False
 
 

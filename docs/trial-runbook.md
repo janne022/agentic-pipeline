@@ -104,6 +104,42 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   the machine is suspended. `apipe run` needs Linux, so on a Windows PC it runs
   under WSL; whether a sleeping Windows PC stops that clock in the same way has
   not been observed.
+- **One run per feature, and a held worktree (#820).** A second `apipe run` of a
+  feature, on the same controller database, exits 2 with `run_in_progress` and does
+  nothing. The lock ends with the run that holds it, so after a stop, a wait or a
+  killed run the next command is not refused for it. A run whose verification does
+  not start because another verification or a writer lease holds the worktree
+  (`worktree_verification_in_progress`, `verification_writer_active`) ends waiting
+  (exit 3): nothing is charged, and a verification timeout noted before (below)
+  stays noted. Its `resume:` line names only the feature, so repeat the options you
+  gave.
+- **Verification limit (#841).** One verification run may take 300 s. A run that
+  takes longer is ended with its process group and the belt stops with
+  `owner_decision`: nothing is recorded, no budget is used and no worker starts.
+  Run it again with `--verification-timeout SECONDS` (a whole number from 1 to
+  86400); the stop's `resume:` line is that command with twice the limit used,
+  `--db`, and the harness, wait-hours, `--json` and `--no-merge` options of the run. At 86400
+  no higher limit exists: make the command faster; the line then has no limit
+  option. The limit applies to the run it is given to, so repeat the option
+  on later runs. The worktree reservation of a verification lasts longer than
+  the limit set. A run that ends with this stop reads no merge decision, starts
+  no full suite and merges nothing, also with `release.auto_merge` on. A timeout
+  of `gh` while merging is not this stop: the merge's outcome is then not known
+  (see "Merging (#829)").
+- **Files a timed-out verification left (#841).** The belt never deletes them.
+  The stop's `needed:` line names up to 10 dirty files and files that differ
+  from the frozen harness, also git-ignored ones: remove or stash them, then run
+  the `resume:` line. `git stash -u` does not remove ignored files; the line
+  names those to delete. It also names a verification receipt of an earlier
+  milestone that is gone or changed, with the content to restore. `git stash -u`
+  also takes the receipts under `.apipe/artifacts/` where git does not ignore
+  them, so stash only the named files. While the same milestone, head and
+  contract stay, a verification that is refused because of what is left stops
+  the same way (the stop's first line carries the refusal code), with no budget
+  used and no worker. This ends when a verification runs, or with a new commit
+  or contract: a committed change of the harness is then handled as without a
+  timeout. Without the belt's state file (`belt/<feature>.json` beside the
+  database), such a refusal is a failed attempt, as after any other cause.
 - **How the CI wait works (#795).** The belt starts
   `gh event listen --follow` for the pull request (check suite completed, PR state
   changed, head changed) and reads CI once the listener has said it is attached.
