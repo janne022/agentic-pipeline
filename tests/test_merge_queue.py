@@ -1,6 +1,7 @@
 """tools/merge_queue.py (#867): real git repositories, a fake GitHub."""
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -90,9 +91,14 @@ class Fake:
         return head
 
     def verdict(self, number, head, word="APPROVE", who="OWNER"):
-        self.notes[number].append({
-            "id": len(self.notes[number]) + 1, "author_association": who,
-            "body": f"## qa-judge verdict\n\nVERDICT: {word}\nHEAD: {head}\n\n```json findings\n[]\n```\n"})
+        self.note(number, f"## qa-judge verdict\n\nVERDICT: {word}\nHEAD: {head}\n\n```json findings\n[]\n```\n", who)
+
+    def note(self, number, body, who="OWNER", edited=None):
+        """A comment; `edited` is the minute of a later edit."""
+        when = len(self.notes[number]) + 1
+        self.notes[number].append({"id": when, "author_association": who, "body": body,
+                                   "created_at": f"2027-01-01T00:{when:02}:00Z",
+                                   "updated_at": f"2027-01-01T00:{edited or when:02}:00Z"})
 
     def move_main(self, rel="late.txt"):
         git(self.seed, "fetch", "-q", "origin")
@@ -305,7 +311,7 @@ def test_a_head_moved_after_approval_is_refused(fake):
 @pytest.mark.parametrize("setup, reason", [
     (lambda f, h: f.verdict(1, h, "REQUEST_CHANGES"), "REQUEST_CHANGES"),
     (lambda f, h: f.notes[1].clear(), "no approval"),
-    (lambda f, h: f.notes[1].append({"id": 2, "body": f"Base {'0a' * 20}. REQUEST CHANGES for {h}"}),
+    (lambda f, h: f.note(1, f"Base {'0a' * 20}. REQUEST CHANGES for {h}", "NONE"),
      "REQUEST_CHANGES"),
     (lambda f, h: f.notes[1][0].update(author_association="NONE"), "no approval"),
     (lambda f, h: f.pulls[1].update(draft=True), "draft"),
@@ -433,17 +439,17 @@ def test_an_extra_commit_in_the_batch_is_caught(fake):
     git(work, "checkout", "-q", "--detach", base)
     git(work, "merge", "-q", "--no-ff", head)
     good = git(work, "rev-parse", "HEAD")
-    mq.prove(work, base, good, {1: head})
+    prove(work, base, good, {1: head})
     write(work, "extra.txt", "x\n")
     git(work, "add", "-A")
     git(work, "commit", "-qm", "extra")
     with pytest.raises(mq.Stop, match="proof"):
-        mq.prove(work, base, git(work, "rev-parse", "HEAD"), {1: head})
+        prove(work, base, git(work, "rev-parse", "HEAD"), {1: head})
     git(work, "reset", "-q", "--hard", good)
     write(work, "src/demo.py", "evil\n")
     git(work, "commit", "-qa", "--amend", "--no-edit")
     with pytest.raises(mq.Stop, match="proof"):
-        mq.prove(work, base, git(work, "rev-parse", "HEAD"), {1: head})
+        prove(work, base, git(work, "rev-parse", "HEAD"), {1: head})
 
 
 @pytest.mark.parametrize("error, code, count", [("taken", 0, 1), ("refused", 2, 0)])
@@ -476,3 +482,419 @@ def test_the_jobs_of_a_real_failure_decide_the_blame():
     assert not mq.test_failed(job, {"a"})  # the runner is gone
     for name in ("Set up job", "Run actions/checkout@v7", "Check the head"):
         assert not mq.test_failed({"steps": [{"name": name, "conclusion": "failure"}]}, set())
+
+
+def prove(work, base, tip, heads, approved=()):
+    mq.prove(work, base, tip, heads, ["tools/"], set(approved))
+
+
+# -- F1: what the batch really changes, not what one merge base shows --
+
+def two_merge_bases(fake):
+    """main = merge(P1, P2), P1 changes tools/x.py, P2 is older in history and newer by date; the head is its
+    own merge of the two with tools/x.py taken from P2."""
+    seed = fake.seed
+    git(seed, "checkout", "-qB", "main", "origin/main")
+    start = git(seed, "rev-parse", "HEAD")
+    write(seed, "tools/x.py", "X = 2\n")
+    commit_at(seed, "2027-01-02", "p1")
+    first = git(seed, "rev-parse", "HEAD")
+    git(seed, "checkout", "-qb", "side", start)
+    write(seed, "side.txt", "s\n")
+    commit_at(seed, "2027-01-03", "p2")
+    second = git(seed, "rev-parse", "HEAD")
+    git(seed, "checkout", "-q", "main")
+    git(seed, "merge", "-q", "--no-ff", second)
+    git(seed, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git(seed, "checkout", "-qb", "turn", first)
+    git(seed, "merge", "-q", "--no-ff", "--no-commit", second)
+    write(seed, "tools/x.py", "X = 1\n")
+    write(seed, "harmless.txt", "h\n")
+    commit_at(seed, "2027-01-04", "head")
+    head = git(seed, "rev-parse", "HEAD")
+    git(seed, "push", "-q", "origin", "HEAD:refs/pull/1/head")
+    fake.pulls[1] = {"number": 1, "state": "open", "draft": False, "merged": False, "base": {"ref": "main"},
+                     "head": {"sha": head, "repo": {"full_name": REPO}}, "body": "## Decisions\n\nnone\n",
+                     "html_url": "https://x/1", "merge_commit_sha": None}
+    fake.notes[1] = []
+    fake.verdict(1, head)
+    assert len(git(seed, "merge-base", "--all", "main", head).split()) == 2
+    return head
+
+
+def commit_at(root, day, message):
+    git(root, "add", "-A")
+    env = {**os.environ, "GIT_COMMITTER_DATE": f"{day}T00:00:00Z", "GIT_AUTHOR_DATE": f"{day}T00:00:00Z"}
+    subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, env=env)
+
+
+def owner_file(fake):
+    return git(fake.origin, "show", "main:tools/x.py")
+
+
+def test_two_merge_bases_cannot_hide_an_owner_file(fake):
+    two_merge_bases(fake)
+    code, out = run(fake, 1)
+    assert code == 1 and "--owner-approved 1" in out and "tools/x.py" in out and fake.calls == []
+    assert owner_file(fake) == "X = 2"
+
+
+def test_the_proof_needs_the_flag_for_what_each_merge_changes(fake):
+    head = two_merge_bases(fake)
+    work = fake.work
+    git(work, "fetch", "-q", "origin", "main", "refs/pull/1/head")
+    base = fake.ref("refs/heads/main")
+    git(work, "checkout", "-q", "--detach", base)
+    git(work, "merge", "-q", "--no-ff", head)
+    tip = git(work, "rev-parse", "HEAD")
+    prove(work, base, tip, {1: head}, approved=[1])
+    with pytest.raises(mq.Stop, match="--owner-approved 1"):
+        prove(work, base, tip, {1: head})
+
+
+def test_a_resumed_batch_needs_the_flag_again(fake):
+    two_merge_bases(fake)
+    fake.suite = lambda sha: "running"
+    assert run(fake, 1, "--owner-approved", 1, "--timeout", 5)[0] == 2
+    fake.suite = None
+    git(fake.work, "config", "user.name", "u")
+    code, out = run(fake, 1)
+    assert code == 1 and "--owner-approved 1" in out and owner_file(fake) == "X = 2"
+    assert not any(c[0] == "merge" for c in fake.calls) and queue_branches(fake) == ""
+
+
+def test_owner_paths_are_read_again_when_main_moved(fake):
+    fake.add(1, add_file("a.txt"))
+
+    def widen():
+        git(fake.seed, "fetch", "-q", "origin")
+        git(fake.seed, "checkout", "-qB", "main", "origin/main")
+        write(fake.seed, ".apipe/pipeline.yaml", MANIFEST.replace("[tools/]", "[tools/, a.txt]"))
+        git(fake.seed, "commit", "-qam", "widen")
+        git(fake.seed, "push", "-q", "origin", "HEAD:refs/heads/main")
+    fake.on_dispatch = widen
+    code, out = run(fake, 1)
+    assert code == 1 and "--owner-approved 1" in out and merged(fake) == []
+
+
+# -- F2: what counts as an approval --
+
+VERDICT = "## qa-judge verdict\n\nVERDICT: {word}\nHEAD: {head}\n"
+
+
+@pytest.mark.parametrize("body", [
+    VERDICT.replace("{word}", "CANNOT_JUDGE"),
+    VERDICT.replace("{word}", "NOT_YET"),
+    "VERDICT: REQUEST_CHANGES\n",
+    "- **Verdict:** cannot judge\nHEAD: {head}\n",
+    "## qa-judge verdict\n\nVERDICT: APPROVE\nHEAD: {head}\n\nVERDICT: REQUEST_CHANGES\n",
+])
+def test_a_later_verdict_replaces_an_approval(fake, body):
+    head = fake.add(1, add_file("a.txt"))
+    fake.note(1, body.replace("{head}", head))
+    code, out = run(fake, 1)
+    assert code == 1 and "no approval for head" in out and fake.calls == []
+
+
+@pytest.mark.parametrize("body", [
+    "I do NOT approve.\n\n> ## qa-judge verdict\n>\n> VERDICT: APPROVE\n> HEAD: {head}\n",
+    "## qa-judge verdict\n\nAn example:\n\n```\nVERDICT: APPROVE\nHEAD: {head}\n```\n",
+    "## QA review\n\nNot yet; do not approve {head}\n",
+    "## qa-judge verdict\n\nVERDICT: APPROVE\nHEAD: {short}\n",
+])
+def test_what_only_looks_like_an_approval(fake, body):
+    head = fake.add(1, add_file("a.txt"), approve=False)
+    fake.note(1, body.replace("{head}", head).replace("{short}", head[:12]))
+    code, out = run(fake, 1)
+    assert code == 1 and "no approval for head" in out and fake.calls == []
+
+
+@pytest.mark.parametrize("body", [
+    "> VERDICT: REQUEST_CHANGES\n\nThat was round 1.\n",
+    "```\nVERDICT: REQUEST_CHANGES\n```\n",
+    VERDICT.replace("{word}", "REQUEST_CHANGES").replace("{head}", "0a" * 20),
+])
+def test_a_quoted_or_older_verdict_does_not_replace_an_approval(fake, body):
+    head = fake.add(1, add_file("a.txt"))
+    fake.note(1, body.replace("{head}", head))
+    code, out = run(fake, 1)
+    assert code == 0, out
+
+
+def test_the_comment_of_apipe_findings_counts(fake):
+    from agentic_pipeline.review_findings import verdict_comment
+    head = fake.add(1, add_file("a.txt"), approve=False)
+    report = f"VERDICT: APPROVE\nHEAD: {head}\n\nEVIDENCE:\n- x\n\n```json findings\n[]\n```\n"
+    fake.note(1, verdict_comment(report.encode(), head).replace("\n", "\r\n"), "COLLABORATOR")
+    code, out = run(fake, 1)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("kind", ["the approval", "an older objection"])
+def test_an_edited_comment(fake, kind):
+    head = fake.add(1, add_file("a.txt"), approve=False)
+    if kind == "the approval":
+        fake.note(1, VERDICT.format(word="APPROVE", head=head), edited=9)
+    else:
+        fake.note(1, "VERDICT: REQUEST_CHANGES\n", edited=9)
+        fake.verdict(1, head)
+    code, out = run(fake, 1)
+    assert code == 1 and "no approval for head" in out and fake.calls == []
+
+
+# -- F3 and other reads made before their use --
+
+def on_second_proof(monkeypatch, hook):
+    real, seen = mq.prove, []
+
+    def wrapped(*args):
+        real(*args)
+        seen.append(1)
+        if len(seen) == 2:
+            hook()
+    monkeypatch.setattr(mq, "prove", wrapped)
+
+
+def test_main_moved_during_the_second_proof_rebuilds(fake, monkeypatch):
+    fake.add(1, add_file("a.txt"))
+    on_second_proof(monkeypatch, fake.move_main)
+    code, out = run(fake, 1)
+    assert code == 0, out
+    assert len(batches(fake)) == 2 and [c[0] for c in fake.calls].count("merge") == 1
+
+
+def test_a_failing_second_proof_merges_nothing(fake, monkeypatch):
+    fake.add(1, add_file("a.txt"))
+
+    def boom():
+        raise mq.Stop("proof of the batch failed: test")
+    on_second_proof(monkeypatch, boom)
+    code, out = run(fake, 1)
+    assert code == 2 and not any(c[0] == "merge" for c in fake.calls)
+
+
+def test_a_batch_that_stops_being_green_is_not_merged(fake):
+    fake.add(1, add_file("a.txt"))
+    reads = []
+
+    def once(sha):
+        reads.append(1)
+        return "success" if len(reads) == 1 else "failure"
+    fake.suite = once
+    code, out = run(fake, 1)
+    assert code == 2 and "no longer green" in out and merged(fake) == []
+
+
+def test_a_failed_step_of_an_earlier_attempt_blames_nobody(fake):
+    fake.add(1, add_file("a.txt"))
+    fake.suite = lambda sha: "cancelled"
+    real = fake.runs
+    fake.runs = lambda sha: [{**r, "run_attempt": 2} for r in real(sha)]
+    fake.jobs = lambda run_id: [{"name": "full-suite", "run_attempt": 1, "runner_name": "one",
+                                 "steps": [{"name": "Run unit", "conclusion": "failure"}]}]
+    code, out = run(fake, 1)
+    assert code == 2 and "infrastructure" in out and "dropped" not in out
+
+
+def test_a_conflict_is_proved_with_the_base_git_merged_from(tmp_path):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-qb", "main")
+    git(root, "config", "user.name", "t")
+    git(root, "config", "user.email", "t@example.invalid")
+    write(root, "src/demo.py", CODE)
+    write(root, "docs/demo.md", DOC + "\nA0\n\nmid\n\nB0\n")
+
+    def step(day, message, edit=None, old="", new=""):
+        if edit:
+            write(root, edit, (root / edit).read_text().replace(old, new))
+        ds.stamp(root / "docs/demo.md", str(root))
+        commit_at(root, day, message)
+        return git(root, "rev-parse", "HEAD")
+
+    start = step("2027-01-01", "start")
+    x = step("2027-01-02", "x", "docs/demo.md", "A0", "A1")
+    git(root, "checkout", "-qb", "y", start)
+    y = step("2027-01-03", "y", "docs/demo.md", "B0", "B1")
+    tips = []
+    for name, one, other in (("left", x, y), ("right", y, x)):
+        git(root, "checkout", "-qb", name, one)
+        git(root, "merge", "-q", "--no-ff", "--no-commit", other)
+        step("2027-01-04", name)
+        tips.append(name)
+    git(root, "checkout", "-q", "left")
+    step("2027-01-05", "revert A", "docs/demo.md", "A1", "A0")
+    left = step("2027-01-05", "code", "src/demo.py", "V1 = 1\n", "V1 = 100\n")
+    git(root, "checkout", "-q", "right")
+    right = step("2027-01-05", "code", "src/demo.py", "V30 = 30", "V30 = 300")
+    git(root, "checkout", "-q", "--detach", left)
+    git(root, "merge", "--no-ff", "--no-commit", right, check=False)
+    assert ds.settle(str(root)) == (["docs/demo.md"], {})
+    git(root, "commit", "-qm", "queue")
+    prove(root, left, git(root, "rev-parse", "HEAD"), {1: right})
+
+
+# -- F5: every guard has a test that fails without it --
+
+def merged_in_work(fake):
+    """(work, base, head, the merge of head onto main) in the queue's clone."""
+    head = fake.add(1, add_file("a.txt"))
+    work, base = fake.work, fake.ref("refs/heads/main")
+    git(work, "fetch", "-q", "origin", "main", "refs/pull/1/head")
+    git(work, "checkout", "-q", "--detach", base)
+    git(work, "merge", "-q", "--no-ff", head)
+    return work, base, head, git(work, "rev-parse", "HEAD")
+
+
+def amend(work, rel, text):
+    write(work, rel, text)
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "--amend", "--no-edit")
+    return git(work, "rev-parse", "HEAD")
+
+
+def test_proof_refuses_a_head_that_is_not_approved_and_a_missing_one(fake):
+    work, base, head, tip = merged_in_work(fake)
+    with pytest.raises(mq.Stop, match="not an approved head"):
+        prove(work, base, tip, {1: base})
+    with pytest.raises(mq.Stop, match="#1 is not in the batch"):
+        prove(work, base, base, {1: head})
+
+
+def test_proof_refuses_changed_document_text(fake):
+    work, base, head, _ = merged_in_work(fake)
+    tip = amend(work, "docs/demo.md", (work / "docs/demo.md").read_text() + "slipped in\n")
+    with pytest.raises(mq.Stop, match="beyond the stamp lines"):
+        prove(work, base, tip, {1: head})
+
+
+def test_proof_refuses_a_stamp_on_a_document_that_was_stale(fake):
+    fake.move_main("src/demo.py")
+    work, base, head, _ = merged_in_work(fake)
+    ds.stamp(work / "docs/demo.md", str(work))
+    tip = amend(work, "a.txt", "x\n")
+    with pytest.raises(mq.Stop, match="was stamped although"):
+        prove(work, base, tip, {1: head})
+
+
+def test_proof_refuses_kept_conflict_markers(fake):
+    head = fake.add(1, add_file("a.txt", "theirs\n"))
+    fake.move_main("a.txt")
+    work, base = fake.work, fake.ref("refs/heads/main")
+    git(work, "fetch", "-q", "origin", "main", "refs/pull/1/head")
+    tree = git(work, "merge-tree", "--write-tree", base, head, check=False).splitlines()[0]
+    tip = git(work, "commit-tree", tree, "-p", base, "-p", head, "-m", "m")
+    with pytest.raises(mq.Stop, match="conflict markers"):
+        prove(work, base, tip, {1: head})
+
+
+def test_a_head_that_cannot_be_fetched_is_refused(fake):
+    fake.add(1, add_file("a.txt"))
+    fake.pulls[1]["head"]["sha"] = "1" * 40
+    fake.verdict(1, "1" * 40)
+    code, out = run(fake, 1)
+    assert code == 1 and "cannot be fetched" in out
+
+
+def test_a_branch_that_moved_is_left_alone(fake):
+    fake.add(1, add_file("a.txt"))
+    fake.suite = lambda sha: "running"
+    assert run(fake, 1, "--timeout", 5)[0] == 2
+    name = queue_branches(fake)
+    other = fake.ref("refs/heads/main")
+    git(fake.origin, "update-ref", name, other)
+    fake.suite = None
+    git(fake.work, "config", "user.name", "u")
+    code, out = run(fake, 1)
+    assert code == 0 and "left queue/" in out, out
+    assert fake.ref(name) == other
+
+
+def test_only_a_queue_branch_is_ever_deleted(fake):
+    fake.add(1, add_file("a.txt"))
+    main = fake.ref("refs/heads/main")
+    git(fake.origin, "branch", "keep", main)
+    (fake.work / ".git" / "apipe-merge-queue.json").write_text(json.dumps(
+        {"keep": {"base": "0" * 40, "tip": main, "pr": None, "dispatched": False, "heads": {}}}))
+    assert run(fake, 1)[0] == 0
+    assert fake.ref("refs/heads/keep") == main
+
+
+def test_a_batch_pull_request_on_another_head_is_not_merged(fake):
+    fake.add(1, add_file("a.txt"))
+    real, notes, armed = fake.pull, fake.comments, []
+
+    def comments(number):
+        if fake.dispatched and not armed:
+            armed.append(True)  # the members are read again: the next read of the batch is the re-check
+        return notes(number)
+
+    def pull(number):
+        found = real(number)
+        if "branch" in found and armed == [True]:
+            armed.append(False)
+            found["head"]["sha"] = "2" * 40
+        return found
+    fake.comments, fake.pull = comments, pull
+    code, out = run(fake, 1)
+    assert code == 0 and "the batch branch moved" in out, out
+
+
+def test_a_result_of_another_head_is_not_believed(fake):
+    fake.add(1, add_file("a.txt"))
+    fake.check_runs = lambda sha: [{"id": 1, "name": "unit", "head_sha": "f" * 40, "app": {"id": 1},
+                                    "status": "completed", "conclusion": "success"}] if fake.dispatched else []
+    code, out = run(fake, 1)
+    assert code == 2 and "another head" in out and merged(fake) == []
+
+
+@pytest.mark.parametrize("wrong", ["tree", "parents", "not in main"])
+def test_a_merge_that_is_not_the_tested_one_raises_the_alarm(fake, wrong):
+    fake.add(1, add_file("a.txt"))
+
+    def merge(number, sha):
+        main = fake.ref("refs/heads/main")
+        fake._identity(fake.origin)
+        tree = f"{main if wrong == 'tree' else sha}^{{tree}}"
+        parents = [sha, main] if wrong == "parents" else [main, sha]
+        new = git(fake.origin, "commit-tree", tree, "-p", parents[0], "-p", parents[1], "-m", "m")
+        if wrong == "not in main":
+            git(fake.origin, "update-ref", "refs/heads/elsewhere", new)
+            git(fake.work, "fetch", "-q", "origin", "elsewhere")
+        else:
+            git(fake.origin, "update-ref", "refs/heads/main", new)
+        fake.pulls[number].update(merged=True, merge_commit_sha=new, head={"sha": sha})
+    fake.merge = merge
+    code, out = run(fake, 1)
+    assert code == 2 and "does not hold the tested tree" in out, out
+
+
+def test_a_member_not_shown_as_merged_raises_the_alarm(fake):
+    fake.add(1, add_file("a.txt"))
+    real = fake.pull
+    fake.pull = lambda number: {**real(number), "merged": False} if number == 1 else real(number)
+    code, out = run(fake, 1)
+    assert code == 2 and "does not show as merged: #1" in out, out
+
+
+def test_what_the_pull_request_shows_counts_even_if_main_has_it_already(fake):
+    def both(root):
+        write(root, "tools/x.py", "X = 2\n")
+        write(root, "a.txt", "x\n")
+    fake.add(1, both)
+    fake.move_main("tools/x.py")
+    git(fake.seed, "checkout", "-q", "main")
+    write(fake.seed, "tools/x.py", "X = 2\n")
+    git(fake.seed, "commit", "-qam", "the same change")
+    git(fake.seed, "push", "-q", "origin", "HEAD:refs/heads/main")
+    code, out = run(fake, 1)
+    assert code == 1 and "--owner-approved 1" in out and fake.calls == []
+
+
+def test_proof_refuses_a_changed_file_mode(fake):
+    work, base, head, _ = merged_in_work(fake)
+    (work / "docs/demo.md").chmod(0o755)
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "--amend", "--no-edit")
+    with pytest.raises(mq.Stop, match="differs from git's merge in docs/demo.md"):
+        prove(work, base, git(work, "rev-parse", "HEAD"), {1: head})

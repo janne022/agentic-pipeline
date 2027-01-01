@@ -17,6 +17,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,15 @@ MIN_POLL = 30
 REBUILDS = 3
 # Who may approve: the repository is public, and anyone can write a comment that reads like a verdict.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+# How `apipe findings comment` starts an approval. Only the very first lines count: nothing can quote or
+# fence them.
+APPROVAL = "## qa-judge verdict\n\nVERDICT: APPROVE\nHEAD: {}\n"
+# Objections are read leniently, from any line that starts like one.
+_QUOTED = re.compile(r"(?m)^[ \t]*>.*$")
+_VERDICT = re.compile(r"(?im)^(?:[^\w\n]|_)*VERDICT[ \t*_`]*[:|](.*)$")
+_HEAD = re.compile(r"(?im)^(?:[^\w\n]|_)*HEAD[ \t*_`]*[:|][\W_]*([0-9a-f]{7,40})\b")
+# no configuration or `.gitmodules` of a head may leave a submodule out of a list
+EVERY = "--ignore-submodules=none"  # g0:allow:secrets #867 a git option, not a secret
 FAILED_ENTRY = ("failure", "timed_out", "startup_failure", "action_required")
 FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 
@@ -149,8 +159,49 @@ def locked(cwd):
         yield
 
 
-def prove(cwd, base: str, tip: str, heads: dict[int, str]) -> None:
-    """Raise `Stop` unless `base..tip` holds only merges of approved heads plus document stamps.
+def changed_paths(cwd, *revisions: str) -> list[str]:
+    """The paths that differ; a rename is listed with both sides."""
+    flags = ("--name-only", "--no-renames", EVERY, "-z")
+    out = git(cwd, "diff", *flags, *revisions, "--").stdout
+    return [path for path in out.split("\0") if path]
+
+
+def owner_why(number: int, paths: list[str], owner_paths, approved) -> str | None:
+    owned = mergedecide._left_to_owner(paths, owner_paths)
+    if not owned or number in approved:
+        return None
+    return (f"touches the owner's paths ({', '.join(owned[:5])}); only with --owner-approved {number}, "
+            "after the owner approved it by number")
+
+
+def objection(body: str, head: str) -> str | None:
+    """The verdict with which `body` speaks against `head`, or None. In doubt it does."""
+    text = mergereview.unquoted(_QUOTED.sub("", body))
+    heads = _HEAD.findall(text)
+    if heads and not any(head.startswith(found.lower()) for found in heads):
+        return None  # a verdict on another head
+    for value in _VERDICT.findall(text):
+        word = re.sub(r"[ \-]", "_", value.strip(" \t*`._|").upper())
+        if word != "APPROVE":
+            return word or "unreadable"
+    return None
+
+
+def prose_objection(body: str, head: str) -> str | None:
+    """A refusal without a `VERDICT:` line."""
+    text = _QUOTED.sub("", body)
+    parsed = review_findings.parse_comment(mergereview.unquoted(text))
+    if parsed and parsed["verdict"] != "APPROVE" and parsed["head"] in (None, head):
+        return parsed["verdict"]
+    if mergereview.verdict_sign(text) == "negative" and mergereview.names_head(
+            mergereview.CITATION_RE.findall(text), head):
+        return "REQUEST_CHANGES"
+    return None
+
+
+def prove(cwd, base: str, tip: str, heads: dict[int, str], owner_paths, approved) -> None:
+    """Raise `Stop` unless `base..tip` holds only merges of approved heads plus document stamps, and each
+    merge that changes an owner's path belongs to a pull request in `approved`.
 
     Reads git objects only, and recomputes every merge: it does not trust what the build did."""
     def fail(why):
@@ -166,6 +217,9 @@ def prove(cwd, base: str, tip: str, heads: dict[int, str]) -> None:
         if second not in heads.values():
             fail(f"{commit[:12]} merges {second[:12]}, which is not an approved head")
         merged.add(second)
+        number = next(n for n, head in heads.items() if head == second)  # the one the build merged
+        if why := owner_why(number, changed_paths(cwd, first, commit), owner_paths, approved):
+            fail(f"#{number} {why}")
         _prove_tree(cwd, commit, first, second, fail)
         commit = first
     for number, head in heads.items():
@@ -174,9 +228,15 @@ def prove(cwd, base: str, tip: str, heads: dict[int, str]) -> None:
 
 
 def _prove_tree(cwd, commit, first, second, fail) -> None:
-    out = git(cwd, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", first, second, ok=(0, 1)).stdout
-    tree, *conflicted = [part for part in out.split("\0") if part]
-    raw = git(cwd, "diff-tree", "-r", "-z", "--no-renames", tree, f"{commit}^{{tree}}").stdout.split("\0")
+    out = git(cwd, "merge-tree", "--write-tree", "--no-messages", "-z", first, second, ok=(0, 1)).stdout
+    tree, *stages = [part for part in out.split("\0") if part]
+    conflicted: dict[str, dict[str, str]] = {}  # path -> stage -> blob, as git's merge leaves the index
+    for row in stages:
+        meta, _, path = row.partition("\t")
+        _mode, oid, stage = meta.split()
+        conflicted.setdefault(path, {})[stage] = oid
+    flags = ("-r", "-z", "--no-renames", EVERY)
+    raw = git(cwd, "diff-tree", *flags, tree, f"{commit}^{{tree}}").stdout.split("\0")
     changed = {}
     for meta, path in zip(raw[:-1:2], raw[1::2], strict=True):
         changed[path] = meta.lstrip(":").split()
@@ -193,8 +253,11 @@ def _prove_tree(cwd, commit, first, second, fail) -> None:
         if not (path.endswith(".md") and status == "M" and old_mode == new_mode):
             fail(f"{commit[:12]} differs from git's merge in {path}")
         if path in conflicted:
-            bases = git(cwd, "merge-base", first, second).stdout.split()
-            wanted = ds.merge_stripped(str(cwd), text(bases[0], path), text(first, path), text(second, path))
+            # the base git merged from, which is not one of the merge bases when there are several
+            if "1" not in conflicted[path]:
+                fail(f"{path} was added on both sides")
+            base_text = git(cwd, "cat-file", "blob", conflicted[path]["1"]).stdout
+            wanted = ds.merge_stripped(str(cwd), base_text, text(first, path), text(second, path))
         else:
             wanted = ds.strip_stamps(text(tree, path))
         if wanted is None or ds.strip_stamps(text(commit, path)) != wanted:
@@ -241,15 +304,17 @@ class Queue:
     def approval(self, number: int, head: str) -> str | None:
         """None when the newest verdict on exactly `head` approves it, else why not."""
         newest = None
-        for comment in sorted(self.host.comments(number), key=lambda c: c["id"]):
-            body = comment.get("body") or ""
-            parsed = review_findings.parse_comment(body)
-            if parsed and parsed["head"] == head:
-                if parsed["verdict"] != "APPROVE" or comment.get("author_association") in TRUSTED:
-                    newest = parsed["verdict"]
-            elif (mergereview.verdict_sign(body) == "negative"  # any later objection that names the head
-                    and mergereview.names_head(mergereview.CITATION_RE.findall(body), head)):
-                newest = "REQUEST_CHANGES"
+        # an edit counts at its own time, so that an older comment edited to object is the newest word
+        for comment in sorted(self.host.comments(number), key=lambda c: (c["updated_at"], c["id"])):
+            body = (comment.get("body") or "").replace("\r\n", "\n")
+            if why := objection(body, head):
+                newest = why
+            elif body.startswith(APPROVAL.format(head)):
+                if comment.get("author_association") in TRUSTED:
+                    edited = comment["updated_at"] != comment["created_at"]
+                    newest = "an edited comment, post the verdict again" if edited else "APPROVE"
+            elif why := prose_objection(body, head):
+                newest = why
         if newest == "APPROVE":
             return None
         return f"no approval for head {head[:12]}" + (f" (newest verdict: {newest})" if newest else "")
@@ -295,14 +360,11 @@ class Queue:
         git(self.cwd, "fetch", "--quiet", "--no-tags", "origin", f"refs/pull/{number}/head")
         if git(self.cwd, "cat-file", "-e", f"{head}^{{commit}}", ok=(0, 1, 128)).returncode:
             return f"its head {head[:12]} cannot be fetched"
-        # --no-renames lists the old side of a rename as a deletion
-        paths = [p for p in git(self.cwd, "diff", "--name-only", "--no-renames", "-z",
-                                f"{base}...{head}", "--").stdout.split("\0") if p]
-        owned = mergedecide._left_to_owner(paths, self.owner_paths)
-        if owned and number not in self.approved:
-            return (f"touches the owner's paths ({', '.join(owned[:5])}); only with --owner-approved {number}, "
-                    "after the owner approved it by number")
-        return None
+        # what the pull request shows; what its merge really changes is checked at the build and in `prove`
+        return owner_why(number, changed_paths(self.cwd, f"{base}...{head}"), self.owner_paths, self.approved)
+
+    def prove(self, base: str, tip: str, heads: dict[int, str]) -> None:
+        prove(self.cwd, base, tip, heads, self.owner_paths, self.approved)
 
     def entries(self, numbers: list[int], base: str) -> list[Member]:
         return [m for n in numbers if n not in self.dropped and (m := self.entry(n, base))]
@@ -325,6 +387,13 @@ class Queue:
                     if why:
                         self.dropped[member.number] = why
                         git(tree, "reset", "--quiet", "--hard")
+                        continue
+                    # one merge base can hide what the merge changes, so the merge itself is listed
+                    refused = owner_why(member.number, changed_paths(tree, "HEAD^1", "HEAD"), self.owner_paths,
+                                        self.approved)
+                    if refused:
+                        self.refused[member.number] = refused
+                        git(tree, "reset", "--quiet", "--hard", "HEAD^1")
                     else:
                         built.append(member)
                 return rev(tree, "HEAD"), built
@@ -457,7 +526,8 @@ class Queue:
             if run.get("status") != "completed":
                 waiting.append(name)
             elif run.get("conclusion") not in ("success", "skipped"):
-                failed = [j for j in self.host.jobs(run["id"]) if test_failed(j, offline)]
+                failed = [j for j in self.host.jobs(run["id"])  # every attempt is listed
+                          if j.get("run_attempt") == run.get("run_attempt") and test_failed(j, offline)]
                 if failed:
                     return "red", f"{', '.join(j['name'] for j in failed)} failed in {name}"
                 broken.append(f"{name} ended {run.get('conclusion')}")
@@ -510,19 +580,23 @@ class Queue:
             offline = self.offline_runners()
 
     def moved(self, base: str, entry: dict, built: list[Member]) -> str | None:
-        if self.fetch_main() != base:
-            return "main moved"
+        """Read again everything the merge rests on. Main comes last: nothing runs between that read and
+        the merge call."""
         for member in built:
             now = self.entry(member.number, base)
             if not now or now.head != member.head:
                 return f"#{member.number} changed"
-        if self.host.pull(entry["pr"])["head"]["sha"] != entry["tip"]:
+        pull = self.host.pull(entry["pr"])
+        if pull["head"]["sha"] != entry["tip"] or pull["base"]["ref"] != "main":
             return "the batch branch moved"
-        return None
+        kind, why = self.judge(entry["tip"], set())
+        if kind != "green":
+            raise Stop(f"the batch is no longer green, nothing was merged; run again ({why})")
+        self.prove(base, entry["tip"], {m.number: m.head for m in built})
+        return "main moved" if self.fetch_main() != base else None
 
     def merge(self, name: str, base: str, entry: dict, built: list[Member]) -> None:
         tip, number = entry["tip"], entry["pr"]
-        prove(self.cwd, base, tip, {m.number: m.head for m in built})
         error = None
         try:
             self.host.merge(number, tip)
@@ -563,6 +637,7 @@ class Queue:
     def process(self, numbers: list[int], resume: str | None = None) -> None:
         for _ in range(REBUILDS):
             base = self.fetch_main()
+            _, self.suite, self.owner_paths = settings(self.cwd, base)  # main may have changed them
             members = self.entries(numbers, base)
             if not members:
                 return
@@ -577,7 +652,7 @@ class Queue:
             resume = None
             if not built:
                 return
-            prove(self.cwd, base, tip, {m.number: m.head for m in built})
+            self.prove(base, tip, {m.number: m.head for m in built})
             name, entry = self.publish(base, tip, built)
             kind, why = self.wait(name, entry)
             if kind == "red":
@@ -608,7 +683,8 @@ class Queue:
                       and (not entry["dispatched"] or any(r["event"] == "workflow_dispatch"
                                                           for r in self.host.runs(entry["tip"])))
                       # a finished red or broken batch is tested anew: an old result blames nobody
-                      and self.judge(entry["tip"], set())[0] in ("green", "wait"))
+                      and self.judge(entry["tip"], set())[0] in ("green", "wait")
+                      and self.still_proven(name, entry))
             if usable:
                 resume = (name, [int(n) for n in entry["heads"]])
             else:
@@ -620,6 +696,15 @@ class Queue:
         if rest:
             self.process(rest)
 
+    def still_proven(self, name: str, entry: dict) -> bool:
+        """A batch of an earlier run, proved with the flags of this one; else it is built anew."""
+        git(self.cwd, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{name}")
+        try:
+            self.prove(entry["base"], entry["tip"], {int(n): head for n, head in entry["heads"].items()})
+        except Stop:
+            return False
+        return True
+
     def plan(self, numbers: list[int]) -> None:
         """Say what `run` would do. Pushes nothing, opens nothing, records nothing."""
         base = self.fetch_main()
@@ -627,7 +712,7 @@ class Queue:
         if members:
             tip, built = self.build(members, base)
             if built:
-                prove(self.cwd, base, tip, {m.number: m.head for m in built})
+                self.prove(base, tip, {m.number: m.head for m in built})
             for member in built:
                 self.say(f"would merge #{member.number} at {member.head[:12]}")
         try:
@@ -643,9 +728,9 @@ class Queue:
             self.say(f"batch pull request: {link}")
 
 
-def settings(cwd) -> tuple[str, str, list[str]]:
-    """(repository, full-suite workflow, owner paths) from the manifest on `origin/main`, never from a head."""
-    text = git(cwd, "show", "refs/remotes/origin/main:.apipe/pipeline.yaml").stdout
+def settings(cwd, main: str = "refs/remotes/origin/main") -> tuple[str, str, list[str]]:
+    """(repository, full-suite workflow, owner paths) from the manifest on `main`, never from a head."""
+    text = git(cwd, "show", f"{main}:.apipe/pipeline.yaml").stdout
     with tempfile.TemporaryDirectory(prefix="apipemq-") as folder:
         path = Path(folder) / "pipeline.yaml"
         path.write_text(text, encoding="utf-8")
