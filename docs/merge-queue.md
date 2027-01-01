@@ -63,8 +63,9 @@ HEAD: <the 40-hex head>
 
 An edited comment does not approve; post the verdict again. Anything newer that objects replaces an
 approval, whoever wrote it: an unquoted, unfenced `VERDICT:` line with another value than `APPROVE`
-(for this head, or with no `HEAD:` line), or a refusal in prose that names the head. An edit counts
-at the time of the edit.
+(for this head, or with no `HEAD:` line), or, without such a line, "request changes" wording or a
+blocking count in a comment that names the head. Other prose, such as "Do not merge <head>", is not
+recognised. An edit counts at the time of the edit.
 
 To withdraw an approval, post a newer verdict for the head (for example `VERDICT: REQUEST_CHANGES`
 and its `HEAD:` line), or push a commit. Plain text such as "wait" does not withdraw it.
