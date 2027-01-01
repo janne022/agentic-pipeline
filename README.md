@@ -399,7 +399,7 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - `.github/CODEOWNERS` makes the owner a required reviewer of changes to
   `.apipe/pipeline.yaml`, because its `vendored:` list decides which
   directories the diff gates skip.
-- [`AGENTS.md`](AGENTS.md) (imported by `CLAUDE.md`) says how work moves here: one branch per change, PR
+- [`AGENTS.md`](AGENTS.md) (Claude Code 2.1.277 or newer reads it directly) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
 
 ### Claude Code mode on another repo
@@ -1697,3 +1697,4 @@ controller, the OpenCode adapter and the local board are experimental; the
 - [Pipeline 2.0](docs/pipeline-v2/) — the controller design and operator runbook.
 - [Design workflow](docs/design-workflow.md), [OpenCode integration](docs/opencode-integration.md),
   [portable harness delegation](docs/portable-harness-delegation.md).
+- [Rust guide](docs/rust-guide.md) — rules for the desktop app's Rust code.
