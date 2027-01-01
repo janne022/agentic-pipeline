@@ -14,12 +14,12 @@ covers:
 file_hashes:
   - 637d757641a1 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 81c89bab666b src/agentic_pipeline/_controller_dispatch.py
+  - 0e64693fee3b src/agentic_pipeline/_controller_dispatch.py
   - aad6bd9e79f8 src/agentic_pipeline/_controller_release.py
-  - cd147346cc09 src/agentic_pipeline/_controller_verification.py
+  - 52441eae1e43 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
-  - 2dc4b76786b3 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:6a0f56f404b763b4131838d45d0fff2d48adc8cb3ba001d0475fe741e06d7d70
+  - 4d4e62cfacb7 src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:a29ab3d113f81b6b5bd65a6a24c1f237e2b45ddc159927bd9968ae1e7e513cea
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -293,7 +293,8 @@ release on other platforms, after a controller restart, or by operator override.
 Container isolation is not provided. One exception changes this decision (#735, #817,
 see "Releasing a stranded hold" below): after a restart, the belt may release a hold
 when the recorded worker and the earlier run provably ended. A lease that was taken over without
-a worker and started nothing is not a hold once it has ended (#824, below).
+a worker, or that `apipe run` took, and that started nothing is not a hold once it has ended (#824,
+#826, below).
 
 `apipe run` (the belt, #666) lives inside that boundary. On Linux it builds one
 `ProcessSupervisor` and gives it to its controller, as `apipe controller` does. A
@@ -310,6 +311,13 @@ default). A belt that exits while a worker or a verification may still run leave
 `apipe run` releases a hold only on the proof described next; without it, it says why,
 starts no second worker and does not go on.
 
+No second worker under one lease (#826). `spawn_supervised_process` refuses a start with
+`lease_worker_may_run` (`INFRA_WAIT`) while the lease has an ACTIVE supervised root of another
+supervisor instance, or an open start intent of one (an intent id names its instance; an older one
+counts as another's). This also covers a run whose `belt/<feature>.json` was lost: it waits
+(exit 3), names the lease, and goes on once the worker has provably ended, except in the repair
+stage, where it stops with `owner_decision` (exit 1). No second worker starts in either case.
+
 Only one `apipe run` works on a feature at a time (#820): the run holds a kernel lock
 on `belt/<feature>.lock` beside the controller database until its process ends. A second
 one exits 2 with `run_in_progress` and does nothing. A run that finds the worktree held
@@ -319,9 +327,12 @@ is not a failed attempt. A run that died after the controller recorded a routing
 goes on with that decision: the same idempotency key with the same content returns the
 record, and with other content is refused (`idempotency_payload_conflict`). A decision
 recorded by an earlier version carries another payload, so repeating its key is refused the
-same way. A CI fix whose lease was never saved keeps its run id only while that can succeed:
-the milestone holds that run's own lease, or no lease of it was journaled and its routing
-record repeats. Otherwise the run opens a new CI fix run, which is charged no extra attempt.
+same way. A lease request that the controller journaled for a run id cannot be repeated once
+that lease has ended. A milestone or repair dispatch whose lease was never saved therefore takes a
+new run id (a repair is charged no extra try for it). A CI fix whose lease was never saved keeps
+its run id only while that can succeed: the milestone holds that run's own lease, or no lease of it
+was journaled and its routing record repeats. Otherwise the ordinary retry of the milestone runs,
+then a new CI fix run, which is charged no extra attempt.
 
 Releasing a stranded hold (#735; changes the #168 owner decision "no release after a
 controller restart"). The controller database already records, per supervised root,
@@ -340,9 +351,15 @@ a lease that is still ACTIVE (its milestone returns to CHECKPOINTED, as at expir
 advances the feature revision and appends a `RUN_EXITED_WITHOUT_TERMINAL` event whose
 details carry `outcome: stranded_hold_released`, the actor, and per root the pid, start
 time and how it was proven (`no_such_pid` or `start_time_differs`). The belt then
-schedules a fresh attempt with a new run id. Accepted gap: a descendant that detached
-into a new session of its own is not covered, since a dead supervisor left no record of
-it; a root of the current supervisor instance is never touched by this path.
+schedules a fresh attempt with a new run id. A root of the current supervisor instance is never
+touched by this path.
+
+The release also looks for living processes that carry the lease's supervision token (#826):
+`HERMES_SUPERVISION_TOKEN` in `/proc/<pid>/environ` starting with `<instance>:<lease>:`. One such
+process keeps the hold, also after it left the worker's session and group, and `apipe run` names
+its pid. A process whose environment cannot be read (another user's) is no evidence either way.
+Accepted gap: a descendant that detached into a new session of its own and cleared its environment
+(or whose environment cannot be read) is not covered, since a dead supervisor left no record of it.
 
 The owning belt must have ended as well. Each root also records the belt process that
 spawned it: `belt_pid`, `belt_start_time` and `belt_boot_id`. The hold is released only
@@ -365,23 +382,29 @@ beside it as `stranded_release`. So a restart can continue after a worker that w
 still recorded as running and has ended, and after a finished worker, for example with
 a feature left in `QA_DEFECTS` that waits for its repair worker.
 
-A lease taken over without a worker (#824). When a CI fix lease ran out before the worker's
+A lease under which nothing was started (#824, #826). When a CI fix lease ran out before the worker's
 result was handed over, the belt takes the run over with `acquire_lease(..., takeover=True)` and
 the same run id, so no second worker starts. This is the only place that takes a lease in order to
-start no worker; `apipe controller acquire-lease` and other callers take ordinary leases, whose
-holder may start a process the controller does not see. The take-over lease is granted only when the
-worktree is available, so the earlier worker's lease has already been released on the proof above.
-The controller records two things:
+start no worker. `apipe run` takes its other leases (milestone, repair, CI fix) with
+`supervised_starts=True` (#826) when its worker port starts every worker through
+`spawn_supervised_process`; `apipe controller acquire-lease` and other callers take ordinary
+leases, whose holder may start a process the controller does not see. The take-over lease is granted
+only when the worktree is available, so the earlier worker's lease has already been released on the
+proof above. The flag is no part of the idempotency payload, so a replay across an upgrade does not
+conflict. The controller records two things:
 
-- in `takeover_leases`, that the lease was taken over, and the controller process that took it
-  (pid, start time, boot id);
+- in `takeover_leases`, that the lease was taken over or is for supervised starts only, and the
+  controller process that took it (pid, start time, boot id), in the transaction that takes the lease;
 - in `spawn_intents`, a start announced by `spawn_supervised_process` ("Start intents" below).
 
 A lease with a row in `takeover_leases`, no start intent and no recorded resource has started
 nothing. Once it has ended (a hand-over to verification, a checkpoint, an expiry, a fence) it holds
 no worktree, and no proof about any run is needed: a start needs an ACTIVE lease. While it is ACTIVE
 it holds, and `apipe run` releases it only when the belt proof above shows that the process that
-took it has ended.
+took it has ended. So a run killed between taking a lease and starting its worker does not hold the
+worktree for good. The run store's `launching` record, written before the start intent, is dropped
+on the same record: no intent and no process for its lease means that nothing was started, and the
+run id can be launched.
 
 Start intents. An intent is committed before the process exists. It is removed only:
 
@@ -401,29 +424,31 @@ a later worker of the same lease is recorded and proven ended, and also against 
 the run that started them. This is stricter than before: an ordinary lease with such a recorded
 worker was released.
 
-The take-over declaration assumes the holder starts processes for the lease through
+This declaration (take-over or supervised starts) assumes the holder starts processes for the lease through
 `spawn_supervised_process` only. A controller of a version before this rule writes no intent: if it
-spawned under another controller's take-over lease and was killed before recording the process,
+spawned under another controller's such lease and was killed before recording the process,
 the lease would read as one that started nothing. Do not downgrade while a run is unfinished.
 
 Leases written before this rule have no row in `takeover_leases`, and nothing else recorded shows
 that no process was started under them, so they stay held. The same is true of an ordinary lease
-whose run ended between taking it and recording its worker. No command releases such a hold. After
+(no `supervised_starts`) whose run ended between taking it and recording its worker. No command
+releases such a hold. After
 checking that no worker runs on the worktree, the owner continues in a new worktree outside it, on a
 new branch, as a new feature.
 
 A hold is kept in these cases, and `apipe run` names the lease and the reason on stderr:
 
 - the worker, or a process in its session or process group, is still running;
+- a living process carries the lease's supervision token;
 - the earlier `apipe run` that spawned it is still running;
 - a verification of the worktree was started, never recorded as finished, and its
   verifier is not proven to have ended (below);
 - an incomplete record: unreadable metadata, a missing or non-integer identity field, a
   CLEANED root with any other or a partial termination record, a process row that is not
-  a supervised worker, no recorded worker at all (except a take-over lease with no start intent,
-  above), or an unknown status;
+  a supervised worker, no recorded worker at all (except a lease with a `takeover_leases` row and
+  no start intent, above), or an unknown status;
 - a start intent that was not removed ("Start intents", below);
-- a take-over lease that is still ACTIVE and whose run is not proven to have ended;
+- such a lease with nothing started that is still ACTIVE and whose run is not proven to have ended;
 - an `ACTIVE` lease with a CLEANED root. With all its roots CLEANED it lapses at its TTL
   and a later run can release it. With one root CLEANED and one ACTIVE it cannot be
   expired (the ACTIVE root is another instance's) and stays held;
@@ -437,8 +462,8 @@ it starts, the controller writes a row to `verification_runs` with the worktree 
 boot id, and adds the verifier's pid, start time, session and process group as soon as it
 exists. The row is removed when the command returned (passed or failed), timed out after
 its processes were killed, or never started. It is also removed when adding the identity
-failed, the verifier was killed without error and is proven gone by the worker proof
-(#820). A killed controller, an interrupt and a verifier that survived SIGKILL leave it. The row is separate from the reservation: the
+failed, the verifier was killed without error (nothing of it survived, in its group or outside it,
+#826) and is proven gone by the worker proof (#820). A killed controller, an interrupt and a verifier that survived SIGKILL leave it. The row is separate from the reservation: the
 reservation lapses at its TTL, which proves nothing about the verifier. While a row of an
 overlapping worktree remains, no stranded hold is released and no writer lease is taken
 (`worktree_verification_in_progress`), also where the hold was released earlier. A row
