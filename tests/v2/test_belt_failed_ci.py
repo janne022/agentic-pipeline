@@ -284,9 +284,11 @@ def test_a_restart_between_the_verification_and_the_filing_of_an_empty_run(tmp_p
     assert [belt.CI_NO_COMMIT_ID in r["failing_ids"] for r in ctrl.failure_attempts(FID)] == [False, True]
 
 
-@pytest.mark.parametrize("commit_fix", [True, False])
-def test_an_expired_fix_lease_stops_and_resumes_without_a_second_worker(tmp_path, monkeypatch, commit_fix):
+@pytest.mark.parametrize("commit_fix, proven", [(True, True), (True, False), (False, True)])
+def test_an_expired_fix_lease_stops_and_resumes_without_a_second_worker(tmp_path, monkeypatch, commit_fix, proven):
     ctrl, run, repo = _fix_rig(tmp_path, commit_fix=commit_fix)
+    if not proven:  # #826: without proof that the fix worker ended, its commit is not accepted under the lease
+        monkeypatch.setattr(ctrl, "_worker_ended", lambda conn, lease: False)
     run.implementer.waits = 1
     assert run.run(FID).outcome == "waiting"
     _time_passes(monkeypatch, run.lease_ttl_seconds + 60)
@@ -297,7 +299,10 @@ def test_an_expired_fix_lease_stops_and_resumes_without_a_second_worker(tmp_path
 
     assert ctrl.expire_leases()
     result = run.run(FID)
-    if commit_fix:  # M2 depends on M1, so the lease that hands the new head over needs the worktree at the old one
+    if commit_fix and proven:  # #826: M2's own ended worker left the commit: the take-over lease is granted on it
+        assert result.outcome == "merge_decision", result.render()
+        assert ctrl.get_feature(FID)["head_sha"] == _head(repo)
+    elif commit_fix:  # M2 depends on M1, so the lease that hands the new head over needs the worktree at the old one
         new, old = _head(repo), ctrl.get_feature(FID)["head_sha"]
         assert "stale_dependency_worktree" in _stopped(result, "owner_decision")
         assert f"git reset --keep {old}" in result.decision.needed and new in result.decision.needed

@@ -14,12 +14,12 @@ covers:
 file_hashes:
   - 637d757641a1 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 0e64693fee3b src/agentic_pipeline/_controller_dispatch.py
+  - 756b578b59d0 src/agentic_pipeline/_controller_dispatch.py
   - aad6bd9e79f8 src/agentic_pipeline/_controller_release.py
   - 52441eae1e43 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 4d4e62cfacb7 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:a29ab3d113f81b6b5bd65a6a24c1f237e2b45ddc159927bd9968ae1e7e513cea
+fingerprint: sha256:af4816c52842b18bcd3006f97a04c57cb10f401a22acedba7084c583e5091853
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -351,8 +351,8 @@ a lease that is still ACTIVE (its milestone returns to CHECKPOINTED, as at expir
 advances the feature revision and appends a `RUN_EXITED_WITHOUT_TERMINAL` event whose
 details carry `outcome: stranded_hold_released`, the actor, and per root the pid, start
 time and how it was proven (`no_such_pid` or `start_time_differs`). The belt then
-schedules a fresh attempt with a new run id. A root of the current supervisor instance is never
-touched by this path.
+takes the run over or schedules a new attempt ("Take over or continue", below). A root of the
+current supervisor instance is never touched by this path.
 
 The release also looks for living processes that carry the lease's supervision token (#826):
 `HERMES_SUPERVISION_TOKEN` in `/proc/<pid>/environ` starting with `<instance>:<lease>:`. One such
@@ -382,10 +382,40 @@ beside it as `stranded_release`. So a restart can continue after a worker that w
 still recorded as running and has ended, and after a finished worker, for example with
 a feature left in `QA_DEFECTS` that waits for its repair worker.
 
-A lease under which nothing was started (#824, #826). When a CI fix lease ran out before the worker's
-result was handed over, the belt takes the run over with `acquire_lease(..., takeover=True)` and
-the same run id, so no second worker starts. This is the only place that takes a lease in order to
-start no worker. `apipe run` takes its other leases (milestone, repair, CI fix) with
+Take over or continue (#826). The rules are the same for a milestone, repair and CI fix worker.
+
+- While the worker may live, later runs wait and start nothing.
+- Before a supervised worker starts, the run store records its stream file with the run id, the
+  session id and the lease. A record that cannot be written starts nothing.
+- `Controller.interrupted_worker` names the latest worker of the worktree only when it provably ended,
+  no lease of its milestone was released (a checkpoint or a verification request) since it, and the
+  head and contract are those it was dispatched on.
+- Its result is taken over, under its own run id and a take-over lease, when the stream file holds the
+  complete run: every line ends and parses, every `init` and `result` event names the recorded session,
+  and the last event is a `result`. No exit status is asked for. A result that reports a usage limit is
+  not taken over.
+- Without such a result, a push counts as finished only when the worktree is clean (the controller's
+  receipts aside), HEAD is a new descendant of the recorded head, HEAD equals the remote-tracking ref of
+  the branch, and an open pull request is at that HEAD.
+- A taken-over result goes through the same checks as one from a live process, and verification is
+  unchanged. The worker's own claim is still no evidence.
+- Otherwise one new worker starts, under a new run id. Its prompt says that it continues and names the
+  changed files and unrecorded commits, at most 20 of each, marked as data. A killed worker is charged
+  as before: a repair run counts as one of its tries.
+- A run record without a stream file (written before this rule) is handled as before: a milestone or
+  repair gets a new worker, and a CI fix run waits for its run id.
+
+A dependent milestone on a changed worktree (#826). `schedule_next_milestone` and `acquire_lease` ask
+for a clean worktree on the recorded head. They also accept one whose latest worker lease was the same
+milestone's, whose worker provably ended, and whose HEAD equals or descends from the recorded head. The
+recorded head does not move. In every other case the refusal is `stale_dependency_worktree`, and
+`apipe run` stops with `owner_decision`, naming the changed files and both heads. Accepted gap: edits
+that someone else makes in the feature's worktree count as the ended worker's.
+
+A lease under which nothing was started (#824, #826). To take a run over, the belt takes the lease with
+`acquire_lease(..., takeover=True)` and starts no worker under it. The one exception is the new worker
+of a CI fix run that ended without a result, which is started under such a lease. `apipe run` takes its
+other leases (milestone, repair, CI fix) with
 `supervised_starts=True` (#826) when its worker port starts every worker through
 `spawn_supervised_process`; `apipe controller acquire-lease` and other callers take ordinary
 leases, whose holder may start a process the controller does not see. The take-over lease is granted

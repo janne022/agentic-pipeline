@@ -6,7 +6,10 @@ The test copies this file to ``<bin>/claude`` behind a shebang. It reads ``STUB_
 
 Worker calls take the ``calls`` entry of their index (the last entry repeats). A call is
 ``{"mode": "commit"|"nocommit"|"hang"|"descendant", "files": {name: text}}``; with ``"push": true`` the commit
-also moves the remote-tracking ref. A reviewer call
+also moves the remote-tracking ref. Before a ``hang``, ``"files"`` are written (uncommitted; with ``"commit": true``
+committed, and with ``push`` pushed), ``"dirty"`` files are written after that and ``"result": true`` prints the terminal result. With ``"wait": true`` a
+call writes ``worker.pid`` and goes on only once ``<dir>/go`` exists (#826). Each call's prompt is kept as
+``prompt-<n>``. A reviewer call
 (``--restricted`` in the arguments) takes the ``reviews`` entry of its index (the last entry repeats; without
 ``reviews`` it approves) as the verdict on the head named in its prompt.
 """
@@ -53,19 +56,42 @@ if "--restricted" in argv:  # only the read-only reviewer; a repair prompt quote
 counter = scratch / "worker-calls"
 n = int(counter.read_text()) if counter.exists() else 0
 counter.write_text(str(n + 1))
+(scratch / f"prompt-{n}").write_text(argv[-1], encoding="utf-8")
 call = cfg["calls"][min(n, len(cfg["calls"]) - 1)]
 mode = call.get("mode", "commit")
-if mode == "hang":
-    (scratch / "worker.pid").write_text(str(os.getpid()))
-    time.sleep(600)
-    sys.exit(0)
-if mode in ("commit", "descendant"):
+
+
+def announce() -> None:
+    (scratch / "worker.pid.tmp").write_text(str(os.getpid()))
+    os.replace(scratch / "worker.pid.tmp", scratch / "worker.pid")
+
+
+def work(commit: bool) -> None:
     for name, text in call.get("files", {}).items():
         Path(name).write_text(text, encoding="utf-8")
+    if not commit:
+        return
     git("add", "-A")
     git("commit", "-q", "--allow-empty", "-m", f"worker call {n}")
     if call.get("push"):  # what a successful push does here: git moves the remote-tracking ref
         git("update-ref", f"refs/remotes/origin/{git('rev-parse', '--abbrev-ref', 'HEAD')}", "HEAD")
+
+
+if mode == "hang":
+    work(bool(call.get("commit")))
+    for name, text in call.get("dirty", {}).items():
+        Path(name).write_text(text, encoding="utf-8")
+    if call.get("result"):
+        finish("worker done")
+    announce()
+    time.sleep(600)
+    sys.exit(0)
+if call.get("wait"):
+    announce()
+    while not (scratch / "go").exists():
+        time.sleep(0.05)
+if mode in ("commit", "descendant"):
+    work(True)
 if mode == "descendant":
     # A daemon that leaves the worker's session and clears its environment: nothing ties it to the lease.
     pid_file = scratch / "descendant.pid"

@@ -276,6 +276,8 @@ class SupervisedTransport:
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", str(owner.get("run_id") or "run"))
         path = self._stream_dir / f"{stem}-{uuid.uuid4().hex[:8]}.jsonl"
         try:
+            if owner.get("on_stream"):  # #826: recorded durably before the worker exists, or it is not started
+                owner["on_stream"](path)
             self._handle = self._spawn(feature_id=owner["feature_id"], milestone_id=owner["milestone_id"],
                                        lease_id=owner["lease_id"], argv=list(argv), cwd=cwd, stdout_path=path)
         except ClaudeAdapterError:
@@ -402,6 +404,36 @@ class DetachedTransport:
 
     def terminate_group(self) -> bool:
         return True
+
+
+class EndedTransport(DetachedTransport):
+    """#826: stands in for a worker an earlier process started and that has provably ended: its events were read
+    from its stream file, and there is no exit status."""
+
+    def returncode(self) -> int | None:
+        return None
+
+
+def read_recorded_stream(path: Path, session_id: str) -> list[dict[str, Any]] | None:
+    """#826: the events of a stream file that holds the complete run of ``session_id``, else None.
+
+    Complete: every line ends and parses, there is an ``init`` event, every ``init`` and ``result`` event names
+    this session, and the last event is a ``result``."""
+    events: list[dict[str, Any]] = []
+    try:
+        with Path(path).open("rb") as stream:
+            for raw in iter(lambda: stream.readline(MAX_LINE_BYTES + 1), b""):
+                event = _parse_event(raw) if raw.endswith(b"\n") else {"type": "_malformed"}
+                if event.get("type") == "_malformed":
+                    return None
+                events.append(event)
+    except OSError:
+        return None
+    bound = [e for e in events if e.get("type") == "result" or (e.get("type"), e.get("subtype")) == ("system", "init")]
+    if (not events or events[-1].get("type") != "result" or not any(e.get("type") == "system" for e in bound)
+            or any(e.get("session_id") != session_id for e in bound)):
+        return None
+    return events
 
 
 # --- roles ---
@@ -613,8 +645,10 @@ class ClaudeAdapter:
         transport = self.transport_factory()
         bind = getattr(transport, "bind", None)
         if callable(bind):  # a transport that must know who it runs for (the belt's: lease, role access)
+            note = record.get("on_stream")
+            extra = {"on_stream": lambda path: note(record["session_id"], str(path))} if note else {}
             bind(access=definition["access"], run_id=record["run_id"], feature_id=record["feature_id"],
-                 milestone_id=record["milestone_id"], lease_id=record["lease_id"])
+                 milestone_id=record["milestone_id"], lease_id=record["lease_id"], **extra)
         if env is None:
             transport.launch(argv, self.project_dir)
         else:
@@ -671,6 +705,8 @@ class ClaudeAdapter:
         }
         if routing is not None:
             record["routing"] = routing
+        if callable(ownership.get("on_stream")):
+            record["on_stream"] = ownership["on_stream"]
         self._launch(record, context, resume=False)
         self._runs[run_id] = record
         return self._public(record)
@@ -682,6 +718,15 @@ class ClaudeAdapter:
         """Pid of the run's launched process when its transport exposes one."""
         pid = getattr(self._run(run)["transport"], "pid", None)
         return pid if type(pid) is int and pid > 0 else None
+
+    def take_over(self, stored: Mapping[str, Any], events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+        """#826: ``adopt`` a run whose process provably ended, with the events of its stream file."""
+        self.adopt(stored)
+        record = self._runs[stored["run_id"]]
+        record["transport"] = EndedTransport()
+        for event in events:
+            self._ingest(record, event)
+        return self._public(record)
 
     def adopt(self, stored: Mapping[str, Any]) -> dict[str, Any]:
         """Re-register a run an earlier process started (from its persisted record) with a detached
@@ -709,7 +754,7 @@ class ClaudeAdapter:
     @staticmethod
     def _public(record: Mapping[str, Any]) -> dict[str, Any]:
         hidden = {"definition", "transport", "result", "cancel_requested", "init_errors", "timed_out", "launched_at", "init_session_id", "session_mismatch", "tool_calls",
-                  "files_touched", "denied_requests", "excerpt", "malformed", "events_seen", "launches", "change_request"}
+                  "files_touched", "denied_requests", "excerpt", "malformed", "events_seen", "launches", "change_request", "on_stream"}
         return {k: v for k, v in record.items() if k not in hidden}
 
     def bind_head(self, run: str | Mapping[str, Any], head_sha: str) -> dict[str, Any]:
