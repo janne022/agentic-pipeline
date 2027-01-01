@@ -16,7 +16,7 @@ fingerprint: sha256:8e8f8bb55bdd86a890b36d38b650da1e584f840e2e2664783f9f63e6a580
 
 Which rule of the root `AGENTS.md` is enforced by what, and whether it ever
 stopped anything (#475). NORTH-STAR says to remove rules that never fire; this
-table is where to find them. `CLAUDE.md` only imports `AGENTS.md`. The managed
+table is where to find them. There is no root `CLAUDE.md`. The managed
 "Pipeline rules" block of `AGENTS.md` is covered too.
 `tests/test_rule_enforcers.py` keeps the table true: it needs no network and
 fails when a named enforcer is missing, a quote is gone from `AGENTS.md`, or a
