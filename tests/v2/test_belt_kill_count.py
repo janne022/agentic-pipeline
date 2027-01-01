@@ -116,6 +116,7 @@ def test_five_kills_exhaust_a_milestone_and_the_owner_resolution_renews_the_allo
         _kill(r, "work")
     _ok(r.run())
     assert len(_killed_attempts(r)) == 3 and r.worker_calls == 8
+    assert _controller().Controller(r.db).verify_journal_replay(FID)  # the new journal rows keep the chain
 
 
 # -- a run killed before its worker started -------------------------------------------------------
@@ -279,7 +280,7 @@ def test_the_resume_line_of_a_waiting_and_a_stopped_run_keeps_every_option(rig, 
     waiting = r.run(args=OPTIONS)
     assert waiting.returncode == 3 and "WAITING" in waiting.stdout, waiting.stdout + waiting.stderr
     wanted = ["apipe", "run", "--feature", FID, "--db", str(r.db), "--worker-wait-hours", "2e-05",
-              "--ci-wait-hours", "3.5", "--verification-timeout", "900", "--no-merge"]
+              "--ci-wait-hours", "3.5", "--no-merge", "--verification-timeout", "900"]
     assert _resume(waiting.stdout) == wanted
     _controller().Controller(r.db).record_telemetry(FID, dedup_key="five", milestone_id="M1", model="m",
                                                     provider="claude", calls=5)

@@ -275,8 +275,8 @@ def _base_run(run_id: str) -> str:
 
 # #826: the options of `apipe run` a printed command repeats, by parser destination, and the ones it leaves out.
 RESUME_FLAGS = {"db": "--db", "harness": "--harness", "worker_wait_hours": "--worker-wait-hours",
-                "ci_wait_hours": "--ci-wait-hours", "verification_timeout": "--verification-timeout",
-                "as_json": "--json", "no_merge": "--no-merge"}
+                "ci_wait_hours": "--ci-wait-hours", "as_json": "--json", "no_merge": "--no-merge",
+                "verification_timeout": "--verification-timeout"}  # last: a timeout stop raises it
 RESUME_LEFT_OUT = {
     "project": "optional: a run works in the feature's recorded worktree and refuses any other one",
 }
