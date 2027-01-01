@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import json
 import shlex
 import signal
 import sys
@@ -17,8 +16,8 @@ import pytest
 
 from agentic_pipeline import belt, cli
 from test_belt_holds_and_proof import FIXED, PUSHED, _alive, _drivers, _end, _kill_run_while_the_worker_hangs, _leases
-from test_belt_supervised_run import FID, FIRST, Rig, _one_milestone, _wait_for
-from test_belt_take_over import KINDS, _lose_state, _ok, _over_the_ceiling, _prompt, _waits, rig  # noqa: F401
+from test_belt_supervised_run import FID, Rig, _one_milestone, _wait_for
+from test_belt_take_over import KINDS, _lose_state, _ok, _over_the_ceiling, _prompt
 from test_belt_verification_timeout import _rig as _fake_rig
 from test_controller import _controller
 
@@ -28,6 +27,19 @@ HANG = {"mode": "hang"}
 GOOD = {"work": PUSHED, "repair": FIXED, "ci_fix": FIXED}
 CI_PROMPT = "You are fixing failed CI"
 REPAIR_PROMPT = "You are repairing the defects"
+
+
+@pytest.fixture
+def rig(tmp_path):
+    made: list[Rig] = []
+
+    def make(contract, calls, **kw):
+        made.append(Rig(tmp_path, contract, calls, **kw))
+        return made[-1]
+
+    yield make
+    for r in made:
+        r.kill_leftovers()
 
 
 def _rig(rig, kind: str, *calls: dict) -> Rig:
