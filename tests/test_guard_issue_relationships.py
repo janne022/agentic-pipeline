@@ -16,8 +16,8 @@ URL = "https://github.com/janne022/agentic-pipeline/issues/12"
 
 @pytest.fixture(autouse=True)
 def _no_bypass(monkeypatch):
-    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)
-    monkeypatch.delenv("HERMES_KANBAN_WORKSPACE", raising=False)
+    monkeypatch.delenv("PIPELINE_GUARD_DISABLE", raising=False)  # g0:allow:secrets #892 env var name, not a credential
+    monkeypatch.delenv("HERMES_KANBAN_WORKSPACE", raising=False)  # g0:allow:secrets #892 env var name, not a credential
 
 
 def run(command, cwd=None):
@@ -200,7 +200,7 @@ def test_other_commands_and_unreadable_bodies_are_allowed(command):
 
 
 def test_the_bypass_is_honoured(monkeypatch):
-    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")
+    monkeypatch.setenv("PIPELINE_GUARD_DISABLE", "1")  # g0:allow:secrets #892 env var name, not a credential
     assert run("gh issue create --body 'Part of #12'") is None
 
 
@@ -324,7 +324,7 @@ def test_a_file_without_read_permission_is_allowed(body_dir):
 
 
 def test_the_adapter_resolves_the_body_file_against_the_tool_call_cwd(body_dir, monkeypatch):
-    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(body_dir))
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(body_dir))  # g0:allow:secrets #892 env var name, not a credential
     message = guard_adapter.guard_directive(
         "Bash", {"command": "gh issue create -F bad.md"}, str(body_dir))
     assert message is not None and message.startswith("[G-I] ")
