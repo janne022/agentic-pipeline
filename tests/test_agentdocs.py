@@ -316,19 +316,17 @@ def test_an_unreadable_hiding_file_is_named(tmp_path, bad):
         ad.hiding_agents_md(tmp_path)
 
 
-@pytest.mark.parametrize("name,line", [
-    (".claude/CLAUDE.md", "@../AGENTS.md"), ("CLAUDE.local.md", "@AGENTS.md")])
-def test_docs_agents_reports_a_hiding_file_and_creates_no_claude_md(tmp_path, capsys, name, line):
-    mine = _hiding_file(tmp_path, name, "mine\n")
+def test_docs_agents_reports_a_hiding_nested_file_and_creates_no_claude_md(tmp_path, capsys):
+    mine = _hiding_file(tmp_path, ".claude/CLAUDE.md", "mine\n")
     args = ["docs", "agents", "--repo", str(tmp_path)]
-    says = f"{name}: hides AGENTS.md from Claude Code; add `{line}` to it"
+    says = ".claude/CLAUDE.md: hides AGENTS.md from Claude Code; add `@../AGENTS.md` to it"
     assert main([*args, "--write"]) == 1
     assert says in capsys.readouterr().err
     assert not (tmp_path / "AGENTS.md").exists() and not (tmp_path / "CLAUDE.md").exists()
     assert main([*args, "--check"]) == 1
     assert says in capsys.readouterr().out
     assert mine.read_bytes() == b"mine\n"
-    mine.write_text(line + "\n", encoding="utf-8")
+    mine.write_text("@../AGENTS.md\n", encoding="utf-8")
     assert main([*args, "--write"]) == 0
     assert main([*args, "--check"]) == 0
     assert not (tmp_path / "CLAUDE.md").exists()
@@ -337,6 +335,22 @@ def test_docs_agents_reports_a_hiding_file_and_creates_no_claude_md(tmp_path, ca
     (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
     assert main([*args, "--write"]) == 0
     assert main([*args, "--check"]) == 0
+
+
+def test_docs_agents_only_warns_about_a_hiding_private_file(tmp_path, capsys):
+    mine = _hiding_file(tmp_path, "CLAUDE.local.md", "PRIVATE-MARKER\n")
+    args = ["docs", "agents", "--repo", str(tmp_path)]
+    assert main([*args, "--write"]) == 0
+    out, err = capsys.readouterr()
+    assert "warning: CLAUDE.local.md hides AGENTS.md" in err and "`@AGENTS.md`" in err
+    assert (tmp_path / "AGENTS.md").is_file() and not (tmp_path / "CLAUDE.md").exists()
+    assert "PRIVATE-MARKER" not in out + err + (tmp_path / "AGENTS.md").read_text("utf-8")
+    assert main([*args, "--check"]) == 0
+    assert "note: CLAUDE.local.md hides AGENTS.md" in capsys.readouterr().out
+    assert mine.read_bytes() == b"PRIVATE-MARKER\n"
+    mine.write_text("@AGENTS.md\n", encoding="utf-8")
+    assert main([*args, "--check"]) == 0
+    assert "CLAUDE.local.md" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("text,names", [

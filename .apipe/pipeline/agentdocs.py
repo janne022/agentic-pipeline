@@ -367,7 +367,8 @@ def _has_import_outside_fences(text: str) -> bool:
 # --- files that hide AGENTS.md ----------------------------------------------
 
 # Without a root CLAUDE.md, either of these stops Claude Code from reading AGENTS.md.
-HIDES_AGENTS_MD = (".claude/CLAUDE.md", "CLAUDE.local.md")
+PRIVATE_MD = "CLAUDE.local.md"
+HIDES_AGENTS_MD = (".claude/CLAUDE.md", PRIVATE_MD)
 
 _SPAN = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL)
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
@@ -378,24 +379,29 @@ class UnreadableError(ValueError):
     """A file that has to be looked at cannot be read as UTF-8 text."""
 
 
-def _prose(text: str, keep_indented: bool = False) -> str:
-    """`text` without what Claude Code takes no import from: code fences and spans,
-    comments. Every line indented by four counts as code, which errs towards "not
-    imported"; `keep_indented` errs the other way."""
-    lines: list[str] = []
+def fenced_lines(lines: list[str]) -> list[bool]:
+    """For each line, whether it opens, closes or stands in a code fence."""
+    out: list[bool] = []
     fence = ""
-    for line in text.lstrip("\ufeff").splitlines():
+    for line in lines:
         m = _FENCE.match(line.lstrip(" \t>-*+"))
         if fence:
             if m and m[1].startswith(fence) and not m[2].strip():
                 fence = ""
-            lines.append("")
-        elif m:
-            fence = m[1]
-            lines.append("")
+            out.append(True)
         else:
-            code = not keep_indented and line.startswith(("    ", "\t"))
-            lines.append("" if code else line)
+            fence = m[1] if m else ""
+            out.append(bool(m))
+    return out
+
+
+def _prose(text: str, keep_indented: bool = False) -> str:
+    """`text` without what Claude Code takes no import from: code fences and spans,
+    comments. Every line indented by four counts as code, which errs towards "not
+    imported"; `keep_indented` errs the other way."""
+    raw = text.lstrip("\ufeff").splitlines()
+    lines = ["" if code or not keep_indented and line.startswith(("    ", "\t")) else line
+             for line, code in zip(raw, fenced_lines(raw), strict=True)]
     # "x", not a blank: what follows a span directly is no import
     return _COMMENT.sub(" ", _SPAN.sub("x", "\n".join(lines)))
 
@@ -458,6 +464,21 @@ def hiding_agents_md(root: Path) -> list[str]:
     return out
 
 
+def private_note(root: Path) -> str | None:
+    """What to tell one developer whose private file keeps Claude Code from reading
+    AGENTS.md; never a problem of the repository."""
+    root = Path(root)
+    if (root / "CLAUDE.md").exists():
+        return None
+    try:
+        if PRIVATE_MD not in hiding_agents_md(root):
+            return None
+    except UnreadableError:  # `check` and `write` report it
+        return None
+    return (f"{PRIVATE_MD} hides AGENTS.md from Claude Code in this checkout; add "
+            f"`{IMPORT_LINE}` to it")
+
+
 def targets(services: list[str], vendored: list[str] = ()) -> list[str]:
     """Repo root plus services, minus excluded and vendored directories."""
     out: set[str] = set()
@@ -518,8 +539,9 @@ def _build(root, rel, decisions, graph, with_graph, force):
     if old is None:
         try:
             for name in hiding_agents_md(root):
-                line = "@../AGENTS.md" if "/" in name else IMPORT_LINE
-                problems.append(f"{name}: hides AGENTS.md from Claude Code; add `{line}` to it")
+                if name != PRIVATE_MD:  # private: `private_note` only
+                    problems.append(f"{name}: hides AGENTS.md from Claude Code; add "
+                                    "`@../AGENTS.md` to it")
         except UnreadableError as exc:
             problems.append(str(exc))
         return files, problems

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -253,53 +254,183 @@ def test_a_file_changed_between_plan_and_removal_is_kept(target, capsys, monkeyp
     assert (target / ROOT_MD).read_bytes().startswith(b"root text\n")
 
 
-@pytest.mark.parametrize("rel,to,agents", [
-    (ROOT_MD, "AGENTS.md", "mine\n"),
-    (ROOT_MD, "AGENTS.md", None),  # dangling until the install writes AGENTS.md
-    (ROOT_MD, NESTED, "mine\n"),
-    (NESTED, "../CLAUDE.md", "mine\n"),
-], ids=["to-agents", "to-absent-agents", "to-nested", "nested-to-root"])
-def test_a_link_that_is_a_second_name_is_only_unlinked(target, capsys, rel, to, agents):
-    if agents:
-        put(target, "AGENTS.md", agents)
-    if to == NESTED:
-        put(target, NESTED, "x\n@../AGENTS.md\n")
-    if rel == NESTED:
-        put(target, ROOT_MD, "root text\n")
-    link(target / rel, to)
-    assert install(target, *(("--force",) if rel == NESTED else ())) == 0
-    assert not os.path.lexists(target / rel)
-    text = (target / "AGENTS.md").read_text(encoding="utf-8")
-    assert text.endswith(BLOCK) and text.count("root text") == (rel == NESTED)
-    if to == NESTED:
-        assert (target / NESTED).read_bytes() == b"x\n@../AGENTS.md\n"
+@pytest.mark.parametrize("via", [None, NESTED, "docs/alias.md", LOCAL],
+                         ids=["direct", "nested", "third-file", "local"])
+def test_a_claude_md_link_to_agents_md_is_only_unlinked(target, capsys, via):
+    put(target, "AGENTS.md", "mine\n")
+    if via:
+        link(target / via, os.path.relpath(target / "AGENTS.md", (target / via).parent))
+        link(target / ROOT_MD, via)
+    else:
+        link(target / ROOT_MD, "AGENTS.md")
+    assert install(target) == 0
+    assert "removed CLAUDE.md (a link to AGENTS.md" in capsys.readouterr().out
+    assert not os.path.lexists(target / ROOT_MD)
+    assert (target / "AGENTS.md").read_text(encoding="utf-8") == f"mine\n\n{BLOCK}"
+    assert not via or (target / via).is_symlink()
     clean(target, capsys)
 
 
 def test_a_nested_link_to_agents_md_is_left_alone(target, capsys):
     put(target, "AGENTS.md", "mine\n")
     link(target / NESTED, "../AGENTS.md")
-    assert install(target) == 0
-    assert (target / NESTED).is_symlink()
+    put(target, ROOT_MD, "root text\n")
+    assert install(target, "--force") == 0
+    assert (target / NESTED).is_symlink() and not os.path.lexists(target / ROOT_MD)
     clean(target, capsys)
 
 
-def test_a_link_to_the_local_file_moves_nothing_of_it(target):
-    mine = put(target, LOCAL, "private-words\n")
-    link(target / ROOT_MD, LOCAL)
+# --- links and second names: refused, or nothing shared is lost -----------------------
+
+PRIVATE = "PRIVATE-MARKER"
+
+
+def _layout(files=(), links=(), hard=()):
+    return dict(files), dict(links), list(hard)
+
+
+_SHARED = {"docs/ai.md": "shared-ai\n"}
+_ROOT = {ROOT_MD: "shared-root\n"}
+_NEST = {NESTED: "shared-nested\n"}
+_OWN = {LOCAL: f"{PRIVATE}\n"}
+_AGENTS = {"AGENTS.md": "shared-agents\n"}
+_CFG = {"cfg/CLAUDE.md": "shared-cfg\n"}
+
+# name -> (files, symlinks, hard links as (existing, new)), the name the refusal gives
+REFUSED = {
+    "both-to-a-third-file": (_layout(_SHARED, {ROOT_MD: "docs/ai.md",
+                                               NESTED: "../docs/ai.md"}), ROOT_MD),
+    "chain": (_layout(_SHARED, {ROOT_MD: NESTED, NESTED: "../docs/ai.md"}), ROOT_MD),
+    "nested-to-a-third-file": (_layout({**_SHARED, **_ROOT}, {NESTED: "../docs/ai.md"}), NESTED),
+    "root-to-nested": (_layout({NESTED: "shared-nested\n@../AGENTS.md\n"},
+                               {ROOT_MD: NESTED}), ROOT_MD),
+    "nested-to-root": (_layout(_ROOT, {NESTED: "../CLAUDE.md"}), NESTED),
+    "root-to-local": (_layout(_OWN, {ROOT_MD: LOCAL}), ROOT_MD),
+    "nested-to-local": (_layout(_OWN, {NESTED: "../CLAUDE.local.md"}), NESTED),
+    "root-to-another-file": (_layout(_SHARED, {ROOT_MD: "docs/ai.md"}), ROOT_MD),
+    "root-to-absent-agents": (_layout(links={ROOT_MD: "AGENTS.md"}), ROOT_MD),
+    "root-to-agents-which-is-a-link": (_layout(_SHARED, {"AGENTS.md": "docs/ai.md",
+                                                         ROOT_MD: "AGENTS.md"}), ROOT_MD),
+    "linked-folder": (_layout(_CFG, {".claude": "cfg"}), NESTED),
+    "linked-folder-and-root": (_layout({**_CFG, **_ROOT}, {".claude": "cfg"}), NESTED),
+    "linked-folder-root-links-in": (_layout(_CFG, {".claude": "cfg", ROOT_MD: NESTED}), ROOT_MD),
+    "linked-folder-is-the-root": (_layout(_ROOT, {".claude": "."}), NESTED),
+    "hard-root-nested": (_layout(_ROOT, hard=[(ROOT_MD, NESTED)]), NESTED),
+    "hard-root-local": (_layout({ROOT_MD: f"{PRIVATE}\n"}, hard=[(ROOT_MD, LOCAL)]), LOCAL),
+    "hard-nested-local": (_layout(_OWN, hard=[(LOCAL, NESTED)]), LOCAL),
+    "hard-root-agents": (_layout(_AGENTS, hard=[("AGENTS.md", ROOT_MD)]), ROOT_MD),
+    "hard-nested-agents": (_layout(_AGENTS, hard=[("AGENTS.md", NESTED)]), NESTED),
+    "local-to-root": (_layout(_ROOT, {LOCAL: ROOT_MD}), LOCAL),
+    "local-to-nested": (_layout(_NEST, {LOCAL: NESTED}), LOCAL),
+    "local-through-the-root-link": (_layout(_AGENTS, {ROOT_MD: "AGENTS.md",
+                                                      LOCAL: ROOT_MD}), LOCAL),
+    "nested-through-the-root-link": (_layout(_AGENTS, {ROOT_MD: "AGENTS.md",
+                                                       NESTED: "../CLAUDE.md"}), NESTED),
+}
+
+ACCEPTED = {
+    "plain-files": _layout({**_ROOT, **_NEST, **_OWN, **_AGENTS}),
+    "root-link-to-agents": _layout(_AGENTS, {ROOT_MD: "AGENTS.md"}),
+    "local-link-to-agents": _layout({**_ROOT, **_AGENTS}, {LOCAL: "AGENTS.md"}),
+    "local-link-to-a-kept-file": _layout({NESTED: "shared-nested\n@../AGENTS.md\n"},
+                                         {LOCAL: NESTED}),
+    "hard-link-outside-the-names": _layout(_ROOT, hard=[(ROOT_MD, "docs/copy.md")]),
+    "hard-local-agents": _layout({**_ROOT, **_OWN}, hard=[(LOCAL, "AGENTS.md")]),
+    "linked-folder-without-a-claude-md": _layout({**_ROOT, "cfg/x.md": "x\n"},
+                                                 {".claude": "cfg"}),
+}
+FLAGS = [(), ("--force",), ("--dry-run",), ("--force", "--dry-run")]
+FLAG_IDS = ["plain", "force", "dry-run", "force-dry-run"]
+
+
+def build(target: Path, layout) -> None:
+    files, links, hard = layout
+    for rel, text in files.items():
+        put(target, rel, text)
+    for rel, to in links.items():
+        link(target / rel, to)
+    for old, new in hard:
+        (target / new).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(target / old, target / new)
+        except OSError:
+            pytest.skip("no hard links here")
+
+
+@pytest.mark.parametrize("extra", FLAGS, ids=FLAG_IDS)
+@pytest.mark.parametrize("name", REFUSED)
+def test_a_linked_layout_is_refused_and_nothing_changes(target, capsys, name, extra):
+    layout, named = REFUSED[name]
+    build(target, layout)
+    before = snapshot(target)
+    assert install(target, *extra) == 2
+    out, err = capsys.readouterr()
+    assert named in err and "nothing was written or removed" in err and "By hand: " in err
+    assert str(target.resolve()) in err
+    assert PRIVATE not in out + err
+    assert snapshot(target) == before
+
+
+@pytest.mark.parametrize("extra", FLAGS, ids=FLAG_IDS)
+@pytest.mark.parametrize("name", [*REFUSED, *ACCEPTED])
+def test_no_shared_text_is_lost_and_no_private_text_is_exposed(target, capsys, name, extra):
+    build(target, REFUSED[name][0] if name in REFUSED else ACCEPTED[name])
+    loaded = []  # (marker, the file that holds it) of what Claude Code loads as shared
+    for rel in (ROOT_MD, NESTED, "AGENTS.md"):
+        if (target / rel).is_file():
+            for word in re.findall(r"shared-\w+", (target / rel).read_text(encoding="utf-8")):
+                loaded.append((word, Path(os.path.realpath(target / rel))))
+    agents = target / "AGENTS.md"
+    exposed = agents.is_file() and PRIVATE.encode() in agents.read_bytes()
+    before = snapshot(target)
+    install(target, *extra)
+    out, err = capsys.readouterr()
+    assert PRIVATE not in out + err
+    assert exposed or not agents.is_file() or PRIVATE.encode() not in agents.read_bytes()
+    if snapshot(target) == before:
+        return
+    for word, home in loaded:
+        assert any(p.is_file() and word.encode() in p.read_bytes() for p in (agents, home)), word
+
+
+@pytest.mark.parametrize("extra", FLAGS, ids=FLAG_IDS)
+@pytest.mark.parametrize("name", ACCEPTED)
+def test_an_unambiguous_layout_is_not_refused(target, name, extra):
+    build(target, ACCEPTED[name])
+    assert install(target, *extra) in ((0,) if "--force" in extra else (0, 1))
+
+
+def test_doctor_does_not_suggest_force_where_force_refuses(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    put(target, ROOT_MD, "root text\n")
+    put(target, NESTED, "see @rules/a.md\n")
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "migrate by hand: " in out and "the installer does not migrate it: " in out
+    assert "claude --force" not in out and "to migrate it\n" not in out
+    (target / NESTED).unlink()
+    link(target / NESTED, "../CLAUDE.md")
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert ".claude/CLAUDE.md is a link to ../CLAUDE.md" in out and "claude --force" not in out
+
+
+def test_the_relative_import_refusal_names_backticks(target, capsys):
+    put(target, NESTED, "ask @someone\n")
+    assert install(target, "--force") == 1
+    assert "put in backticks" in capsys.readouterr().err
+    put(target, NESTED, "ask `@someone`\n")
     assert install(target, "--force") == 0
-    assert not os.path.lexists(target / ROOT_MD)
-    assert mine.read_bytes() == b"private-words\n"
-    assert "private-words" not in (target / "AGENTS.md").read_text(encoding="utf-8")
 
 
-def test_a_link_to_another_file_moves_its_text_and_keeps_that_file(target):
-    doc = put(target, "docs/rules.md", "doc rules\n")
-    link(target / ROOT_MD, "docs/rules.md")
+def test_an_import_line_inside_a_fence_moves_with_the_text(target):
+    text = "How to import:\n```\n@AGENTS.md\n```\n~~~\n@./AGENTS.md\n~~~"
+    put(target, ROOT_MD, f"@AGENTS.md\n{text}\n")
     assert install(target) == 1
     assert install(target, "--force") == 0
-    assert not os.path.lexists(target / ROOT_MD) and doc.read_bytes() == b"doc rules\n"
-    assert (target / "AGENTS.md").read_text(encoding="utf-8").startswith("doc rules\n")
+    assert (target / "AGENTS.md").read_text(encoding="utf-8") == f"{text}\n\n{BLOCK}"
 
 
 @pytest.mark.parametrize("extra", [(), ("--force",), ("--dry-run",)],
@@ -334,7 +465,8 @@ def test_what_resolves_outside_the_repository_is_refused(target, tmp_path, capsy
             put(target, ROOT_MD, "@AGENTS.md\n")
     before, outside = snapshot(target), snapshot(away)
     assert install(target, "--force") == 2
-    assert "resolves outside the repository" in capsys.readouterr().err
+    err = capsys.readouterr().err  # a linked name is refused as a link, saying where to
+    assert ("resolves outside the repository" if rel == "AGENTS.md" else str(away)) in err
     assert snapshot(target) == before and snapshot(away) == outside
 
 

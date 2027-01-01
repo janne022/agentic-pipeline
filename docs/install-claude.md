@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 528e9043235e src/agentic_pipeline/install_claude.py
-fingerprint: sha256:28d158f57408bd17b66439753872690e5254b0a7a1406b12351f6a09a09b524e
+  - 7ea376433874 src/agentic_pipeline/install_claude.py
+fingerprint: sha256:897acb711a98e03d5f74b31b03b4491457011c1128935e0a2578745ffbbfea27
 ---
 
 # Install the Claude Code mode on another repo
@@ -81,22 +81,34 @@ that `AGENTS.md` already holds as a paragraph of its own is not moved again, so
 running the install again after a failure is safe. `--dry-run` lists what would
 be removed.
 
-Links:
+A line `@AGENTS.md` inside a code fence is text, not the import, and moves with the
+rest. A plain `@mention` that is no import can be put in backticks.
 
-- a `CLAUDE.md` that is a link to `AGENTS.md`, to `CLAUDE.local.md` or to the
-  other `CLAUDE.md` is only unlinked; what it names is not touched (a
-  `.claude/CLAUDE.md` that leads to `AGENTS.md` is left alone);
-- a link to another file of the repository is treated as a file with that
-  content: the link is removed, never its target;
-- the install stops with exit 2, and writes and removes nothing, when
-  `AGENTS.md` is a link to a file named `CLAUDE.md` or `CLAUDE.local.md`, when
-  there is something to migrate and it or `AGENTS.md` resolves outside the
-  repository, or when a root `CLAUDE.md` link leads nowhere.
+Links and second names. One linked `CLAUDE.md` is migrated: a root one that is a
+symlink leading to the root `AGENTS.md`, a regular file; it is unlinked. A
+`.claude/CLAUDE.md` that leads to the root `AGENTS.md` is left alone. Otherwise,
+when there is something to migrate, the install stops with exit 2, also with
+`--force`, and writes and removes nothing, if:
+
+- `CLAUDE.md` or `.claude/CLAUDE.md` is a symlink, or `.claude/CLAUDE.md` is
+  reached through a linked `.claude` folder;
+- one of the two is the same file (a hard link) as the other, as
+  `CLAUDE.local.md` or as `AGENTS.md`;
+- `CLAUDE.local.md` or `.claude/CLAUDE.md` is a link that leads through a file
+  the install would remove.
+
+The message names the link, where it leads and what to do by hand. A hard link to
+any other name is an ordinary file. The install also stops when `AGENTS.md` is a
+link to a file named `CLAUDE.md` or `CLAUDE.local.md`, or resolves outside the
+repository while there is something to migrate.
 
 `apipe install doctor` reports any root `CLAUDE.md`, and a `.claude/CLAUDE.md` or
-`CLAUDE.local.md` that does not import the root `AGENTS.md`. `apipe docs agents`
-creates no `CLAUDE.md`; without a root one, its `--write` and `--check` report
-such a file as a problem and do not edit it (`--write` then writes nothing).
+`CLAUDE.local.md` that does not import the root `AGENTS.md`; where `--force`
+would not migrate, it says what to do by hand. `apipe docs agents` creates no
+`CLAUDE.md`. Without a root one, `--write` and `--check` report a
+`.claude/CLAUDE.md` that does not import `AGENTS.md` as a problem (`--write` then
+writes nothing). For `CLAUDE.local.md`, one developer's private file, they only
+print a warning or note. Neither file is edited.
 
 ## APIPE_HOME
 
