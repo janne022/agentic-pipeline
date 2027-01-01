@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -90,7 +91,7 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert (target / ".apipe" / "pipeline" / "run_gate.py").is_file()
     assert (target / ".apipe" / "pipeline.yaml.proposed").is_file()
     assert not (target / ".apipe" / "pipeline.yaml").exists()
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()  # Claude Code reads AGENTS.md itself
     md = (target / "AGENTS.md").read_text()
     assert install_claude.rules_block() in md
     assert install_claude.BLOCK_BEGIN in md and install_claude.BLOCK_END in md
@@ -254,12 +255,12 @@ def test_clean_install_doctor_has_no_agents_or_claude_findings(target, capsys):
 def test_claude_md_holding_only_old_block_migrates_without_force(target, capsys):
     (target / "CLAUDE.md").write_text(install_claude.rules_block())
     assert install(target) == 0
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()
     assert install_claude.rules_block() in (target / "AGENTS.md").read_text()
     capsys.readouterr()
     assert install(target) == 0
     out = capsys.readouterr().out
-    assert "unchanged AGENTS.md" in out and "unchanged CLAUDE.md" in out
+    assert "unchanged AGENTS.md" in out and "CLAUDE.md" not in out
 
 
 def test_claude_md_with_user_text_conflicts_then_force_moves_it(target, capsys):
@@ -271,7 +272,7 @@ def test_claude_md_with_user_text_conflicts_then_force_moves_it(target, capsys):
     assert not (target / ".claude").exists()
     assert (target / "AGENTS.md").read_text() == "existing\n"
     assert install(target, "--force") == 0
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()
     text = (target / "AGENTS.md").read_text()
     assert text.startswith("existing\n\n# Mine\n\nkeep this\n\n" + install_claude.BLOCK_BEGIN)
     assert text.count(install_claude.BLOCK_BEGIN) == 1
@@ -283,7 +284,7 @@ def test_doctor_flags_claude_md_with_extra_text(target, capsys):
     commit_manifest(target)
     (target / "CLAUDE.md").write_text("@AGENTS.md\nextra\n")
     assert doctor(target) == 1
-    assert "CLAUDE.md is not exactly @AGENTS.md" in capsys.readouterr().out
+    assert "CLAUDE.md: Claude Code reads AGENTS.md itself" in capsys.readouterr().out
 
 
 def test_unreadable_files_exit_2(target, capsys):
@@ -661,6 +662,76 @@ def test_doctor_flags_hook_command_that_differs_from_installed_form(target, caps
     path.write_text(path.read_text().replace("-P -m", "-P -W error -m"))
     assert doctor(target) == 1
     assert "differs from the installed form" in capsys.readouterr().out
+
+
+def _write_hook(target: Path, **changes: object) -> Path:
+    """Change the installed guard hook (`command`, `timeout`)."""
+    path = target / ".claude" / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings["hooks"]["PreToolUse"][0]["hooks"][0].update(changes)
+    path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    return path
+
+
+def _installed_command(path: Path) -> str:
+    return json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def test_previous_hook_command_is_the_old_text():
+    command = install_claude.previous_hook_command()
+    assert "APIPE_HOME not set to a agentic-pipeline checkout; blocking" in command
+    assert command != install_claude.hook_command("checkout")
+    assert command.endswith(guard_hook.FAIL_CLOSED_TAIL)
+    # The whole text: it also uses `_HOME_TEST`, and an edit there would silently stop
+    # older installs from being recognised.
+    digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
+    assert digest == "eb283ea1312afb86856a957927bf54c202010274ff00886f92a64af8cdfcf80c"  # g0:allow:secrets checksum of a frozen hook command #876
+
+
+def test_doctor_reports_the_previous_hook_command_as_older_and_install_updates_it(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = _write_hook(target, command=install_claude.previous_hook_command())
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "guard hook command is an older version" in out
+    assert "run `apipe install claude` outside the session" in out
+    assert "old absolute-path form" not in out
+    assert "differs from the installed form" not in out
+    assert install(target) == 0
+    assert _installed_command(path) == install_claude.hook_command("checkout")
+    assert doctor(target) == 0
+
+
+def test_previous_hook_command_in_a_changed_entry_is_not_overwritten(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = _write_hook(target, command=install_claude.previous_hook_command(), timeout=5)
+    before = path.read_bytes()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "re-run with --force" in capsys.readouterr().out
+    assert install(target) == 1
+    assert path.read_bytes() == before
+    assert install(target, "--force") == 0
+    assert _installed_command(path) == install_claude.hook_command("checkout")
+
+
+def test_a_hand_changed_previous_hook_command_stays_the_users(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    changed = install_claude.previous_hook_command().replace("-P -m", "-P -W error -m")
+    path = _write_hook(target, command=changed)
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "older version" not in out
+    assert "re-run with --force unless the change is yours" in out
+    assert install(target) == 1
+    assert _installed_command(path) == changed
+    assert install(target, "--force") == 0
+    assert _installed_command(path) == install_claude.hook_command("checkout")
 
 
 def _run_write_hook(target: Path, tool: str, tool_input: dict):
