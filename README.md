@@ -1221,6 +1221,15 @@ the requested head, does the feature go back to `QA_APPROVED`; merging again
 needs a new idempotency key and passes every check again. A merged PR is
 refused: use `verify-landing`.
 
+`verify-landing` takes a `MERGING` feature and, since #855, a `QA_APPROVED` one
+whose pull request was merged by hand. Both need the merged PR of the recorded
+number, at exactly the recorded head, its landing commit on the target branch
+and the head's content there on every changed path. For `QA_APPROVED` the
+approval must also still stand for the current head and contract
+(`landing_approval_not_current` otherwise). The record says
+`submitted_by_controller: false` and the `merged_by` login GitHub names, if any.
+It does not run beside `submit-release` or `resolve-unmerged` of the feature.
+
 #### `apipe run` merging on its own
 
 With `release.auto_merge: true` as well (#829), `apipe run` calls `submit_release`
@@ -1328,7 +1337,7 @@ on the result of merging it into a newer default branch; and GitHub can dispatch
 the workflow only once its file is on the default branch (and on the pull
 request's branch), so until then nothing is merged.
 
-A merge by hand (`submit-release`, `merge-exec`) reads neither `full_suite`,
+A merge command run by hand (`submit-release`, `merge-exec`) reads neither `full_suite`,
 `owner_paths` nor
 the gate commands, but #829 changed two things for it too. The fixed list above
 is longer than before: `.apipe/pipeline/`, `.claude/hooks/`, `.claude/agents/`,
@@ -1336,15 +1345,23 @@ is longer than before: `.apipe/pipeline/`, `.claude/hooks/`, `.claude/agents/`,
 refused without the owner's approval, and the old name of a renamed file counts.
 `merge-exec` takes that approval (`--workflows-change-approved`);
 `controller submit-release` has no way to pass it, so such a change is merged
-with `merge-exec`. The controller cannot yet record a merge made by hand, on
-GitHub or with `merge-exec`: `verify-landing` refuses a feature that is not
-`MERGING` (`landing_not_submitted`), only `submit_release` sets that state, and
-the feature stays `QA_APPROVED` until
-[#855](https://github.com/janne022/agentic-pipeline/issues/855). The same paths also
+with `merge-exec`, or on GitHub; the next `apipe run` records it (below). The same paths also
 get no CI evidence: every gate runs locally for them. Not covered by the default:
 skill folders elsewhere than listed, files that `CLAUDE.md` or `AGENTS.md`
 imports or links to, and other Unicode forms or trailing dots that a file system treats as
 the same name.
+
+A merge you make yourself, on GitHub or with `merge-exec`, is recorded by the
+next `apipe run` of the feature (#855), also with automatic merge off or
+`--no-merge`: at `QA_APPROVED` it first reads the recorded pull request once, by
+number. Merged at the approved head: it verifies the landing against
+`repo.default_branch` (without one, the PR's base) and ends with `merged` and a
+note. Merged at another head, closed without a merge, an approval that no longer
+stands or a landing that is not verified stops the run and records nothing. A
+landing is not verified when another pull request of the same merge batch changed
+one of the same files, for example; the feature then stays `QA_APPROVED`. The
+controller has no trusted completion of a predecessor, so a feature with feature
+dependencies stays held either way.
 
 A merge whose outcome is not known is never repeated. The next `apipe run` only
 reads the PR: merged, it verifies the landing; otherwise it stops with the

@@ -16,8 +16,8 @@ file_hashes:
   - 3c8bf75f4710 src/agentic_pipeline/analytics/index.py
   - 782532127472 src/agentic_pipeline/analytics/metrics.py
   - b64576f796c2 src/agentic_pipeline/analytics/query.py
-  - c2da7ae7d931 src/agentic_pipeline/analytics/readers.py
-fingerprint: sha256:1ddacfe8a57ccf436f1f6742ac8def87ab44ec517f0a9994a8a9fe57a587bc71
+  - d4ff528447a7 src/agentic_pipeline/analytics/readers.py
+fingerprint: sha256:3d2f61bb86153b4af9df6f4e762b9877aa420e32fe42697283866494ecb8be64
 ---
 
 # apipe analytics
@@ -90,7 +90,7 @@ One record per recorded thing. `show` prints it, `export` writes all of them.
 | `attribution` | who placed it: `reviewer`, `person` or `derived` |
 | `unit` | the sample: the PR, else the feature |
 | `duplicate_of` | the finding a possible duplicate may repeat, else empty |
-| `seconds`, `timed` | for an entry into a station whose exit is also recorded |
+| `seconds`, `timed` | for an entry into a station whose exit is also recorded; a landing of a merge made by hand (`submitted_by_controller: false`) times no release |
 
 Links are typed and directed (`belongs-to`, `found-in`, `repaired-by`,
 `followed-by`) and come only from recorded facts: the same feature, milestone,

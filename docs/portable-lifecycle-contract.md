@@ -12,14 +12,14 @@ covers:
   - src/agentic_pipeline/_controller_verification.py
   - src/agentic_pipeline/process_supervisor.py
 file_hashes:
-  - 3ce30d7a3a24 src/agentic_pipeline/_controller_base.py
+  - 637d757641a1 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 81c89bab666b src/agentic_pipeline/_controller_dispatch.py
-  - cf9d50e7f069 src/agentic_pipeline/_controller_release.py
+  - aad6bd9e79f8 src/agentic_pipeline/_controller_release.py
   - cd147346cc09 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - 2dc4b76786b3 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:71bafb82610c3ecb07797412b8401eeb1b6c183020a89aeb8b473febfce030b4
+fingerprint: sha256:6a0f56f404b763b4131838d45d0fff2d48adc8cb3ba001d0475fe741e06d7d70
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -669,6 +669,17 @@ run. No automatic reset of review history or inferred successful cleanup.
 - `verify_landing` reads the merged GitHub PR and target branch independently
   of the local worktree, checks commit ancestry and the changed paths' content
   and deletions, and fences the result against a changed controller revision.
+  It takes a `MERGING` feature and, for a merge made by hand (#855), a
+  `QA_APPROVED` one; no other state. From `QA_APPROVED` the final QA receipt
+  (`mergeprovenance.controller_receipt`, below) and the conditions of
+  `evaluate_release` must still hold for the current head and contract, checked
+  again in the writing transaction (`landing_approval_not_current`; a worktree
+  hold alone does not refuse). `LANDING_VERIFIED` then records
+  `submitted_by_controller: false` and `merged_by` (the login GitHub names, or
+  null) and no merge decision; from `MERGING` it records
+  `submitted_by_controller: true`. Records written before #855 carry neither.
+  So `LANDED_VERIFIED` does not imply a `RELEASE_MERGE_REQUESTED` event. It
+  holds the release lock of `submit_release` and `resolve_unmerged`.
   Its readback is a point-in-time observation and only supports GitHub; it does
   not establish that the earlier CI or review evidence was authenticated.
   The requested target branch must match the merged PR, but is not yet bound to
@@ -728,6 +739,13 @@ run. No automatic reset of review history or inferred successful cleanup.
   against the base the request pinned, and otherwise stops with the
   `resolve-unmerged` command. GitHub has no expected-base precondition, so a PR
   retargeted during the merge command lands elsewhere and stays `MERGING`.
+- `apipe run` and a merge made by hand (#855). At `QA_APPROVED`, before the merge
+  decision and also with automatic merge off or `--no-merge`, the belt reads the
+  recorded pull request once by number. Merged at the approved head: it calls
+  `verify_landing` against the default branch of the controller root's manifest
+  (without one, the PR's base). Merged at another head, closed without a merge,
+  or a refused `verify_landing`: a stop that records nothing. Open or
+  unreadable: the merge decision as before.
 - The current active-lease check validates an ID and expiry, but does not
   authenticate the calling process; feature state exposes active lease IDs,
   and the CLI accepts worker and run identifiers from the caller. A portable
@@ -919,7 +937,7 @@ rules above.
 | `CI_WAIT` | `ACTIVE`, `CI_WAIT`, `QA_READY`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED` |
 | `QA_READY` | `ACTIVE`, `CI_WAIT`, `QA_DEFECTS`, `QA_APPROVED`, `PAUSED`, `BLOCKED_EXTERNAL` |
 | `QA_DEFECTS` | `ACTIVE`, `CI_WAIT`, `QA_READY`, `PAUSED`, `BLOCKED_EXTERNAL`, `CANCELLED` |
-| `QA_APPROVED` | `ACTIVE`, `CI_WAIT`, `MERGE_READY`, `PAUSED`, `BLOCKED_EXTERNAL` |
+| `QA_APPROVED` | `ACTIVE`, `CI_WAIT`, `MERGE_READY`, `LANDED_VERIFIED`, `PAUSED`, `BLOCKED_EXTERNAL` |
 | `MERGE_READY` | `ACTIVE`, `CI_WAIT`, `MERGING`, `PAUSED`, `BLOCKED_EXTERNAL` |
 | `MERGING` | `ACTIVE`, `MERGE_RETRY`, `LANDED_VERIFIED`, `BLOCKED_EXTERNAL` |
 | `MERGE_RETRY` | `ACTIVE`, `CI_WAIT`, `MERGING`, `BLOCKED_EXTERNAL` |

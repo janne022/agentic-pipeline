@@ -116,4 +116,7 @@ def verify_github_landing(repo: str, number: int, head: str, landing: str, branc
         raise mergeauth.SourceError("expected deletion remains on target")
     if target_tip() != tip or pull_snapshot() != pr:
         raise mergeauth.SourceError("target branch or PR changed during readback")
-    return {"target_tip": tip, "changed_paths_checked": len(paths)}
+    merger = pr.get("merged_by")
+    login = merger.get("login") if isinstance(merger, dict) else None
+    return {"target_tip": tip, "changed_paths_checked": len(paths),
+            **({"merged_by": login} if isinstance(login, str) and login else {})}

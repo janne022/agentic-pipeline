@@ -871,7 +871,7 @@ def test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_veri
 
     with pytest.raises(ControllerError) as early:
         ctrl.verify_landing("feat-landing", landing_sha="f" * 40, idempotency_key="too-early")
-    assert early.value.code == "landing_not_submitted"
+    assert early.value.code == "landing_approval_not_current"  # #855: QA_APPROVED, but no review is recorded
 
     # Shadow release cannot invoke a provider, even for an eligible feature.
     provider_calls = []

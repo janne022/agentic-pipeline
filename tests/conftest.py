@@ -14,7 +14,7 @@ import pytest
 import listen_guard
 import merge_guard
 import tree_audit
-from agentic_pipeline import _controller_core, _controller_release
+from agentic_pipeline import _controller_core, _controller_release, gh_run, mergeauth
 from agentic_pipeline import graph_view as _graph_view
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -191,6 +191,26 @@ def _no_real_merge():
     yield
     if reached := merge_guard.drain():
         pytest.fail("reached a real merge:\n" + "\n".join(reached), pytrace=False)
+
+
+# --- No test reads a real pull request from the belt (#855) ------------------
+#
+# ``apipe run`` reads the feature's pull request at QA_APPROVED, and many belt rigs have no fake GitHub. Without one
+# the read fails, which the belt answers as it did before; a test that fakes ``gh_run.run`` gets the real read.
+
+
+@pytest.fixture(scope="session", autouse=True)  # session: module fixtures run the belt too
+def _no_real_pr_read():
+    real_run, read = gh_run.run, mergeauth.pr_merge_state
+
+    def only_with_a_fake_gh(repo, number):
+        if gh_run.run is real_run:
+            raise mergeauth.SourceError("no fake GitHub in this test")
+        return read(repo, number)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mergeauth, "pr_merge_state", only_with_a_fake_gh)
+        yield
 
 
 # --- No test reads this checkout's release: setting (#829) --------------------
