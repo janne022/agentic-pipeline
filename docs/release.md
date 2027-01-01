@@ -32,7 +32,9 @@ gate), so it is not produced by `apipe ci-template`.
    if the branch, tree or version is wrong or the tag exists, creates the
    annotated tag `v<version>`, and prints the command that pushes it.
 4. Push the tag: `git push origin refs/tags/v<version>`.
-5. The workflow publishes the release with `dist/*` and `SHA256SUMS`.
+5. The workflow publishes the release with `dist/*` and `SHA256SUMS`. It
+   publishes generated notes, so afterwards set the patch notes with
+   `gh release edit v<version> --notes-file docs/releases/v<version>.md`.
 
 ## What the workflow verifies
 
