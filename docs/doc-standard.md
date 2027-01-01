@@ -9,9 +9,9 @@ covers:
   - docs/_template.md
 file_hashes:
   - 29481a7bf71f docs/_template.md
-  - 4684ba75cfa1 scripts/doc-stale.py
+  - fd077b08fe1d scripts/doc-stale.py
   - fe59e847b53b tests/test_doc_stale.py
-fingerprint: sha256:e00d8cc4e9d7dc78bac96ea368370313fbf6cacf0054d08d6babe86b6846a802
+fingerprint: sha256:d13b8f3ecbaea74669145520c391ff44cffe7b1426896c2066fd6e08dddbb6a5
 ---
 
 # Feature documentation standard
@@ -76,6 +76,7 @@ fingerprint: sha256:dda39c5e7dcffb1d34c6c522def1636ab7f281abec520bf92dd3827f12a2
 scripts/doc-stale.py docs                 # check: ok / STALE / UNPINNED / BROKEN / NOFILES / template
 scripts/doc-stale.py docs/<name>.md --stamp  # re-fingerprint a doc you just read
 scripts/doc-stale.py docs --json          # for tooling
+scripts/doc-stale.py --settle             # during a merge: stamp conflicts
 ```
 
 Exit code is 1 if anything is not `ok`, `template` or `exempt`, so it runs as a gate.
@@ -83,6 +84,11 @@ A failure names the document, the changed or missing files and a `next:` step: w
 fix, then "correct the text first, then stamp" with the command. A path that is neither a directory nor a `.md` file is an error, and so is a
 directory with no `.md` file under it. `--stamp` skips the template and the exempt
 records, and refuses a doc with no `covers:` or with a covered file that does not exist.
+
+`--settle` works on a merge in progress. A document whose conflict is only in its stamp lines
+(`file_hashes:`, `fingerprint:`), and that was `ok` in both parents, is stamped again from the
+merged tree; so is one that a merge without conflicts left `STALE`. Every other conflict stays and
+is named. The merge queue uses it (`docs/merge-queue.md`). It changes nothing in the check.
 
 | state | meaning |
 |---|---|

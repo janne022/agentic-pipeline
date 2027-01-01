@@ -37,6 +37,12 @@ Statuses:
     template not a doc: the file named `_template.md`. Never checked, never stamped.
 
 Exit 1 if anything is not `ok`, so it is a gate. --json for machines.
+
+`--settle` (#867) is for a merge in progress: a document whose conflict is only in its
+stamp lines (`file_hashes:` and `fingerprint:`), and that was `ok` in BOTH parents, is
+stamped again from the merged tree; so is one that a clean merge left STALE. Each side
+had checked its own change against the text. Every other conflict stays and is named.
+Exit 0 with nothing left in conflict, 1 otherwise, 2 without a merge in progress.
 """
 
 import argparse
@@ -44,7 +50,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 FM_KEYS = ("doc_id", "kind", "covers", "fingerprint", "status", "supersedes",
            "scope", "decided_by", "decided_at", "title")
@@ -80,27 +88,38 @@ def split_frontmatter(text):
     return fm, body
 
 
-def fingerprint(paths, root="."):
+def _disk(root):
+    """Reads a covered file from the work tree; None when it is not a file there."""
+    def read(p):
+        full = os.path.join(root, p)
+        if not os.path.isfile(full):
+            return None
+        with open(full, "rb") as fh:
+            return fh.read()
+    return read
+
+
+def fingerprint(paths, root=".", read=None):
     """sha256 over sorted (relpath, content) of every existing covered file.
 
     Missing files are RECORDED, not skipped: a deleted file must change the
     fingerprint, otherwise deleting the code leaves the doc looking fresh.
     """
+    read = read or _disk(root)
     h = hashlib.sha256()
     for p in sorted(paths):
-        full = os.path.join(root, p)
+        data = read(p)
         h.update(p.encode())
-        if os.path.isfile(full):
-            with open(full, "rb") as fh:
-                # LF-normalised. There is no .gitattributes here, so a CRLF checkout
-                # (core.autocrlf=true) rewrites every covered file without changing what
-                # anyone wrote; hashing the raw bytes then reports STALE on a machine
-                # that edited nothing. Measured 2026-09-28: the rewrite flipped
-                # 95276a9d... -> fe8feda0...  Normalising keeps "computable from a clean
-                # checkout" true on both checkouts.
-                h.update(hashlib.sha256(fh.read().replace(b"\r\n", b"\n")).digest())
-        else:
+        if data is None:
             h.update(b"\0MISSING")
+        else:
+            # LF-normalised. There is no .gitattributes here, so a CRLF checkout
+            # (core.autocrlf=true) rewrites every covered file without changing what
+            # anyone wrote; hashing the raw bytes then reports STALE on a machine
+            # that edited nothing. Measured 2026-09-28: the rewrite flipped
+            # 95276a9d... -> fe8feda0...  Normalising keeps "computable from a clean
+            # checkout" true on both checkouts.
+            h.update(hashlib.sha256(data.replace(b"\r\n", b"\n")).digest())
     return "sha256:" + h.hexdigest()
 
 
@@ -236,6 +255,153 @@ def stamp(path, root="."):
     return value, None
 
 
+# -- settling a merge (#867) --------------------------------------------------
+
+_STAMP_ITEM = re.compile(r"\s*- [0-9a-f]{12} \S.*")
+_STAMP_LINE = re.compile(r"fingerprint: sha256:[0-9a-f]{64}")
+_REGULAR = ("100644", "100755")
+
+
+def strip_stamps(text):
+    """`text` without the lines `stamp` writes in its front matter. Only their exact
+    shapes are removed, so nothing else can hide in them."""
+    m = re.match(r"^(---\r?\n)(.*?)(\r?\n---\r?\n?)", text, re.S)
+    if not m:
+        return text
+    lines, skipping = [], False
+    for line in m.group(2).splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if skipping and _STAMP_ITEM.fullmatch(bare):
+            continue
+        skipping = bare == "file_hashes:"
+        if not skipping and not _STAMP_LINE.fullmatch(bare):
+            lines.append(line)
+    return text[:m.start(2)] + "".join(lines).rstrip("\r\n") + text[m.end(2):]
+
+
+def _git(root, *args, ok=(0,)):
+    done = subprocess.run(["git", "-c", f"core.hooksPath={os.devnull}", "--literal-pathspecs", *args],
+                          cwd=root, capture_output=True, check=False)
+    if done.returncode not in ok:
+        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.decode(errors='replace').strip()}")
+    return done
+
+
+def blob(root, rev, path):
+    """The bytes of the regular file `path` in the tree of `rev`, or None."""
+    # exit 128: a path outside the repository
+    for row in _git(root, "ls-tree", "-z", rev, "--", path, ok=(0, 128)).stdout.split(b"\0"):
+        meta, _, name = row.partition(b"\t")
+        if name == os.fsencode(path) and meta.split()[0].decode() in _REGULAR:
+            return _git(root, "cat-file", "blob", meta.split()[2].decode()).stdout
+    return None
+
+
+def ok_at(root, rev, path):
+    """Was the document `path` `ok` in the tree of `rev`? Read from git, not the work tree."""
+    data = blob(root, rev, path)
+    if data is None:
+        return False
+    fm, _ = split_frontmatter(data.decode("utf-8", errors="replace"))
+    covers = _covers(fm)
+    contents = {c: blob(root, rev, c) for c in covers}
+    if not covers or any(v is None for v in contents.values()):
+        return False
+    return fm.get("fingerprint") == fingerprint(covers, read=contents.get)
+
+
+def merge_stripped(root, base, ours, theirs):
+    """The three-way merge of three document texts without their stamps; None on a conflict."""
+    with tempfile.TemporaryDirectory() as folder:
+        names = []
+        for name, text in (("ours", ours), ("base", base), ("theirs", theirs)):
+            names.append(os.path.join(folder, name))
+            with open(names[-1], "wb") as fh:
+                fh.write(strip_stamps(text).encode("utf-8", "surrogateescape"))
+        done = _git(root, "merge-file", "-p", *names, ok=range(128))
+    return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
+
+
+def _inside(root, path):
+    """A regular file of the work tree, reached through no link."""
+    top = os.path.realpath(root)
+    full = os.path.normpath(os.path.join(top, path))
+    return full.startswith(top + os.sep) and os.path.isfile(full) and os.path.realpath(full) == full
+
+
+def _conflict(root, path, stages):
+    """(merged text, None) for a document only its stamps keep in conflict, else (None, why)."""
+    if not path.endswith(".md"):
+        return None, "not a document"
+    if set(stages) != {"1", "2", "3"} or stages["2"][0] != stages["3"][0] or stages["2"][0] not in _REGULAR:
+        return None, "added, deleted or changed in kind on one side"
+    if not all(ok_at(root, rev, path) for rev in ("HEAD", "MERGE_HEAD")):
+        return None, "the document was not ok in both parents"
+    base, ours, theirs = (_git(root, "cat-file", "blob", stages[n][1]).stdout.decode("utf-8", "surrogateescape")
+                          for n in "123")
+    merged = merge_stripped(root, base, ours, theirs)
+    if merged is None:
+        a, b, c = (_covers(split_frontmatter(t)[0]) for t in (base, ours, theirs))
+        return None, ("`covers:` conflicts" if b != a and c != a and b != c else "conflict in the text")
+    return merged, None
+
+
+def settle(root=".", paths=("docs",)):
+    """Settle the merge in progress in `root`. Returns (stamped documents, {conflicted path: why})."""
+    if _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD", ok=(0, 1)).returncode:
+        raise RuntimeError(f"no merge in progress in {root}")
+    unmerged = {}
+    for row in _git(root, "ls-files", "-u", "-z").stdout.split(b"\0"):
+        if row:
+            meta, _, name = row.partition(b"\t")
+            mode, oid, stage = meta.decode().split()
+            unmerged.setdefault(os.fsdecode(name), {})[stage] = (mode, oid)
+    kept, texts = {}, {}
+    for path, stages in unmerged.items():
+        merged, why = _conflict(root, path, stages)
+        if why:
+            kept[path] = why
+        else:
+            texts[path] = merged
+    for path, text in texts.items():
+        if not _inside(root, path):
+            raise RuntimeError(f"{path} is not a regular file of the work tree")
+        with open(os.path.join(root, path), "wb") as fh:
+            fh.write(text.encode("utf-8", "surrogateescape"))
+    docs = set(texts)
+    for row in _git(root, "ls-files", "-s", "-z", "--", *paths).stdout.split(b"\0"):
+        meta, _, name = row.partition(b"\t")
+        path = os.fsdecode(name)
+        if row and path.endswith(".md") and path not in unmerged and meta.split()[0].decode() in _REGULAR \
+                and not _is_template(path):
+            docs.add(path)
+
+    def stampable(path):
+        covers = _covers(_read(os.path.join(root, path))[0])
+        return _inside(root, path) and bool(covers) and all(c not in kept and _inside(root, c) for c in covers)
+
+    stamped = set()
+    for _ in range(len(docs) + 1):  # a document may cover another one that is stamped here
+        changed = False
+        for path in sorted(docs):
+            state = check_doc(os.path.join(root, path), root)["state"]
+            if state != "ok" and (path in texts or state == "STALE") and stampable(path) \
+                    and (path in texts or all(ok_at(root, rev, path) for rev in ("HEAD", "MERGE_HEAD"))):
+                stamp(os.path.join(root, path), root)
+                stamped.add(path)
+                changed = True
+        if not changed:
+            break
+    for path in texts:
+        if path not in stamped or check_doc(os.path.join(root, path), root)["state"] != "ok":
+            _git(root, "checkout", "-m", "--", path)  # back to the conflict
+            kept[path] = "covers a file that is in conflict or not a file"
+            stamped.discard(path)
+    if stamped:
+        _git(root, "add", "--", *sorted(stamped))
+    return sorted(stamped), kept
+
+
 #: What to do about each failing state before stamping.
 _NEXT_STEP = {
     "STALE": "read it against the code",
@@ -249,9 +415,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("paths", nargs="*", default=["docs"])
     ap.add_argument("--stamp", action="store_true", help="recompute fingerprints")
+    ap.add_argument("--settle", action="store_true", help="settle the stamps of a merge in progress")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--root", default=".")
     a = ap.parse_args()
+
+    if a.settle:
+        try:
+            settled, kept = settle(a.root, a.paths)
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        for path in settled:
+            print(f"SETTLED {path}")
+        for path, why in sorted(kept.items()):
+            print(f"CONFLICT {path} -- {why}")
+        return 1 if kept else 0
 
     docs = []
     for raw in a.paths:

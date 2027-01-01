@@ -89,6 +89,8 @@ Core rules are in the "Pipeline rules" block below. Additions:
    may expand, review and comment on them when asked, but never plan or
    implement them until the owner removes the label. `apipe ticket new`
    refuses such an issue. `uv run apipe labels work` lists pickable issues.
+10. **Merge queue.** Guidance, not a rule: merge approved PRs in batches with
+    `tools/merge_queue.py` (`docs/merge-queue.md`).
 
 ## Tests
 
