@@ -132,7 +132,7 @@ def guard_directive(tool_name: str, tool_input: dict[str, Any], cwd: str) -> str
     os.environ.setdefault("HERMES_KANBAN_WORKSPACE", workspace_root(cwd))  # g0:allow:secrets #146 env var name, not a credential
     if tool_name in SHELL_TOOLS:
         directive = plugin._on_pre_tool_call(
-            "terminal", {"command": tool_input.get("command")}
+            "terminal", {"command": tool_input.get("command"), "cwd": cwd}
         )
     elif tool_name in WRITE_TOOLS:
         path = tool_input.get("file_path") or tool_input.get("notebook_path")

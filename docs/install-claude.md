@@ -11,11 +11,11 @@ covers:
   - src/agentic_pipeline/folder_links.py
 file_hashes:
   - 11f734076066 src/agentic_pipeline/folder_links.py
-  - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
+  - 1b7b8ea99f5d src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
-  - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 1d23e1031001 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:019f3efa6a568b58f363c6a330f375ba37ebfb36f2561532189a8e1b211e2143
+  - 63133f104931 src/agentic_pipeline/guard_plugin.py
+  - df19c7fe06bb src/agentic_pipeline/install_claude.py
+fingerprint: sha256:8d036989f94bfba01339074e74cb46d3b2c09276f54d294de34482ece34f6819
 ---
 
 # Install the Claude Code mode on another repo
@@ -517,6 +517,40 @@ the hook prints `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
 the normal permission flow is unchanged, and a failure of the nudge never
 blocks. `PIPELINE_GUARD_DISABLE=1` turns both off. It is a nudge, not a
 boundary: `bash -c` or a script evades it.
+
+## Issue relationships written as text (#892)
+
+Rule G-I refuses `gh issue create` and `gh issue edit` (also with `--repo`/`-R`,
+and behind the wrappers G-P reads) when the body states a relationship as text,
+which GitHub does not show as one. The message names the line and the flags:
+`--parent`, `--blocked-by`, `--blocking` for a new issue; `--parent`,
+`--add-sub-issue`, `--add-blocked-by`, `--add-blocking` for an existing one.
+
+Refused, in any case, at the start of a line (after list markers, quote marks,
+heading marks or emphasis) or of a sentence: `part of`, `parent`, `blocked by`,
+`depends on`, `blocks`, `blocking`, `needs` or `sub-issue of`, followed directly
+(a colon may stand between) by `#12`, `owner/repo#12` or a GitHub issue URL; and
+a checklist item that is only such a reference. Fenced code, inline code and
+text in double quotes are ignored. "found in #12", "fixed by #34", "see #5", a
+checklist item with text of its own, comments and pull requests are allowed.
+
+The body is read from `--body`/`-b`, from a `--body-file`/`-F` that is a regular
+UTF-8 file of at most 256 KiB (a relative path against the tool call's cwd and
+literal `cd`s in the command), and from a literal heredoc on `--body-file -`.
+
+It is a help, not a security boundary: it runs after every other rule and an
+error of its own allows the call. Accepted gaps:
+
+- a body with shell expansion (`"$BODY"`, `"$(cat <<'EOF' ...)"`, an unquoted
+  heredoc with `$` or a backtick), a pipe or `<` redirect into `--body-file -`,
+  and `--editor`, `--web`, `--recover`, `--template` or the prompts;
+- a `--body-file` that is missing, too large, or preceded in the same command
+  by anything that could have written it (a redirect, or a command other than
+  `cd`, `gh`, `echo`, `cat`, `grep` and a few more);
+- `bash -c`, `$(...)`, scripts, aliases, `gh api` and other tools;
+- a relationship in other words, on a list line under a heading (`## Blocked by`
+  then `- #12`), or a URL of a pull request;
+- without a cwd (the Hermes plugin gets none), relative body files are not read.
 
 ## The guard protects its own configuration
 

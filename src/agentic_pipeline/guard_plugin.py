@@ -35,6 +35,7 @@ _RULE_PROFILE_SKILL = "G-D"
 _RULE_WORKSPACE_ESCAPE = "G-B3"
 _RULE_EVIDENCE = "G-B4"
 _RULE_POLL = "G-P"
+_RULE_ISSUE_LINKS = "G-I"
 # Every rule id this plugin can emit, sorted. tests/test_guard_rule_ids.py keeps
 # it equal to the ids assigned to the _RULE_* constants (#335).
 RULE_IDS: tuple[str, ...] = (
@@ -45,6 +46,7 @@ RULE_IDS: tuple[str, ...] = (
     "G-C",
     "G-D",
     "G-E",
+    "G-I",
     "G-P",
     "G-Z",
 )
@@ -2901,6 +2903,310 @@ def _check_poll(command: str) -> dict[str, str] | None:
     return None
 
 
+# Issue relationships written as text (#892). A help, not a security boundary:
+# GitHub shows "Part of #12" in a body as no relationship, so `gh issue create`
+# and `gh issue edit` are refused with the flags that set one. Whatever cannot
+# be read (shell expansion, a missing, huge or generated body file, a command
+# that does not parse) is allowed, and so is every error of the rule itself.
+_ISSUE_REF = (
+    r"(?:(?:[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})?#\d+"
+    r"|https://github\.com/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/issues/\d+)"
+)
+# One list marker, quote mark, heading, checkbox, emphasis run or space; applied
+# repeatedly, so a long run of them costs linear time.
+_LINE_PREFIX_RE = re.compile(
+    r"\s+|>|[-+*](?=\s)|\d{1,9}[.)](?=\s)|#{1,6}(?=\s)|\[[ xX]?\](?=\s)|[*_~]+"
+)
+_SENTENCE_END_RE = re.compile(r"""[.!?]["')\]*_]*\s+[*_~]*""")
+_RELATION_RE = re.compile(
+    r"(?:part of|parent|blocked by|depends on|blocks|blocking|needs|sub-issue of)"
+    r"(?![\w-])[ \t:*_~]*[\[<]?" + _ISSUE_REF + r"(?![A-Za-z0-9-])",
+    re.IGNORECASE,
+)
+_BARE_REF_ITEM_RE = re.compile(
+    r"[ \t]*(?:>[ \t]*)*(?:[-+*]|\d{1,9}[.)])[ \t]+\[[ xX]?\][ \t]+[*_~]*\[?<?" + _ISSUE_REF
+    + r">?(?:\](?:\([^()\s]*\))?)?[*_~]*[ \t]*[.,;]?[ \t]*"
+)
+_FENCE_RE = re.compile(r"[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)")
+_BACKTICKS_RE = re.compile(r"`+")
+_QUOTED_RE = re.compile(r'"[^"]*"|“[^“”]*”')
+
+
+def _blank_code_spans(line: str) -> str:
+    """``line`` with each inline code span replaced by ``x``."""
+    runs = [(m.start(), m.end()) for m in _BACKTICKS_RE.finditer(line)]
+    by_length: dict[int, list[int]] = {}
+    for start, end in reversed(runs):
+        by_length.setdefault(end - start, []).append(start)  # popped in line order
+    kept: list[str] = []
+    done = 0
+    for start, end in runs:
+        later = by_length[end - start]
+        while later and later[-1] <= start:
+            later.pop()
+        if start < done or not later:
+            continue
+        kept.append(line[done:start] + "x")
+        done = later[-1] + (end - start)
+    return "".join(kept) + line[done:]
+
+
+def _relationship_line(body: str) -> str | None:
+    """The first line of an issue body that states a relationship as text, else ``None``."""
+    fence = ""
+    for line in body.splitlines():
+        marker = _FENCE_RE.fullmatch(line)
+        if fence:
+            if marker and marker.group(1).startswith(fence) and not marker.group(2).strip():
+                fence = ""
+            continue
+        if marker and not (marker.group(1)[0] == "`" and "`" in marker.group(2)):
+            fence = marker.group(1)
+            continue
+        text = _QUOTED_RE.sub("x", _blank_code_spans(line))
+        if _BARE_REF_ITEM_RE.fullmatch(text):
+            return line.strip()
+        start = 0
+        while prefix := _LINE_PREFIX_RE.match(text, start):
+            start = prefix.end()
+        starts = [start, *(m.end() for m in _SENTENCE_END_RE.finditer(text, start))]
+        if any(_RELATION_RE.match(text, position) for position in starts):
+            return line.strip()
+    return None
+
+
+# Marks a word the shell expands, so the rule does not take it for literal text.
+_EXPANDS = "\x01"
+_EXPANSION_STARTS = frozenset("({@*#?!$-_")
+
+
+def _mark_expansions(text: str) -> str:
+    """``text`` with ``_EXPANDS`` before each ``$`` or backtick that bash would expand.
+
+    One linear scan. Line continuations are removed (not inside single quotes),
+    and so is the backslash of an escaped ``$`` or backtick in double quotes.
+    """
+    out: list[str] = []
+    quote = ""
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        following = text[index + 1] if index + 1 < size else ""
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif char == "\\":
+            if following == "\n":
+                index += 2
+                continue
+            if not (quote and following in ("$", "`")):
+                out.append(char)
+            out.append(following)
+            index += 2
+            continue
+        elif char == "`" or (char == "$" and following and (
+                following.isalnum() or following in _EXPANSION_STARTS
+                or (following == '"' and not quote))):
+            out.append(_EXPANDS)
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char == "$" and following == "'":  # ANSI-C quote: literal, skip over it
+            end = index + 2
+            while end < size and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            out.append(text[index:end + 1])
+            index = end + 1
+            continue
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_STARTS):
+            while index < size and text[index] not in _LINE_BREAKS:
+                index += 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+class _Command:
+    """One command of a line: its words, the heredoc on its stdin, whether it redirects output."""
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.heredoc: tuple[bool, str] | None = None
+        self.writes = False
+
+
+def _issue_commands(command: str) -> list[_Command]:
+    """The commands of ``command``, in order; ``ValueError`` when it does not parse."""
+    outside, bodies = _split_heredocs(command)
+    lines = _logical_lines(_mark_expansions(outside), True)
+    if lines is None:
+        raise ValueError("No closing quotation")
+    remaining = iter(bodies)
+    commands: list[_Command] = []
+    for line in lines:
+        current = _Command()
+        operator = ""
+        for token in _split_line(line, True):
+            punctuation = bool(token) and all(char in _SHELL_PUNCTUATION for char in token)
+            if punctuation and any(c in token for c in "<>") and not any(c in token for c in ";|()"):
+                operator = token
+                current.writes = current.writes or ">" in token
+            elif operator:
+                if operator == "<<":
+                    current.heredoc = next(remaining, None)
+                operator = ""
+            elif token in _SHELL_SEPARATORS or punctuation:
+                commands.append(current)
+                current = _Command()
+            else:
+                current.words.append(token)
+        commands.append(current)
+    return [c for c in commands if c.words or c.writes]
+
+
+# `gh` flags that take a value, so that the value is not read as a flag or a verb.
+_GH_ISSUE_VALUE_FLAGS = frozenset({
+    "-R", "--repo", "-t", "--title", "-a", "--assignee", "-l", "--label", "-m", "--milestone",
+    "-p", "--project", "-T", "--template", "--type", "--attach", "--recover", "--parent",
+    "--blocked-by", "--blocking", "--add-label", "--remove-label", "--add-assignee",
+    "--remove-assignee", "--add-project", "--remove-project", "--add-sub-issue",
+    "--remove-sub-issue", "--add-blocked-by", "--remove-blocked-by", "--add-blocking",
+    "--remove-blocking", "-b", "--body", "-F", "--body-file",
+})
+_GH_BODY_FLAGS = {"-b": "--body", "--body": "--body", "-F": "--body-file",
+                  "--body-file": "--body-file"}
+
+
+def _gh_issue_bodies(arguments: list[str]) -> tuple[str, list[tuple[str, str]]]:
+    """``(verb, [(--body or --body-file, value)])`` of ``gh`` arguments; verb ``""`` otherwise."""
+    positionals: list[str] = []
+    bodies: list[tuple[str, str]] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        index += 1
+        if not word.startswith("-") or word == "-":
+            positionals.append(word)
+            continue
+        flag, separator, value = word.partition("=")
+        if not word.startswith("--") and len(word) > 2:  # -bTEXT, -b=TEXT
+            flag, value = word[:2], word[2:].removeprefix("=")
+            separator = "="
+        if flag not in _GH_ISSUE_VALUE_FLAGS:
+            continue
+        if not separator:
+            if index >= len(arguments):
+                break
+            value = arguments[index]
+            index += 1
+        if flag in _GH_BODY_FLAGS:
+            bodies.append((_GH_BODY_FLAGS[flag], value))
+    verbs = {"create": "create", "new": "create", "edit": "edit"}
+    if len(positionals) < 2 or positionals[0] != "issue":
+        return "", []
+    return verbs.get(positionals[1], ""), bodies
+
+
+# GitHub caps a body at 65536 characters; a file over this is no issue body.
+_MAX_BODY_BYTES = 256 * 1024
+# Commands that, without an output redirect, cannot have written a body file.
+_BODY_FILE_SAFE_BEFORE = frozenset({
+    "cd", "pwd", "true", "echo", "printf", "cat", "ls", "grep", "rg", "head", "tail",
+    "wc", "test", "[", "set", "export", "gh",
+})
+
+
+def _literal_path(word: str) -> bool:
+    return bool(word) and not word.startswith("~") and not any(c in word for c in _EXPANDS + "*?[")
+
+
+def _read_body_file(name: str, cwd: str | None) -> str | None:
+    """The text of a readable, small, regular UTF-8 file, else ``None``."""
+    if name == "-" or not _literal_path(name):
+        return None
+    path = Path(name)
+    if not path.is_absolute():
+        if cwd is None:
+            return None
+        path = Path(cwd) / path
+    try:
+        if not path.is_file():  # no FIFO, device or directory
+            return None
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_BODY_BYTES + 1)
+        return None if len(data) > _MAX_BODY_BYTES else data.decode("utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def _heredoc_text(heredoc: tuple[bool, str] | None) -> str | None:
+    """A heredoc body that bash passes on as written, else ``None``."""
+    if heredoc is None:
+        return None
+    quoted, body = heredoc
+    if quoted:
+        return body
+    expands = _EXPANDS in _mark_expansions(body.replace("'", " ").replace('"', " "))
+    return None if expands else body
+
+
+def _issue_relationship(command: str, cwd: str | None) -> tuple[str, str] | None:
+    """``(verb, line)`` for the first issue body of ``command`` that states a relationship."""
+    safe_to_read = True  # no earlier command can have written the body file
+    for entry in _issue_commands(command):
+        name, arguments = _segment_command(entry.words)
+        if name == "gh":
+            verb, bodies = _gh_issue_bodies(arguments)
+            for flag, value in bodies if verb else []:
+                text: str | None
+                if flag == "--body":
+                    text = None if _EXPANDS in value else value
+                elif value == "-":
+                    text = _heredoc_text(entry.heredoc)
+                else:
+                    text = _read_body_file(value, cwd) if safe_to_read else None
+                line = _relationship_line(text) if text is not None else None
+                if line is not None:
+                    return verb, line
+        elif name == "cd":
+            target = arguments[0] if len(arguments) == 1 else ""
+            if not _literal_path(target) or target.startswith("-"):
+                cwd = None
+            elif os.path.isabs(target):
+                cwd = target
+            else:
+                cwd = None if cwd is None else os.path.join(cwd, target)
+        if entry.writes or name not in _BODY_FILE_SAFE_BEFORE:
+            safe_to_read = False
+    return None
+
+
+def _check_issue_relationships(command: str, cwd: Any = None) -> dict[str, str] | None:
+    if "issue" not in command:
+        return None
+    try:
+        found = _issue_relationship(command, cwd if isinstance(cwd, str) and cwd else None)
+    except Exception:  # a help, not a boundary: it must never block on its own error
+        logger.debug("pipeline-guard issue-relationship check skipped", exc_info=True)
+        return None
+    if found is None:
+        return None
+    verb, line = found
+    shown = line.replace(_EXPANDS, "")
+    shown = shown if len(shown) <= 120 else shown[:117] + "..."
+    flags = ("--parent N, --blocked-by N or --blocking N" if verb == "create" else
+             "--parent N, --add-sub-issue N, --add-blocked-by N or --add-blocking N")
+    return _block(
+        _RULE_ISSUE_LINKS,
+        f"this issue body states a relationship as text, which GitHub does not show: '{shown}'. "
+        f"Remove that line and set the relationship with `gh issue {verb}` {flags}; "
+        "also give the issue its `type/` and `area/` labels.",
+    )
+
+
 def nudge(tool_name: str = "", args: Any = None) -> str | None:
     """A warning for a shell search/read command, else ``None``. Never a block."""
     if os.environ.get("PIPELINE_GUARD_DISABLE") == "1":  # g0:allow:secrets #311 env var name, not a credential
@@ -2950,6 +3256,8 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[s
                 or _check_guard_config_write(command=command)
                 or _check_poll(command)
                 or _check_unreadable_push(command)
+                # Last: a help, so it never decides in place of a rule above.
+                or _check_issue_relationships(command, arguments.get("cwd"))
             )
         if tool_name == "kanban_complete":
             return _check_completion(arguments)

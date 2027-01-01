@@ -11,7 +11,7 @@ Guidance, not a rule: read [`NORTH-STAR.md`](NORTH-STAR.md) first. It says which
 - Vendored code is excluded from the diff gates only through the `vendored:` list (`docs/install-claude.md`). Never edit vendored files, also not to add allow markers.
 - Here, regenerate CI with `PYTHONUTF8=1 uv run apipe ci-template --repo .`.
 - PR body rules are in "Pipeline rules" below. The decision records are in `.apipe/decisions.json`.
-- CI uses self-hosted WSL runners (`hermes-d-wsl-*`). Every pipeline job must pass, not only the required ones. A green run counts only for the head SHA it ran on.
+- CI uses self-hosted WSL runners (`hermes-d-wsl-*`). Every pipeline job must pass: all ten are required on `main`. A green run counts only for the head SHA it ran on.
 - Issues labelled `triage` are the owner's drafts: agents may expand, review and comment on them when asked, but never plan or implement them until the owner removes the label. `uv run apipe labels work` lists pickable issues.
 
 ## Guidance
@@ -66,6 +66,8 @@ Nothing checks the guidance; follow it yourself.
     becomes a follow-up issue and the reviewer approves.
   - **Round limit.** At most 3 review rounds per PR. If round 3 still
     requests changes, stop and put the remaining findings to the owner.
+- **Issues.** Set relationships between issues with `gh`'s flags (`--parent`,
+  `--blocked-by`), not as text; give each issue one `type/` and its `area/` label.
 - **Scope.** One concern per PR. Keep refactors of security-sensitive code
   separate from features.
 - **Acceptance items must be checkable:** a command, a test or an observable
