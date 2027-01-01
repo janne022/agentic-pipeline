@@ -5,7 +5,11 @@ A help, not a boundary: every body the rule cannot read is allowed.
 
 from __future__ import annotations
 
+import io
+import json
 import os
+import sys
+import time
 
 import pytest
 
@@ -328,8 +332,6 @@ def test_the_adapter_resolves_the_body_file_against_the_tool_call_cwd(body_dir, 
 
 
 def test_a_huge_inline_body_is_judged_quickly():
-    import time
-
     body = ("* " * 20_000) + "\n" + ("parent " + " " * 40_000) + "\n" + ("`x " * 10_000)
     started = time.monotonic()
     assert run(create(body)) is None
@@ -534,9 +536,225 @@ def test_other_headings_and_lists_are_allowed(body):
 ], ids=["heredocs", "long-heredoc", "commands", "substitutions", "word", "comment", "heading",
         "checklist-spaces", "list-spaces", "many-substituted-heredocs", "heredoc-operators"])
 def test_a_large_command_is_judged_quickly(command):
-    import time
-
     assert len(command) > 190_000
     started = time.monotonic()
     assert guard_plugin._check_issue_relationships(command) is None
     assert time.monotonic() - started < 2
+
+
+# --- the cost is bounded: doubling the input must not much more than double it (#893) --
+
+_LIMIT = guard_plugin._MAX_COMMAND_CHARS
+# Added to twice the smaller time: noise of a slow runner. A quadratic shape takes
+# seconds here, and four times as long for twice the input.
+_SLACK = 0.5
+
+
+def _seconds(command, cwd):
+    best = None
+    for _ in range(3):
+        started = time.perf_counter()
+        guard_plugin._check_issue_relationships(command, cwd)
+        spent = time.perf_counter() - started
+        best = spent if best is None else min(best, spent)
+        if spent > 5:
+            break
+    return best
+
+
+def _fill(prefix, unit, suffix, size):
+    return prefix + unit * ((size - len(prefix) - len(suffix)) // len(unit)) + suffix
+
+
+def assert_linear(build, cwd=None):
+    small, large = build(_LIMIT // 2), build(_LIMIT)
+    assert _LIMIT * 0.9 < len(large) <= _LIMIT
+    # The large one first would hide nothing, but a quadratic small one fails here already.
+    once = _seconds(small, cwd)
+    assert once < 3, once
+    twice = _seconds(large, cwd)
+    assert twice <= 3 * once + _SLACK, (once, twice)
+
+
+# The filler goes between prefix and suffix.
+_PLACES = {
+    "item": ("gh issue create -b '- [ ] #A", "x'"),
+    "variable-item": ("gh issue create -b '- [ ] #$n", "-x'"),
+    "ref-list": ("gh issue create -b '## Blocked by\n- #A", "x'"),
+    "relation": ("gh issue create -b 'Part of #A", "x'"),
+    "line-start": ("gh issue create -b '", "x'"),
+    "heading": ("gh issue create -b '## Blocked by", "x'"),
+    "sentence": ("gh issue create -b 'a. ", "x'"),
+    "heredoc": ("gh issue create -F - <<'E'\n- [ ] #A", "x\nE"),
+    "unquoted-heredoc": ("gh issue create -F - <<E\n#", "x\nE"),
+    "assignment": ("gh issue create -b x; s=\"$s- [ ] #A", "x\""),
+    "command-line": ("gh issue create -b x ", ""),
+    "double-quoted": ('gh issue create -b "', 'x"'),
+}
+_FILLERS = {
+    "underscores": "_", "stars": "*", "tildes": "~", "dollars": "$", "braces": "{",
+    "spaces": " ", "quotes": '"', "backticks": "`", "substitution-openers": "$(",
+    "list-markers": "- ", "hashes": "#", "mixed": "_*~", "angles": "<", "brackets": "[",
+    "open-quotes": "\u201c", "sentence-ends": ". ", "references": "#1 ",
+}
+
+
+@pytest.mark.parametrize("filler", _FILLERS.values(), ids=_FILLERS.keys())
+@pytest.mark.parametrize("place", _PLACES.values(), ids=_PLACES.keys())
+def test_hostile_text_costs_linear_time(place, filler):
+    assert_linear(lambda size: _fill(place[0], filler, place[1], size))
+
+
+@pytest.mark.parametrize("prefix,unit,suffix", [
+    ("gh issue create -b '", "- [ ] #A" + "_" * 1500 + "x\n", "'"),
+    ("gh issue create -b '", "Part of #$n" + "_" * 1500 + "x\n", "'"),
+    ("gh issue create -b '", "a\n", "'"),
+    ("gh issue create -b x\n", "<<a\n", ""),
+    ("gh issue create -b x\n", "<<a ", ""),
+    ("gh issue create -b x ", "<<a' ", ""),
+    ("gh issue create -b x\n", "cat <<'E'\nfine\nE\n", ""),
+    ("gh issue create -b x\n", "cat <<E\n$x\nE\n", ""),
+    ("gh issue create -b x\n", "echo $(", ""),
+    ("gh issue create -b x\n", "x $(cat <<E\nE\n) ", ""),
+    ("gh issue create -b x\n", "x `y` ", ""),
+    ("gh issue create", " --body x", ""),
+    ("gh issue create", " -b '- [ ] #A___x'", ""),
+    ("", "cd a\n", "gh issue create -F f.md"),
+    ("", "gh issue create\n", ""),
+], ids=["long-items", "long-relations", "short-lines", "heredoc-lines", "heredoc-openers",
+        "heredoc-quote-openers", "many-heredocs", "many-unquoted-heredocs", "open-substitutions",
+        "many-substituted-heredocs", "many-backticks", "many-body", "many-hostile-body",
+        "many-cd", "many-commands"])
+def test_many_parts_cost_linear_time(prefix, unit, suffix, tmp_path):
+    assert_linear(lambda size: _fill(prefix, unit, suffix, size), str(tmp_path))
+
+
+def test_a_long_heredoc_delimiter_costs_linear_time():
+    def build(size):
+        delimiter = "a" * (size // 3)
+        return _fill(f'gh issue create -b x; y="$(cat <<{delimiter}\n', "\n", "", size)
+
+    assert_linear(build)
+
+
+@pytest.mark.parametrize("unit", [" -F f.md", " -F ./f.md", " --body-file=f.md"])
+def test_many_body_file_flags_cost_linear_time(unit, tmp_path):
+    (tmp_path / "f.md").write_text(("- [ ] #A" + "_" * 1500 + "x\n") * 170, encoding="utf-8")
+    assert_linear(lambda size: _fill("gh issue create", unit, "", size), str(tmp_path))
+
+
+def test_many_spellings_of_one_big_file_cost_linear_time(tmp_path):
+    (tmp_path / "f.md").write_text("a\n" * 100_000, encoding="utf-8")
+
+    def build(size):
+        words, length, n = ["gh issue create"], 15, 0
+        while length < size - 600:
+            words.append(" -F " + "./" * (n % 200) + "f.md")
+            length += len(words[-1])
+            n += 1
+        return _fill("".join(words), " ", "", size)
+
+    assert_linear(build, str(tmp_path))
+
+
+def test_many_stdin_flags_on_a_big_heredoc_cost_linear_time():
+    def build(size):
+        head = "gh issue create" + " -F -" * (size // 10) + " <<'E'\n"
+        return _fill(head, "a\n", "E", size)
+
+    assert_linear(build)
+
+
+# --- the limits ----------------------------------------------------------------------
+
+
+def test_a_long_line_is_judged_only_by_its_beginning():
+    limit = guard_plugin._MAX_LINE_CHARS
+    refused(create("Part of #12 " + "x" * limit))
+    assert run(create("x" * limit + ". Part of #12")) is None
+    assert run(create("- [ ] #12" + " " * limit + "x")) is None
+
+
+def test_text_past_the_total_limit_is_allowed(tmp_path):
+    limit = guard_plugin._MAX_JUDGED_CHARS
+    (tmp_path / "a.md").write_text("a\n" * (limit // 2), encoding="utf-8")
+    (tmp_path / "b.md").write_text("Part of #12\n", encoding="utf-8")
+    assert run("gh issue create -F a.md -F b.md", tmp_path) is None
+    refused("gh issue create -F b.md -F a.md", tmp_path)
+
+
+def test_each_body_path_is_read_once(tmp_path, monkeypatch):
+    (tmp_path / "f.md").write_text("fine\n", encoding="utf-8")
+    seen = []
+    real = guard_plugin._read_body_file
+    monkeypatch.setattr(guard_plugin, "_read_body_file",
+                        lambda name, cwd: seen.append(name) or real(name, cwd))
+    command = "gh issue create" + " -F f.md" * 50 + "; gh issue edit 3 -F f.md"
+    assert run(command, tmp_path) is None
+    assert seen == ["f.md"]
+
+
+def test_the_number_of_body_files_is_limited(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(guard_plugin, "_read_body_file", lambda name, cwd: seen.append(name))
+    command = "gh issue create" + "".join(f" -F f{n}" for n in range(100))
+    assert run(command, tmp_path) is None
+    assert len(seen) == guard_plugin._MAX_BODY_FILES
+
+
+@pytest.mark.parametrize("unit", ["x $(y) ", "x `y` "])
+def test_the_number_of_substitutions_is_limited(unit):
+    count = guard_plugin._MAX_SUBSTITUTIONS
+    body = " ; gh issue create -b 'Part of #12'"
+    refused(unit * count + body)
+    assert run(unit * (count + 1) + body) is None
+
+
+# --- the push gates in the same command (#893) ---------------------------------------
+
+
+def _hook(command, cwd, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)})))
+    return guard_adapter.main()
+
+
+_PUSH = "git push origin HEAD:refs/heads/x"
+
+
+@pytest.fixture
+def gates(monkeypatch, tmp_path):
+    """Records the order of the push gates and G-I; ``gates.failures`` is what the gates find."""
+    class Gates(list):
+        failures: list[str] = []
+
+    calls = Gates()
+    real = guard_plugin._check_issue_relationships
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(tmp_path))  # g0:allow:secrets #893 env var name, not a credential
+    monkeypatch.setattr(guard_adapter, "push_gate_failures",
+                        lambda *_: calls.append("gates") or calls.failures)
+    monkeypatch.setattr(guard_plugin, real.__name__,
+                        lambda *a: calls.append("G-I") or real(*a))
+    return calls
+
+
+@pytest.mark.parametrize("body", [
+    "- [ ] #A" + "_" * 32_000 + "x", "Part of #12",
+], ids=["hostile", "relationship"])
+def test_a_push_beside_an_issue_body_is_judged_first(body, gates, tmp_path, monkeypatch, capsys):
+    gates.failures = ["[secrets] finding"]
+    assert _hook(f"{create(body)} && {_PUSH}", tmp_path, monkeypatch) == 2
+    assert gates == ["gates"]
+    assert "[secrets] finding" in capsys.readouterr().err
+
+
+def test_the_rule_still_refuses_after_passing_gates(gates, tmp_path, monkeypatch, capsys):
+    assert _hook(f"{create('Part of #12')} && {_PUSH}", tmp_path, monkeypatch) == 2
+    assert gates == ["gates", "G-I"]
+    assert capsys.readouterr().err.startswith("[G-I] ")
+
+
+def test_the_rule_refuses_in_the_hook_without_a_push(gates, tmp_path, monkeypatch, capsys):
+    assert _hook(create("Part of #12"), tmp_path, monkeypatch) == 2
+    assert gates == ["G-I"]
+    assert capsys.readouterr().err.startswith("[G-I] ")

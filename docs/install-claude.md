@@ -11,11 +11,11 @@ covers:
   - src/agentic_pipeline/folder_links.py
 file_hashes:
   - 11f734076066 src/agentic_pipeline/folder_links.py
-  - 1b7b8ea99f5d src/agentic_pipeline/guard_adapter.py
+  - 0598f86b472d src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
-  - 5a2837230601 src/agentic_pipeline/guard_plugin.py
+  - 3abefba031a8 src/agentic_pipeline/guard_plugin.py
   - df19c7fe06bb src/agentic_pipeline/install_claude.py
-fingerprint: sha256:547f0585a66674b6a28224e0b173511cb85359609e91035cd5fb2310fe90048e
+fingerprint: sha256:440371fe53f3b89184badfe12d0365082b4c64cb03850095acb9c00465160482
 ---
 
 # Install the Claude Code mode on another repo
@@ -547,8 +547,21 @@ The body is read from:
   or `$(...)`. Not read: a heredoc of `gh pr`, `gh issue comment`/`close` or
   `git commit`, on its stdin, in a `$(...)` argument or piped to it by `cat`.
 
-It is a help, not a security boundary: it runs after every other rule and an
-error of its own allows the call. Accepted gaps:
+It is a help, not a security boundary: it runs after every other rule and, in
+the Claude Code hook, after the push gates of the same command, and an error of
+its own allows the call. Its cost is bounded, because a hook that runs out of
+time does not block. Beyond a limit the rest is allowed:
+
+- a line over 2000 characters is judged only by its beginning, and is never
+  taken for a heading or an item that is only a reference;
+- 256 KiB of text per command is judged (heredocs, body arguments and files
+  together);
+- each body path is read once, at most 16 files per command;
+- a command with more than 1000 `$(...)` and backticks, or more than 20 inside
+  each other, is not judged at all, and after `cd`s that build a path over 4096
+  characters relative body files are not read.
+
+Accepted gaps:
 
 - a body with shell expansion other than an issue number (`"$BODY"`, an unquoted
   heredoc with `$EXTRA` or a backtick outside `$(cat <<EOF)`), a pipe from
