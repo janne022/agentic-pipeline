@@ -20,7 +20,7 @@ from typing import Any
 import uuid
 
 from . import lease_clock
-from ._controller_git import git_text
+from ._controller_git import git_text, run_git
 from .acceptance_executor import digest
 from .mergeprovenance import _APPROVALS, _VERDICTS
 from .model_routing import narrow_allowlist, trusted_allowlist
@@ -208,17 +208,103 @@ _NO_RELEASE = ("no command releases it; after checking that no worker runs on th
                "worktree outside it, on a new branch, as a new feature")
 
 
+def _stale_worktree_action(worktree: Path, head: str, receipts: set[str], why: str) -> str:
+    """#826: what the owner is told about a worktree a dependent milestone cannot start on."""
+    try:
+        at = git_text(worktree, ["rev-parse", "HEAD"]).strip()
+        entries = run_git(worktree, ["status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],  # g0:allow:secrets git status flags, not a credential
+                          check=True).stdout.decode("utf-8", "backslashreplace").split("\0")
+        names = [e[3:] for e in entries if e and not (e.startswith("?? ") and e[3:] in receipts)]
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        at, names = "unreadable", []
+    listed = ", ".join(map(repr, names[:10])) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+    return (f"the worktree {worktree} is at HEAD {at}, the feature's recorded head is {head}; changed files: "
+            f"{listed or 'none'}; {why}. Keep what you need of it elsewhere (git stash -u; git branch <name> for "
+            f"commits), put the worktree back with git reset --keep {head}, then run apipe run again")
+
+
 class _DispatchMixin:
     """Scheduling, lease, session-package, checkpoint, supervised-resource, recovery, routing, telemetry and escalation methods."""
 
     def _require_dependency_worktree_current(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone: sqlite3.Row) -> None:
         from . import controller as _hub  # tests patch _git_source_is_current on agentic_pipeline.controller
-        if json.loads(milestone["depends_on_json"]) and not _hub._git_source_is_current(
-            Path(feature["canonical_worktree"]), feature["head_sha"], self._owned_receipt_paths(conn, feature)
-        ):
-            raise ControllerError("stale_dependency_worktree", "$.canonical_worktree",
-                                  "clean worktree on the recorded prerequisite head", feature["canonical_worktree"],
-                                  category="ACCEPTANCE_GAP", retryable=False)
+        if not json.loads(milestone["depends_on_json"]):
+            return
+        worktree, head = Path(feature["canonical_worktree"]), feature["head_sha"]
+        receipts = self._owned_receipt_paths(conn, feature)
+        if _hub._git_source_is_current(worktree, head, receipts):
+            return
+        why = self._not_own_leftovers(conn, feature, milestone["milestone_id"])
+        if why is None:  # #826: what this milestone's own ended worker left; the recorded head does not move
+            return
+        raise ControllerError("stale_dependency_worktree", "$.canonical_worktree",
+                              "clean worktree on the recorded prerequisite head", feature["canonical_worktree"],
+                              category="ACCEPTANCE_GAP", retryable=False,
+                              required_action=_stale_worktree_action(worktree, head, receipts, why))
+
+    def _not_own_leftovers(self, conn: sqlite3.Connection, feature: sqlite3.Row, milestone_id: str) -> str | None:
+        """#826: None when a worktree off its recorded head can only hold what this milestone's own ended worker
+        left: the latest worker lease of the worktree is the milestone's, that worker provably ended, and HEAD is or
+        descends from the recorded head. Otherwise why not. Edits someone else made there cannot be told apart."""
+        lease = self._last_worker_lease(conn, feature["canonical_worktree"])
+        if lease is None:
+            return "no worker of this milestone is recorded for this worktree"
+        if lease["feature_id"] != feature["feature_id"] or lease["milestone_id"] != milestone_id:
+            return (f"the latest worker here was that of milestone {lease['milestone_id']} of feature "
+                    f"{lease['feature_id']}, not of {milestone_id}")
+        if not self._worker_ended(conn, lease):
+            return f"the worker of lease {lease['lease_id']} is not proven to have ended"
+        try:
+            descends = run_git(feature["canonical_worktree"],
+                               ["merge-base", "--is-ancestor", feature["head_sha"], "HEAD"]).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            descends = False
+        return None if descends else "HEAD does not descend from the recorded head"
+
+    def _last_worker_lease(self, conn: sqlite3.Connection, worktree: str) -> sqlite3.Row | None:
+        """The latest lease on ``worktree`` under which something may have run: a take-over lease (or one for
+        supervised starts) with no start recorded is passed over."""
+        for lease in conn.execute("SELECT * FROM leases ORDER BY lease_seq DESC"):
+            if (_worktree_paths_overlap(lease["canonical_worktree"], worktree)
+                    and not self._nothing_started(conn, lease["lease_id"])):
+                return lease
+        return None
+
+    def _worker_ended(self, conn: sqlite3.Connection, lease: sqlite3.Row) -> bool:
+        """#826: the lease ended and its workers are proven ended, as for the release of its worktree hold."""
+        return lease["status"] != "ACTIVE" and (
+            (self._writers_terminated(lease) and not self._start_unaccounted(conn, lease["lease_id"]))
+            or self._stranded_hold_released(conn, lease))
+
+    def lease_worker_ended(self, lease_id: str) -> bool:
+        """#826: True only when the worker started under the lease is proven to have ended."""
+        with self._connect() as conn:
+            lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()
+            return lease is not None and not self._nothing_started(conn, lease_id) and self._worker_ended(conn, lease)
+
+    def interrupted_worker(self, feature_id: str) -> dict[str, Any] | None:
+        """#826: the latest worker of the feature's worktree whose result no run has accepted, or None.
+
+        It is this feature's, provably ended, dispatched on the present head and contract, and no lease of its
+        milestone has been released (checkpoint, verification request) since. Returns its ``lease_id``,
+        ``milestone_id``, ``run_id`` and the untracked ``receipts`` the controller owns in the worktree."""
+        with self._connect() as conn:
+            feature = self._require_feature_row(conn, feature_id)
+            lease = self._last_worker_lease(conn, feature["canonical_worktree"])
+            if lease is None or lease["feature_id"] != feature_id or not self._worker_ended(conn, lease):
+                return None
+            if conn.execute("SELECT 1 FROM leases WHERE feature_id = ? AND milestone_id = ? AND status = 'RELEASED' "
+                            "AND lease_seq >= ?", (feature_id, lease["milestone_id"], lease["lease_seq"])).fetchone():
+                return None
+            taken = conn.execute(
+                "SELECT source_head_sha, contract_hash FROM journal_events WHERE lease_id = ? "
+                "AND event_type = 'MILESTONE_LEASE_ACQUIRED'",  # g0:allow:secrets public journal event name
+                (lease["lease_id"],)).fetchone()
+            if taken is None or (taken["source_head_sha"], taken["contract_hash"]) != (
+                    feature["head_sha"], feature["contract_sha256"]):
+                return None
+            return {"lease_id": lease["lease_id"], "milestone_id": lease["milestone_id"], "run_id": lease["run_id"],
+                    "receipts": sorted(self._owned_receipt_paths(conn, feature))}
 
     def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
         from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller

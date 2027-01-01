@@ -32,6 +32,23 @@ if cfg.get("stop_at_defects"):  # #817: the first run of live run 4 ended after 
 if cfg.get("kill_before_hand_over"):  # #824: the CI fix worker is done, its result is not handed over
     belt.Belt._hand_over_ci_fix = lambda self, rep: os.kill(os.getpid(), signal.SIGKILL)
 
+if cfg.get("stop_before_m2"):  # #826: the run ends once M1 is verified, before M2 is leased
+    schedule = belt.Belt._schedule
+
+    def stop_once_m1_is_verified(self, f):
+        if f["milestones"]["M1"]["state"] == "VERIFIED":
+            return self._stop("owner_decision", None, "stopped before M2", "run again")
+        return schedule(self, f)
+
+    belt.Belt._schedule = stop_once_m1_is_verified
+
+
+if cfg.get("keep_holds"):  # #826: this run releases no hold, so a lease a killed run took stays active
+    from agentic_pipeline.controller import Controller
+
+    Controller.release_stranded_worker_holds = lambda self, feature_id, *, actor: []
+
+
 def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 

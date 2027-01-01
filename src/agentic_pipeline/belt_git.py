@@ -96,3 +96,16 @@ def git_untracked(worktree: Path) -> list[str] | None:
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return sorted(raw.decode("utf-8", "backslashreplace") for raw in found)
+
+
+def git_leftovers(worktree: Path, head: str) -> tuple[list[str], list[str]]:
+    """#826: the changed files of ``worktree`` and the one-line commits of ``head..HEAD``; empty when unreadable."""
+    def read(*args: str) -> list[str]:
+        try:
+            done = run_git(worktree, list(args), check=True, timeout=REVIEW_DIFF_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return [x for x in done.stdout.decode("utf-8", "backslashreplace").split("\0") if x]
+
+    return ([entry[3:] for entry in read("status", "--porcelain", "--no-renames", "--untracked-files=all", "-z")],  # g0:allow:secrets git status flags, not a credential
+            read("log", "-z", "--format=%h %s", f"{head}..HEAD", "--"))

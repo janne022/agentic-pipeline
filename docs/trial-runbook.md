@@ -92,7 +92,15 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   incomplete record), starts no second worker and does
   not go on. You do not clear a hold by hand. A run that was stopped between a
   finished CI fix worker and its hand-over goes on too, and the lease it takes
-  over leaves no hold (#824). A run that was killed after it took a lease and
+  over leaves no hold (#824). A worker that finished after its run was killed
+  hands over its result to the next run, which starts no second one: the result
+  in its stream file, or a complete push (clean worktree, new commit on the
+  remote branch, open pull request at it). A worker that ended without either
+  gets one successor that continues on the unfinished changes (#826). A killed
+  repair worker still uses one of the repair's two tries. A dependent milestone
+  goes on in a changed worktree when its own ended worker was the last one
+  there; otherwise the run stops with `stale_dependency_worktree`, the files and
+  both heads. Edits you make in the feature's worktree count as the worker's. A run that was killed after it took a lease and
   before its worker started goes on too (#826). While an earlier worker may live,
   no second one starts, also when the run's state file is lost: the run waits
   (exit 3) and names the lease, except in the repair stage, where it stops with

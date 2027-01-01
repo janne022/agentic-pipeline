@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -39,15 +40,25 @@ def rig(tmp_path):
         r.kill_leftovers()
 
 
+def _process_recorded(db: Path, pid_file: Path) -> bool:
+    """Whether the controller committed the process row of the worker that wrote ``pid_file``. The worker runs
+    before that commit: a run killed in between leaves a start without a process, whose hold is never released."""
+    if not (pid_file.exists() and pid_file.read_text(encoding="utf-8")):
+        return False
+    with closing(sqlite3.connect(db)) as conn:
+        return conn.execute("SELECT 1 FROM owned_resources WHERE resource_type = 'process' AND resource_id LIKE ?",
+                            (f"{int(pid_file.read_text(encoding='utf-8'))}@%",)).fetchone() is not None
+
+
 def _kill_run_while_the_worker_hangs(r, **driver) -> int:
-    """Run until the hanging worker is up, then SIGKILL the belt; returns the worker's pid."""
+    """Run until the hanging worker is up and recorded, then SIGKILL the belt; returns the worker's pid."""
     argv, env = r.command(**driver)
     pid_file = r.scratch / "worker.pid"
     with open(r.tmp / "killed.log", "wb") as log:
         run = subprocess.Popen(argv, cwd=r.tmp, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
-            _wait_for(lambda: (pid_file.exists() and pid_file.read_text()) or run.poll() is not None,
-                      "the hanging worker never started")
+            _wait_for(lambda: _process_recorded(r.db, pid_file) or run.poll() is not None,
+                      "the hanging worker never started, or its process was never recorded")
         finally:
             run.kill()
             run.wait(timeout=60)
