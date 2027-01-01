@@ -107,5 +107,5 @@ def git_leftovers(worktree: Path, head: str) -> tuple[list[str], list[str]]:
             return []
         return [x for x in done.stdout.decode("utf-8", "backslashreplace").split("\0") if x]
 
-    return ([entry[3:] for entry in read("status", "--porcelain", "--no-renames", "--untracked-files=all", "-z")],
+    return ([entry[3:] for entry in read("status", "--porcelain", "--no-renames", "--untracked-files=all", "-z")],  # g0:allow:secrets git status flags, not a credential
             read("log", "-z", "--format=%h %s", f"{head}..HEAD", "--"))

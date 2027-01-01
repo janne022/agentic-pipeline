@@ -212,7 +212,7 @@ def _stale_worktree_action(worktree: Path, head: str, receipts: set[str], why: s
     """#826: what the owner is told about a worktree a dependent milestone cannot start on."""
     try:
         at = git_text(worktree, ["rev-parse", "HEAD"]).strip()
-        entries = run_git(worktree, ["status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],
+        entries = run_git(worktree, ["status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],  # g0:allow:secrets git status flags, not a credential
                           check=True).stdout.decode("utf-8", "backslashreplace").split("\0")
         names = [e[3:] for e in entries if e and not (e.startswith("?? ") and e[3:] in receipts)]
     except (OSError, UnicodeError, subprocess.SubprocessError):

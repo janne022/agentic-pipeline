@@ -532,7 +532,7 @@ class ClaudeImplementer:
     def _complete_push(self, head: str, receipts: Sequence[str]) -> dict[str, Any] | None:
         """A push without a result counts as finished only with a clean worktree, a HEAD that is a new descendant of
         ``head`` and equals the remote branch, and an open pull request at that HEAD; else None."""
-        code, status = self.run(["git", "status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],
+        code, status = self.run(["git", "status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],  # g0:allow:secrets git status flags, not a credential
                                 self.project)
         own = {f"?? {path}" for path in receipts}
         if code != 0 or any(entry and entry not in own for entry in status.split("\0")):
