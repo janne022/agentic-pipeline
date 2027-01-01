@@ -8,8 +8,8 @@ covers:
   - tests/conftest.py
 file_hashes:
   - 5a155234c18e .apipe/pipeline.yaml
-  - d086812227e2 tests/conftest.py
-fingerprint: sha256:811324fa8d412414905551e51dc8e614fcf9f0d7201a84b1b1d115d6c4625f4c
+  - 822a2fbbd485 tests/conftest.py
+fingerprint: sha256:99df94a3ae68b71104f9e5355fc68b4af4fc7688760db0242099fe538e70cd9b
 ---
 
 # agentic-pipeline software test description
@@ -139,7 +139,7 @@ Identifiers are stable within this document. A test case may cover several SRS r
 | TC-CTL-12 | A stale reviewed head cannot pass the merge race | `tests/v2/test_p3_controller.py::test_stale_reviewed_head_refuses_merge_race` | Head mismatch blocks. |
 | TC-CTL-13 | Release is re-evaluated inside the submission transaction | `tests/v2/test_p3_controller.py::test_release_checks_current_state_inside_submission_transaction` | State change between check and submit refuses release; this does not cover the `release.enabled` merge path. |
 | TC-CTL-14 | Merge acknowledgement alone does not complete landing; readback does | `tests/v2/test_p3_controller.py::test_merge_acknowledgement_alone_does_not_complete_landing_and_readback_verifies` | Landing requires readback; this does not establish an independently configured target branch. |
-| TC-CTL-19 | `apipe run` merges only when `release.auto_merge` allows it, through `submit_release` and `verify_landing` (#829) | `tests/v2/test_belt_auto_merge.py` (all cases) | One merge command and a verified landing with the setting; no merge command without it or when any check fails. GitHub is a fake. |
+| TC-CTL-19 | `apipe run` merges only when `release.auto_merge` allows it, through `submit_release` and `verify_landing` (#829), and records a merge made by hand (#855) | `tests/v2/test_belt_auto_merge.py`, `tests/v2/test_belt_owner_merge.py` (all cases) | One merge command and a verified landing with the setting; no merge command without it or when any check fails. A merge by hand is recorded only for the approved head with a standing approval. GitHub is a fake. |
 | TC-CTL-20 | With `release.full_suite`, `apipe run` merges only after that workflow succeeded on the exact head (#829) | `tests/v2/test_belt_full_suite.py`, `tests/test_full_suite_workflow.py` | No merge command unless the newest dispatched run on the head succeeded; one dispatch per head. GitHub is a fake; the workflow is not run. |
 | TC-CTL-15 | Risk routing, supplied provider allowlist, quota and escalation follow the rubric | `tests/v2/test_p4_controller.py` (all cases) | High risk overrides tier; quota yields checkpoint; timing does not escalate. The caller-supplied allowlist does not establish independent authorization. |
 | TC-CTL-16 | Status reports contract, milestones, CI, QA, counters, lease, gaps and next action | `tests/v2/test_p4_controller.py::test_status_names_source_contract_milestones_ci_qa_counters_lease_missing_reqs_next_safe_action_cost` | All named fields present and truthful. |

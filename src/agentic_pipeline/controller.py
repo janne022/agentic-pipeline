@@ -506,7 +506,8 @@ def controller_cli_main(argv: list[str] | None = None) -> int:
     p_srel.add_argument("--expected-revision", type=int, default=None)
     p_srel.add_argument("--idempotency-key", required=True)
 
-    p_land = sub.add_parser("verify-landing", help="verify landing on target branch")
+    p_land = sub.add_parser("verify-landing", help="verify landing on target branch: of a MERGING feature, or of a "
+                                                 "QA_APPROVED one whose pull request was merged by hand")
     p_land.add_argument("--feature", required=True)
     p_land.add_argument("--landing-sha", required=True)
     p_land.add_argument("--target-branch", default="main")

@@ -354,7 +354,7 @@ class _Controller:
             self.reviews[(feature, head)] = eid
         elif event_type == "RELEASE_MERGE_REQUESTED":  # g0:allow:secrets #277 public event enum
             self.enter("release", (feature,), eid)
-        elif kind == "release":
+        elif kind == "release" and details.get("submitted_by_controller") is not False:  # #855: by hand
             self.time_pair("release", (feature,), eid)
         elif event_type == "REPAIR_RECORDED":  # g0:allow:secrets docs/pipeline-v2/program.md public event enum
             self.repair(eid, feature, details)

@@ -18,7 +18,7 @@ cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 worktree = Path(cfg["worktree"])
 
 import merge_guard  # noqa: E402
-from agentic_pipeline import belt, belt_claude, mergedecide  # noqa: E402
+from agentic_pipeline import belt, belt_claude, mergeauth, mergedecide  # noqa: E402
 
 merge_guard.install()  # this process has no conftest
 if cfg.get("supervisor_unavailable"):
@@ -75,6 +75,8 @@ if kill:
     process_supervisor.ProcessSupervisor.spawn = supervisor_spawn
 
 belt.POLL_SECONDS = 0.05
+mergeauth.pr_merge_state = lambda repo, number: {  # #855: the belt's read at QA_APPROVED: the PR is open
+    "state": "OPEN", "merged": False, "head_sha": head(), "merge_sha": None}
 belt.check_claude = lambda: None  # no real claude; tested in test_belt_claude_version.py
 belt.check_gh = lambda: None  # GitHub is answered here; the check itself is tested in test_belt_gh_check.py
 belt.ci_events.start_gh = None  # no real `gh event listen`; tested in test_belt_ci_events.py

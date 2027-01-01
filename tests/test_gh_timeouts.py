@@ -43,6 +43,7 @@ SITES = {
     ("mergeauth.py", "_no_classic_rules"): {"_run_gh"},
     ("mergeauth.py", "merge_sha_after_rebase"): {"_run_gh"},
     ("mergeauth.py", "unmerged_reads"): {"_run_gh"},
+    ("mergeauth.py", "pr_merge_state"): {"_run_gh"},
     ("mergeauth.py", "dispatch_workflow"): {"gh_run.run"},
     ("mergedecide.py", "_check_pr_body"): {"gh_run.run"},
     ("mergedecide.py", "merge_exec"): {"gh_run.run"},
