@@ -26,6 +26,8 @@ release:
   # What a run leaves to the owner (replaces the default): agent instructions,
   # the script folders the gates use, the guard, the role sources and merge code
   # (not complete: what these modules import is not listed).
+  # The files that control how the tests run are listed too (owner decision of
+  # 1 January 2027): a change to one could make the full suite green by itself.
   owner_paths:
     - CLAUDE.md
     - AGENTS.md
@@ -64,6 +66,13 @@ release:
     - src/agentic_pipeline/tickets.py
     - src/agentic_pipeline/controller.py
     - src/agentic_pipeline/_controller_verification.py
+    - conftest.py
+    - pyproject.toml
+    - uv.lock
+    - pytest.ini
+    - .pytest.ini
+    - tox.ini
+    - setup.cfg
 
 gates:
   # `uv run`, matching the toolchain this repo actually pins (uv.lock,

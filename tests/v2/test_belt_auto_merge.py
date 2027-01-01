@@ -1001,8 +1001,46 @@ def test_every_script_this_repositorys_gates_name_is_in_owner_paths():
     entries = manifest.release_owner_paths
     # every default entry is listed, or lies in a listed folder
     assert all(d in entries or any(e.endswith("/") and d.startswith(e) for e in entries) for d in DEFAULTS)
-    for entry in set(entries) - set(DEFAULTS):  # a misspelt entry protects nothing
+    # settings files of the test run: listed by bare name so that adding one is left to the owner too
+    may_be_absent = {"conftest.py", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"}
+    for entry in set(entries) - set(DEFAULTS) - may_be_absent:  # a misspelt entry protects nothing
         assert (repo / entry).is_dir() if entry.endswith("/") else (repo / entry).is_file(), entry
+
+
+#: What controls how this repository's tests run (owner decision of 1 January 2027).
+TEST_SETTINGS = ["conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"]
+
+
+def _own_list() -> str:
+    repo = Path(__file__).resolve().parents[2]
+    entries = load_validate(repo / ".apipe" / "pipeline.yaml").release_owner_paths
+    return ON + f"  owner_paths: {json.dumps(entries)}\n"
+
+
+def test_this_repository_lists_its_test_settings_files():
+    repo = Path(__file__).resolve().parents[2]
+    entries = load_validate(repo / ".apipe" / "pipeline.yaml").release_owner_paths
+    assert set(TEST_SETTINGS) <= set(entries)
+    assert "tests/" not in entries and "tests" not in entries
+
+
+@pytest.mark.parametrize("path, status", [
+    ("tests/conftest.py", "modified"), ("pytest.ini", "added"), ("uv.lock", "modified"),
+    ("pyproject.toml", "modified"), ("tests/v2/conftest.py", "added"), (".pytest.ini", "added"),
+    ("tox.ini", "added"), ("setup.cfg", "added"),
+])
+def test_this_repository_leaves_a_change_to_its_test_settings_to_the_owner(station, path, status):
+    s = station(_own_list())
+    _touch(s, path, status=status)
+    _left(s, path)
+
+
+def test_this_repository_still_merges_a_change_to_an_ordinary_test_file(station):
+    s = station(_own_list())
+    _touch(s, "tests/test_a.py")
+    code, out, _ = s.run()
+    _merged(s, code, out)
+    assert len(s.github.merges) == 1
 
 
 def test_this_repository_leaves_its_whole_root_claude_folder_to_the_owner():
