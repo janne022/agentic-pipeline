@@ -442,6 +442,7 @@ def test_a_directory_the_install_does_not_need_does_not_stop_it(target, capsys):
     assert install(target) == 0
     (target / NEEDED["workflows"]).unlink()
     shutil.rmtree(target / ".apipe")
+    (target / "AGENTS.md").unlink()  # the vendored rules block: a conflict in a release target
     commit_a_manifest(target, GateSource(mode="release", version="1.2.3", sha256="a" * 64,
                                          url=DEFAULT_GATE_WHEEL_URL.format(version="1.2.3")))
     file_at(target / NEEDED["ladder"])
