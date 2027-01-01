@@ -162,12 +162,29 @@ Nothing checks the guidance; follow it yourself.
 """
 
 
+#: The "Gates." lines of RULES_BODY: a target with vendored gate code, and one whose
+#: manifest pins a release and so has no `.apipe/pipeline/run_gate.py` (#876).
+_VENDORED_GATES = """\
+- **Gates.** Run a gate locally with
+  `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py <gate>`.
+"""
+_RELEASE_GATES = """\
+- **Gates.** Run a gate locally with
+  `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" apipe gate <gate>`.
+  Here `apipe` comes from an installed agentic-pipeline
+  (`uv tool install <release wheel>`); CI runs the release pinned under
+  `gate_source` in `.apipe/pipeline.yaml`.
+"""
+
+
 class InstallError(ValueError):
     """A target file cannot be read or merged."""
 
 
-def rules_block() -> str:
-    return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
+def rules_block(release: bool = False) -> str:
+    """The managed block; `release` for a target whose manifest pins a released wheel."""
+    body = RULES_BODY.replace(_VENDORED_GATES, _RELEASE_GATES) if release else RULES_BODY
+    return f"{BLOCK_BEGIN}\n{body}{BLOCK_END}\n"
 
 
 def find_rules(text: str) -> tuple[tuple[int, int] | None, str | None]:
@@ -946,7 +963,7 @@ def _eol(text: str, at: int) -> str:
     return "\r\n" if end > 0 and text[end - 1] == "\r" else "\n"
 
 
-def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
+def apply_block(text: str | None, force: bool, release: bool = False) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force.
 
     `text` keeps its own line endings: every byte outside the block stays, and the block is
@@ -955,7 +972,8 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """
     text = text or ""
     flat = text.replace("\r\n", "\n")
-    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, rules_block(), force,
+    block = rules_block(release)
+    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, block, force,
                                         RULES_BODY.split("\n", 1)[0])
     wording = {
         PROBLEM_UNBALANCED: "AGENTS.md: unbalanced apipe markers; fix by hand",
@@ -968,9 +986,9 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     if span is None:
         eol = _eol(text, len(text))
         sep = "" if not text else eol if text.endswith("\n") else eol * 2
-        return text + sep + rules_block().replace("\n", eol), []
+        return text + sep + block.replace("\n", eol), []
     start, stop = span
-    return text[:start] + rules_block().replace("\n", _eol(text, start)) + text[stop:], []
+    return text[:start] + block.replace("\n", _eol(text, start)) + text[stop:], []
 
 
 def _strip_block(text: str) -> str:
@@ -1139,7 +1157,8 @@ def _insert(agents: str, texts: list[str]) -> str:
 def plan_docs(target: Path, agents: str | None, force: bool) -> DocsPlan:
     """The AGENTS.md text (the rules block and what moves into it) and the shared CLAUDE.md
     files to remove. Reads only. Content moves only with force."""
-    agents_new, conflicts = apply_block(agents, force)
+    release = _release_gate_source(target)[0] is not None
+    agents_new, conflicts = apply_block(agents, force, release)
     if _links_to_claude_md(target / "AGENTS.md"):
         raise InstallError(f"{target / 'AGENTS.md'} is a link to a CLAUDE.md; make it a file of "
                            "its own. Nothing was written or removed")
@@ -1979,7 +1998,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append(f"AGENTS.md: {problem}; fix by hand")
     elif span is None:
         findings.append("AGENTS.md rules block missing")
-    elif agents_md[span[0]:span[1]] != rules_block():
+    elif agents_md[span[0]:span[1]] != rules_block(pin is not None):
         findings.append("AGENTS.md rules block differs from this version")
     by_hand = _not_migratable(target)
     if os.path.lexists(target / "CLAUDE.md"):

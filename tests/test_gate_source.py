@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -18,12 +20,14 @@ from pathlib import Path
 
 import pytest
 import yaml
+from posix_shell import SH
 
 from agentic_pipeline import guard_adapter, install_claude
 from agentic_pipeline import extensions as ext
 from agentic_pipeline.citemplate import generate_workflow
 from agentic_pipeline.cli import main
 from agentic_pipeline.manifest import ManifestError, load_validate
+from agentic_pipeline.secrets import scan_secrets
 
 REPO = Path(__file__).resolve().parents[1]
 SHA = "a" * 64
@@ -478,6 +482,7 @@ def test_doctor_release_mode_needs_no_vendored_copy_and_reports_one_as_unused(
     repo = installed
     assert main(["install", "claude", "--repo", str(repo)]) == 0
     (repo / ".apipe" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
+    assert main(["install", "claude", "--repo", str(repo), "--force"]) == 0
     capsys.readouterr()
     assert _doctor(repo) == 0
     out = capsys.readouterr().out
@@ -489,6 +494,7 @@ def test_doctor_release_mode_without_a_copy_is_clean(installed, capsys):
     repo = installed
     assert main(["install", "claude", "--repo", str(repo)]) == 0
     (repo / ".apipe" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
+    assert main(["install", "claude", "--repo", str(repo), "--force"]) == 0
     import shutil
     shutil.rmtree(repo / ".apipe" / "pipeline")
     capsys.readouterr()
@@ -524,3 +530,174 @@ def test_install_claude_in_release_mode_does_not_vendor(installed, capsys):
     (repo / ".apipe" / "pipeline.yaml").write_text(_pin(SHA), encoding="utf-8")
     assert main(["install", "claude", "--repo", str(repo)]) == 0
     assert not (repo / ".apipe" / "pipeline").exists()
+
+
+# ---------------------------------------------------------------- #876: rules block
+
+VENDORED_COMMAND = "python -B .apipe/pipeline/run_gate.py <gate>"
+RELEASE_COMMAND = 'APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" apipe gate <gate>'
+
+
+def _install(repo: Path, *extra: str) -> int:
+    return main(["install", "claude", "--repo", str(repo), *extra])
+
+
+def _agents(repo: Path) -> str:
+    return (repo / "AGENTS.md").read_bytes().decode("utf-8")
+
+
+def _assert_release_block(text: str) -> None:
+    assert RELEASE_COMMAND in text and "run_gate.py" not in text
+
+
+def _assert_vendored_block(text: str) -> None:
+    assert VENDORED_COMMAND in text and "apipe gate" not in text
+
+
+@pytest.mark.parametrize("manifest", [None, "version: 1\n",
+                                      "version: 1\ngate_source: {mode: vendored}\n"],
+                         ids=["none", "default", "vendored"])
+def test_a_vendored_target_gets_the_vendored_block(installed, manifest):
+    if manifest is not None:
+        _manifest(installed, manifest)
+    assert _install(installed) == 0
+    assert install_claude.rules_block() in _agents(installed)
+    _assert_vendored_block(_agents(installed))
+
+
+def test_a_release_target_gets_apipe_gate(installed, capsys):
+    _manifest(installed, _pin(SHA))
+    capsys.readouterr()
+    assert _install(installed, "--dry-run") == 0
+    assert "would write AGENTS.md rules block" in capsys.readouterr().out
+    assert not (installed / "AGENTS.md").exists()
+    assert _install(installed) == 0
+    _assert_release_block(_agents(installed))
+    capsys.readouterr()
+    assert _install(installed, "--dry-run") == 0
+    assert "unchanged AGENTS.md rules block" in capsys.readouterr().out
+    assert _doctor(installed) == 0
+
+
+@pytest.mark.parametrize("first,then,check", [
+    ("version: 1\n", _release_block(), _assert_release_block),
+    (_release_block(), "version: 1\n", _assert_vendored_block),
+], ids=["to-release", "to-vendored"])
+def test_changing_the_mode_changes_the_line(installed, capsys, first, then, check):
+    _manifest(installed, first)
+    assert _install(installed) == 0
+    before = _agents(installed)
+    _manifest(installed, then)
+    capsys.readouterr()
+    assert _doctor(installed) == 1
+    assert "AGENTS.md rules block differs from this version" in capsys.readouterr().out
+    # like any block of an earlier version: not overwritten without --force
+    assert _install(installed, "--dry-run") == 1
+    assert _install(installed) == 1
+    assert "AGENTS.md: managed rules block differs" in capsys.readouterr().err
+    assert _agents(installed) == before
+    assert _install(installed, "--force") == 0
+    check(_agents(installed))
+
+
+def test_an_unreadable_manifest_writes_no_block(installed, capsys):
+    _manifest(installed, "version: 1\ngate_source: {mode: release, version: '1.2.3'}\n")
+    assert _install(installed) == 2
+    assert "gate_source.sha256" in capsys.readouterr().err
+    assert not (installed / "AGENTS.md").exists()
+
+
+@pytest.mark.skipif(SH is None, reason="runs the written command under POSIX sh")
+def test_the_release_command_of_the_block_runs(installed, tmp_path):
+    repo = installed
+    _manifest(repo, _pin(SHA))
+    assert _install(repo) == 0
+    command = _agents(repo).split("Run a gate locally with\n  `", 1)[1].split("`", 1)[0]
+    assert command == RELEASE_COMMAND
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    (repo / "a.txt").write_text("hello\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "change"], check=True)
+    # `apipe` on PATH, as `uv tool install` puts it there
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "apipe"
+    shim.write_text("#!/bin/sh\nexec " + shlex.quote(Path(sys.executable).as_posix())
+                    + ' -c "import sys; from agentic_pipeline.cli import main; '
+                    'sys.exit(main(sys.argv[1:]))" "$@"\n')
+    shim.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "PYTHONPATH": str(REPO / "src")}
+    env.pop("GITHUB_EVENT_NAME", None)
+    done = subprocess.run([SH, "-c", command.replace("<base>", "main").replace("<gate>", "secrets")],
+                          cwd=repo, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "secrets" in done.stdout
+
+
+# ---------------------------------------------------------------- #876: the checksum
+
+#: 64 hex characters that the secrets gate flags as high-entropy when quoted.
+NOISY = hashlib.sha256(b"apipe-876").hexdigest()
+OTHER = hashlib.sha256(b"someone else's").hexdigest()
+
+
+def _init_release(repo: Path, sha: str = NOISY) -> int:
+    return main(["init", "--repo", str(repo), "--gate-source", "release",
+                 "--version", VERSION, "--sha256", sha])
+
+
+def _secret_findings(repo: Path) -> list[tuple[str, int]]:
+    """(path, line) the real secrets gate reports for the whole of `repo`'s HEAD."""
+    empty = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "tree", os.devnull],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    diff = subprocess.run(["git", "-C", str(repo), "diff", "--unified=0", empty, "HEAD"],
+                          capture_output=True, text=True, check=True).stdout
+    return [(v.path, v.line) for v in scan_secrets(diff)]
+
+
+def _commit_all(repo: Path) -> None:
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "c"], check=True)
+
+
+def test_the_proposed_manifest_and_workflow_pass_the_secrets_gate(installed):
+    repo = installed
+    assert _init_release(repo) == 0
+    proposed = repo / ".apipe" / "pipeline.yaml.proposed"
+    (repo / ".apipe" / "pipeline.yaml").write_bytes(proposed.read_bytes())
+    assert main(["ci-template", "--repo", str(repo)]) == 0
+    assert NOISY in (repo / ".github" / "workflows" / "pipeline.yml").read_text()
+    _commit_all(repo)
+    assert _secret_findings(repo) == []
+
+    manifest = repo / ".apipe" / "pipeline.yaml"
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    marked = [ln for ln in lines if NOISY in ln]
+    assert marked == [f'  sha256: "{NOISY}"  # g0:allow:secrets public wheel checksum, '
+                      f"see SHA256SUMS of agentic-pipeline v{VERSION}"]
+    # the marker covers its own line only
+    manifest.write_text("\n".join([*lines, f'other: "{OTHER}"']) + "\n", encoding="utf-8")
+    _commit_all(repo)
+    assert _secret_findings(repo) == [(".apipe/pipeline.yaml", len(lines) + 1)]
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sealed", "before-the-seal"])
+def test_a_release_proposal_of_an_earlier_version_takes_the_marker(tmp_path, capsys, sealed):
+    assert _init_release(tmp_path) == 0
+    path = tmp_path / ".apipe" / "pipeline.yaml.proposed"
+    new = path.read_bytes()
+    body = new.rpartition(b"# apipe-sha256: ")[0]
+    old = re.sub(rb"  # g0:allow:secrets[^\n]*", b"", body)
+    assert old != body
+    if sealed:
+        old += b"# apipe-sha256: " + hashlib.sha256(old).hexdigest().encode() + b"\n"
+    path.write_bytes(old)
+    capsys.readouterr()
+    assert _init_release(tmp_path) == 0
+    assert path.read_bytes() == new
+    assert "kept " not in capsys.readouterr().out
