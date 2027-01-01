@@ -82,6 +82,7 @@ Core rules are in the "Pipeline rules" block below. Additions:
 6. **Scope** (guidance, not a rule). A rewrite of security-sensitive parsing such as the guard states
    its threat model and accepted gaps.
 7. **Shallow stacks** (guidance, not a rule). Independent work must not wait behind an epic-sized base.
+   Batching: `docs/merge-queue.md`.
 8. **CI** uses self-hosted WSL runners (`hermes-d-wsl-*`). `unit`,
    `pr-checklist` and `decision-citation` are required on `main`, and every
    pipeline job must pass. A green run counts only for the head SHA it ran on.

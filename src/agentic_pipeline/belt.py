@@ -44,7 +44,9 @@ have succeeded as well (read here and again inside merge-exec): where there is n
 the PR's branch and ends; it does not wait, and it never starts a failed one again. The key names the head and the number of its attempts the journal shows as not merged
 (refused, or ``resolve-unmerged``), so it stays the same until one of those is recorded. A merge without a known
 outcome leaves ``MERGING``: no run submits it again, a later run only reads the PR and verifies the landing.
-``--no-merge`` ends one run with the decision.
+``--no-merge`` ends one run with the decision. A run that ends with a verification timeout stop (#841, below)
+reaches neither the merge decision, nor the full suite, nor ``submit_release``; its ``resume:`` line keeps
+``--no-merge``. An error of the merge step, a timeout of ``gh`` included, is never a verification timeout.
 
 Failed CI (#756)
 ----------------
@@ -84,7 +86,8 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        the QA repair, a worktree left off the head by a CI fix run, a worker's or repair worker's lease that is
                        no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
                        ``CI_READ_ERROR_LIMIT`` times in a row (#744), or ``gh`` answers without the pushed commit on a
-                       PR of the branch (#792)
+                       PR of the branch (#792), or a verification that ran over its time limit (#841), or a merge that
+                       was refused or has no known outcome, or a landing that is not verified (#829)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
@@ -95,13 +98,23 @@ oracle_correction      ``plan_retry`` says ``test_correction_required``, or an e
                        is invalid and names no failing case id (nothing is recorded, #742)
 =====================  =====================================================================
 
-Waiting (exit 3) is not a stop: a worker still running after ``worker_wait_seconds`` or CI
-still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
+A verification over its time limit (#841; the milestone's own, an earlier milestone's again, or the one after a
+repair or CI fix) is ended with its process group, records nothing and charges no budget. ``--verification-timeout``
+sets the limit (``Controller``'s default otherwise); the reservation lifetime is derived from it. No lease is held
+while a verification runs. The belt marks the milestone, head and contract. While the mark is set, a verification
+refused before its command starts because of a file left in the worktree (``LEFTOVER_REFUSALS``, or a plan that
+cannot be made) is the same stop again: it names the files, which are the owner's to remove or restore (the belt
+never deletes them), and carries the refusal code. A new head or contract, or a verification that ran, ends the mark.
+
+Waiting (exit 3) is not a stop: a verification that does not start because another verification or a writer lease
+holds the worktree (``HELD_CODES``, #820; nothing is charged, and a timeout mark stays), a worker still running after
+``worker_wait_seconds`` or CI still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
 ``--worker-wait-hours`` and ``--ci-wait-hours``, 4 hours each by default). A CI wait reads on the pull
 request's GitHub events, or after a timeout (``ci_events``, #795). Exit codes: 0 merge decision or merged, 1 stop,
 3 waiting or a
 worktree hold, 2 configuration error (``BeltConfigError``, including ``gh_unsuitable``, #744, and
-``claude_unsuitable``, #781).
+``claude_unsuitable``, #781, and ``run_in_progress``: one ``apipe run`` per feature and controller database works at
+a time, and its lock ends with the run, so the ``resume:`` line of a stop can be run at once, #820).
 
 Process supervision (#666)
 --------------------------
@@ -129,19 +142,21 @@ number, the retry context from ``plan_retry``, and the repair attempt (run id, l
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from . import agent_render, ci_events, mergeauth, testing_contracts, verify_sequence
 from .belt_git import git_review_base, git_review_diff, git_untracked
@@ -170,6 +185,8 @@ HOLD_LIMIT = ("the worktree hold of a supervised worker cannot be released by a 
               "second worker while the old one may be alive")
 HOLD_CODES = ("worker_termination_unverified", "worktree_writer_unverified", "worktree_lease_busy",
               "worktree_history_unknown")
+# #820: a verification that did not start because another verification or a writer lease holds the worktree
+HELD_CODES = ("worktree_verification_in_progress", "verification_writer_active")
 _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
 _WORKING_STATES = ("LEASED", "RUNNING")  # the controller's acquire_lease sets RUNNING; a fake may keep LEASED
 _UNFILED_FAILURE_STATES = (*_WORKING_STATES, "VERIFYING") + _TO_RETRY_GATE
@@ -181,6 +198,12 @@ CI_INFRA_ID = "ci-fix-infrastructure"
 CI_INFRA_TRIES = 2  # #756: fix runs of one failed head that may end in an infrastructure failure before a stop
 REVIEW_TRIES = 3  # reviewer runs started on one head; a run a usage limit ended is given back
 RERUN_CLASSIFICATIONS = ("infrastructure", "flaky")  # failures of the repaired head that verifying again can clear
+MAX_VERIFICATION_TIMEOUT = 86400  # #841: the largest --verification-timeout, in seconds (a day)
+# #841: refusals before the verify command starts that a file a timed-out command left can cause
+LEFTOVER_REFUSALS = ("dirty_worktree_cannot_verify", "frozen_oracle_modified", "protected_set_weakened",
+                     "milestone_dependency_unsatisfied")
+# refusals of a verification whose command did run: its result, which ends the timeout mark
+COMMAND_RAN_CODES = ("verification_command_failed", "verification_source_changed", "artifact_verification_failed")
 
 
 def _milestones(feature: dict) -> list[dict]:
@@ -387,7 +410,7 @@ class RunResult:
             d = self.decision
             where = f" milestone {d.milestone_id}" if d.milestone_id else ""
             out += [f"STOP {d.reason}: feature {d.feature_id}{where}: {d.evidence.get('summary', '')}",
-                    f"needed: {d.needed}", f"resume: apipe run --feature {d.feature_id}"]
+                    f"needed: {d.needed}", f"resume: {d.evidence.get('resume') or f'apipe run --feature {d.feature_id}'}"]
         elif self.landing is not None:
             v = self.landing
             out.append(f"merged: PR #{v['pr']} at {v['head_sha']} landed as {v['landing_sha']}; landing verified")
@@ -506,6 +529,29 @@ def quota_from_env(env: Any = None) -> dict[str, Any]:
     return out
 
 
+def _file_name(feature_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", feature_id)
+
+
+def _named(paths: list[str]) -> str:
+    """At most 10 of ``paths``; repr: a name cannot add a line, bytes that are not UTF-8 show escaped."""
+    more = f" and {len(paths) - 10} more" if len(paths) > 10 else ""
+    return ", ".join(map(repr, paths[:10])) + more
+
+
+def _escaped(path: str) -> str:
+    return path.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+class _VerificationTimedOut(Exception):
+    """#841: the verify command of ``milestone_id`` ran over ``seconds``; nothing was recorded. ``refused``: this
+    run did not start it, a verification of the worktree that command left was refused with this code."""
+
+    def __init__(self, milestone_id: str, seconds: float, *, refused: str = "") -> None:
+        super().__init__(milestone_id, seconds)
+        self.milestone_id, self.seconds, self.refused = milestone_id, seconds, refused
+
+
 class Belt:
     def __init__(self, controller: Any, implementer: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
                  harness: str, project: Path, state_dir: Path,
@@ -520,10 +566,11 @@ class Belt:
                  at_head: Callable[[Path, str], bool] | None = None,
                  review_base: Callable[[str, str], str | None] | None = None,
                  hold_note: str = "", quota: dict[str, Any] | None = None,
-                 auto_merge: Callable[[], AutoMerge] | None = None) -> None:
+                 auto_merge: Callable[[], AutoMerge] | None = None, resume_flags: str = "") -> None:
         self.auto_merge = auto_merge  # #829: None never merges
         self._auto_at_start = AutoMerge(False, "")
         self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
+        self.resume_flags = resume_flags  # the options a printed resume command repeats (#841)
         self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
         self.ctl = controller
         self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
@@ -562,13 +609,23 @@ class Belt:
             if steps > 60 + 40 * len(_milestones(feature)):
                 raise RuntimeError(f"belt made no progress on {feature_id} after {steps} steps "
                                    f"(feature_state={feature['feature_state']})")
-            out = self._step(feature)
+            try:
+                out = self._step(feature)
+            except _VerificationTimedOut as timed_out:
+                out = self._verification_timeout_stop(timed_out)
+            except ControllerError as exc:
+                if exc.code not in HELD_CODES:
+                    raise
+                out = RunResult("waiting", waiting_on=(  # #820: another one holds the worktree: no failure, no attempt
+                    f"{exc.code}: {exc.required_action}. Run apipe run again then; the reservation of a run that was "
+                    f"killed lapses at its time limit or at a reboot, and a verifier it left running holds the "
+                    f"worktree until its process ends or a reboot"))
             if out is not None:
                 return dataclasses.replace(out, notes=(*notes, *out.notes), feature_id=feature_id)
 
     # -- write-ahead state --------------------------------------------------
     def _path(self) -> Path:
-        return self.state_dir / (re.sub(r"[^A-Za-z0-9_.-]", "_", self.fid) + ".json")
+        return self.state_dir / (_file_name(self.fid) + ".json")
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -590,6 +647,9 @@ class Belt:
 
     # -- one iteration -------------------------------------------------------
     def _step(self, f: dict) -> RunResult | None:
+        marks = self.st.get("timed_out") or {}
+        self._clear_timed_out(*[mid for mid, mark in marks.items()  # #841
+                                if (mark["head"], mark.get("contract")) != (f["head_sha"], f.get("contract_sha256"))])
         state = f["feature_state"]
         if state == "LANDED_VERIFIED" and f.get("landing_verified"):
             return self._merged(f, f["landing_sha"])
@@ -1313,6 +1373,72 @@ class Belt:
         self._save()
 
     # -- verification -----------------------------------------------------------
+    def _clear_timed_out(self, *mids: str) -> None:
+        marks = self.st.get("timed_out") or {}
+        if [marks.pop(mid) for mid in mids if mid in marks]:
+            self._save()
+
+    def _verification_timeout_stop(self, hit: _VerificationTimedOut) -> RunResult:
+        limit = f"{hit.seconds:g}"
+        resume = f"apipe run --feature {shlex.quote(self.fid)}{self.resume_flags}"
+        if hit.seconds < MAX_VERIFICATION_TIMEOUT:
+            used = getattr(self.ctl, "_verification_timeout", hit.seconds)  # this run's limit, maybe raised already
+            higher = used if used > hit.seconds else min(hit.seconds * 2, MAX_VERIFICATION_TIMEOUT)
+            resume += f" --verification-timeout {math.ceil(higher)}"
+            needed = (f"raise the limit with --verification-timeout SECONDS (it was {limit}, at most "
+                      f"{MAX_VERIFICATION_TIMEOUT}), or make the verification command faster")
+        else:
+            needed = (f"make the verification command faster: {MAX_VERIFICATION_TIMEOUT} s is the largest "
+                      f"--verification-timeout, so a higher limit cannot help")
+        left = self.ctl.verification_leftovers(self.fid)
+        files, receipts = left["files"], left["receipts"]
+        if files or receipts or hit.refused:  # the pipeline never deletes them itself
+            todo = []
+            if files or not receipts:
+                todo.append(f"remove or stash these files in {self.project} before resuming: "
+                            f"{_named(files) or 'see git status'}")
+            if left["ignored"]:
+                todo.append(f"git stash does not remove git-ignored files; delete these: {_named(left['ignored'])}")
+            if left["lost"]:
+                todo.append(f"git does not track these and they were there when the contract was approved; restore "
+                            f"their content or approve the contract again: {_named(left['lost'])}")
+            for receipt, content in list(receipts.items())[:10]:
+                todo.append(f"restore the verification receipt {receipt!r} in {self.project}" + (
+                    f" with exactly this content and no newline: {content}" if content else ""))
+            needed = ". ".join(todo) + f". Then {needed}"
+        what = (f"the verification of milestone {hit.milestone_id} ran longer than the limit of {limit} s "
+                f"(--verification-timeout) and was ended")
+        evidence = {"stop": "verification_timeout", "limit_seconds": hit.seconds,
+                    "dirty_paths": [_escaped(p) for p in files], "resume": resume}
+        if hit.refused:
+            what += f"; verifying again was refused ({hit.refused}), so it was not run again"
+            evidence["refusal"] = hit.refused
+        return self._stop("owner_decision", hit.milestone_id, f"{what}; nothing was recorded or charged", needed,
+                          evidence)
+
+    def _refused_for_leftovers(self, mid: str, code: str, *, possible: bool = True) -> None:
+        """#841: a verification of ``mid`` was refused with ``code`` before its command started. While ``mid`` is
+        marked as timed out on the head the worktree is at, and a file left there can be the cause (``possible``),
+        this is the timeout stop again. A commit (a new head) ends the mark; so does a refusal with nothing left."""
+        mark = (self.st.get("timed_out") or {}).get(mid)
+        if not mark:
+            return
+        left = self.ctl.verification_leftovers(self.fid)
+        if not left["head"] or left["head"] == mark["head"]:
+            present = bool(left["files"] or left["receipts"])
+            if possible and (present or code == "dirty_worktree_cannot_verify"):
+                raise _VerificationTimedOut(mid, mark["seconds"], refused=code)
+            if present:
+                return
+        self._clear_timed_out(mid)
+
+    def _strategy_to_verify(self, f: dict, m: dict) -> dict:
+        try:
+            return self._strategy(f, m)
+        except testing_contracts.ContractError as exc:  # a changed skill file is not a readable strategy
+            self._refused_for_leftovers(m["id"], exc.code)
+            raise
+
     def _execute(self, f: dict, m: dict, strategy: dict, plan: dict) -> dict | None:
         """Run one milestone's independent verification; the failure it reports, or None when it passed."""
         failure = None
@@ -1320,7 +1446,20 @@ class Belt:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, m["id"], **plan, expected_revision=f["revision"],
                 idempotency_key=self._key("verify", m["id"], f["revision"]))
+        except subprocess.TimeoutExpired as exc:
+            if exc.cmd != plan.get("command_argv"):
+                raise  # not the verify command: some other program the verification ran
+            self.st.setdefault("timed_out", {})[m["id"]] = {
+                "head": f["head_sha"], "contract": f.get("contract_sha256"), "seconds": exc.timeout}
+            self._save()
+            raise _VerificationTimedOut(m["id"], exc.timeout) from None
         except ControllerError as exc:
+            if exc.code in HELD_CODES:  # nothing was verified; ``run`` ends waiting, a timeout mark stays
+                raise
+            if exc.code in COMMAND_RAN_CODES:
+                self._clear_timed_out(m["id"])
+            else:
+                self._refused_for_leftovers(m["id"], exc.code, possible=exc.code in LEFTOVER_REFUSALS)
             failure = {"failing_ids": [], "output": str(exc)}
             if f.get("qa_state") == "TARGETED_REVIEW" and exc.category in WAIT_CATEGORIES:
                 failure["infrastructure_error"] = True  # no worker could answer it: verify the repaired head again
@@ -1336,6 +1475,7 @@ class Belt:
                 failure = {"failing_ids": hit["failing_ids"], "output": f"{exc}; failing layer: {hit['layer']}",
                            "layer": hit["layer"]}
         else:
+            self._clear_timed_out(m["id"])
             v = res.get("verification") or {}
             if v.get("passed") is False:
                 failure = {"failing_ids": list(v.get("failing_ids") or []), "output": str(v.get("output", "")),
@@ -1368,11 +1508,13 @@ class Belt:
         """Run the independent verification of every earlier milestone on the new head before ``m``. A failure
         names the milestone, its failing case ids and the new commit, and is filed as a failed attempt of ``m``."""
         for earlier in self._stale_earlier(f, m):
-            strategy = self._strategy(f, earlier)
+            strategy = self._strategy_to_verify(f, earlier)
             try:
                 plan = self.verifier.plan(f, earlier, strategy)
                 failure = self._execute(f, earlier, strategy, plan)
             except testing_contracts.ContractError as exc:
+                self._refused_for_leftovers(earlier["id"], exc.code)
+                self._clear_timed_out(earlier["id"])
                 plan, failure = {}, {"failing_ids": [], "output": f"verification refused: {exc}"}
             if failure is not None:
                 head = f["head_sha"]
@@ -1418,10 +1560,12 @@ class Belt:
             if failed:  # m is not verified: the failure is its attempt, the loop plans the retry
                 return stopped
             m = next(x for x in _milestones(f) if x["id"] == mid)
-        strategy = self._strategy(f, m)
+        strategy = self._strategy_to_verify(f, m)
         try:
             plan = self.verifier.plan(f, m, strategy)
         except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
+            self._refused_for_leftovers(mid, exc.code)
+            self._clear_timed_out(mid)
             d = self.st.get("dispatch")
             if not d or d["milestone_id"] != mid or d.get("failure"):
                 d = self.st["dispatch"] = {"milestone_id": mid, "run_id": self._recovered_run_id(f, mid), "lease_id": None}
@@ -1560,6 +1704,10 @@ class Belt:
         ran = {} if ran.get("limit") else ran
         filed = any(r["head_sha"] == head and r["contract_hash"] == contract and CI_NO_COMMIT_ID in r["failing_ids"]
                     for r in rows)
+        if (ran and not ran.get("done") and not ran.get("lease_id")  # #820: opened, then the belt died or was refused
+                and next(m for m in _milestones(f) if m["id"] == ran["milestone_id"])["state"] == "VERIFIED"
+                and self._may_reopen(f, ran)):
+            return self._run_ci_fix(f, ran)  # the same run id: its routing is recorded once
         if ran.get("infra"):  # another run for this head, up to the bound; each stop opens the next bounded batch
             tried = sum(r["head_sha"] == head and r["contract_hash"] == contract and CI_INFRA_ID in r["failing_ids"]
                         for r in rows)
@@ -1647,7 +1795,10 @@ class Belt:
             (self._file_infrastructure if ran.get("infra") else self._file_no_commit)(ran)
             ran["filed"] = True
             self._save()
-        if "VERIFYING" in states.values() and not self.at_head(self.project, f["head_sha"]):
+        # #841: at the head of a timed-out verification, the verification itself refuses what was left, naming it
+        if ("VERIFYING" in states.values() and not self.at_head(self.project, f["head_sha"])
+                and not (self.st.get("timed_out")
+                         and self.ctl.verification_leftovers(self.fid)["head"] == f["head_sha"])):
             return self._stop("owner_decision", ran["milestone_id"],
                               f"the worktree is off head {f['head_sha'][:12]} after the CI fix run (an unpushed commit, "
                               f"a changed file or another checkout); nothing was verified",
@@ -1670,8 +1821,11 @@ class Belt:
         m = next((m for m in _milestones(f) if m["id"] == rep["milestone_id"]), None)
         if m is None:
             return None
-        if m.get("active_lease_id"):  # ours, or a lease of this run that a crash left unsaved
-            return (rep, m) if rep["lease_id"] in (None, m["active_lease_id"]) else None
+        active = m.get("active_lease_id")
+        if active:  # ours, or a lease of this run that a crash left unsaved, never another run's worker (#820)
+            ours = rep["lease_id"] == active if rep["lease_id"] else any(
+                x["lease_id"] == active and x["run_id"] == rep["run_id"] for x in f.get("active_leases") or ())
+            return (rep, m) if ours else None
         return (rep, m) if rep["lease_id"] and m["state"] == "CHECKPOINTED" else None  # the lease ran out
 
     def _resume_ci_fix(self, f: dict, rep: dict, m: dict) -> RunResult | None:
@@ -1699,6 +1853,28 @@ class Belt:
         if rep.get("done"):  # the worker ended; only the hand-over to verification is left
             return self._hand_over_ci_fix(rep)
         return self._run_ci_fix(f, rep)
+
+    def _may_reopen(self, f: dict, rep: dict) -> bool:
+        """#820: whether a CI fix record without a saved lease can go on under its run id. The milestone holds no
+        lease here, so a journaled lease of this run has ended and repeating its key is refused. So is a routing
+        decision journaled with another payload (an earlier version). On False the caller opens a new run."""
+        keys = {e.get("idempotency_key") for e in self.ctl.list_events(self.fid)}
+        if self._key("lease", rep["run_id"]) in keys:
+            return False
+        if rep.get("routing") is None and self._key("route", rep["run_id"]) in keys:
+            try:  # journaled: this only reads the record back, or refuses
+                rep["routing"] = self._route_ci_fix(f, rep)
+            except ControllerError as exc:
+                if exc.code != "idempotency_payload_conflict":
+                    raise
+                return False
+        return True
+
+    def _route_ci_fix(self, f: dict, rep: dict) -> dict:
+        return self.ctl.resolve_milestone_routing(
+            self.fid, rep["milestone_id"], surfaces=sorted({s for x in _milestones(f) for s in x["surfaces"]}),
+            requested_tier=rep.get("tier"), rationale=f"belt CI fix {rep['run_id']}",
+            idempotency_key=self._key("route", rep["run_id"]))
 
     def _run_ci_fix(self, f: dict, rep: dict) -> RunResult | None:
         fid, run_id, head, mid = self.fid, rep["run_id"], rep["head"], rep["milestone_id"]
@@ -1730,10 +1906,7 @@ class Belt:
         try:
             routing = rep.get("routing")
             if routing is None:
-                routing = self.ctl.resolve_milestone_routing(
-                    fid, mid, surfaces=surfaces, requested_tier=rep.get("tier"), rationale=f"belt CI fix {run_id}",
-                    idempotency_key=self._key("route", run_id))
-                rep["routing"] = routing
+                routing = rep["routing"] = self._route_ci_fix(f, rep)
                 self._save()
             if not leased:
                 lease = self.ctl.acquire_lease(
@@ -1747,8 +1920,9 @@ class Belt:
         except ControllerError as exc:
             return self._refused("the CI fix lease", mid, exc)
         if not rep.get("dispatch_recorded"):
+            # the lease is part of the key: a take-over lease (#824) after a crash here is a second dispatch record
             self.ctl.record_dispatch_routing(fid, mid, routing, run_id=run_id, lease_id=rep["lease_id"],
-                                             idempotency_key=self._key("dispatch", run_id))
+                                             idempotency_key=self._key("dispatch", run_id, rep["lease_id"]))
             rep["dispatch_recorded"] = True
             self._save()
         task = {"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": rep["lease_id"],
@@ -2118,6 +2292,30 @@ class Belt:
         return self._merged(f, landed)
 
 
+@contextlib.contextmanager
+def _only_run(state_dir: Path, feature_id: str) -> Iterator[None]:
+    """#820: one ``apipe run`` per feature and controller database. The lock is the kernel's: it ends with the
+    process that holds it, however that process ends, and is never taken over while it is held."""
+    try:
+        import fcntl
+    except ImportError:  # not Linux: the process supervisor is unavailable there, so no worker starts
+        yield
+        return
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / (_file_name(feature_id) + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BeltConfigError(
+                "run_in_progress",
+                f"another apipe run of feature {feature_id} is active; this one did nothing. Follow that run, or wait "
+                f"for it to end, then run apipe run again") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def run_cli(args: Any) -> int:
     """`apipe run`: adapter lookup, then preflight, then the controller database, then the belt."""
     import sys
@@ -2142,7 +2340,20 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                 "process_supervision_unavailable",
                 f"the belt starts workers and verification under a process supervisor, which is not available: "
                 f"{supervisor.capabilities().get('reason')}. It needs Linux with a child subreaper; no worker was started")
-        controller = Controller(args.db, process_supervisor=supervisor)
+        with _only_run(args.db.resolve().parent / "belt", args.feature):
+            return _run_locked(args, factory, supervisor)
+    except BeltConfigError as exc:
+        print(f"apipe run: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> int:
+    import sys
+
+    try:
+        limit = getattr(args, "verification_timeout", None)  # #841
+        controller = Controller(args.db, process_supervisor=supervisor,
+                                **({} if limit is None else {"verification_timeout": limit}))
         feature = controller.get_feature(args.feature)
         recorded = str(feature.get("canonical_worktree") or "")
         if not recorded or not Path(recorded).is_dir():
@@ -2174,6 +2385,17 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                         worker_wait_seconds=float(worker_hours) * 3600,
                         review_source=ControllerReview(args.db.resolve(), args.feature,
                                                        root=getattr(controller, "root", None)))  # #794
+        resume_flags = f" --db {shlex.quote(str(args.db.resolve()))}"  # #841: the options of this run
+        if args.harness != "claude":
+            resume_flags += f" --harness {shlex.quote(args.harness)}"
+        for option, hours in (("--worker-wait-hours", worker_hours), ("--ci-wait-hours", ci_hours)):
+            if hours != DEFAULT_WAIT_HOURS:
+                resume_flags += f" {option} {hours}"
+        if args.as_json:
+            resume_flags += " --json"
+        if getattr(args, "no_merge", False):
+            resume_flags += " --no-merge"
+
         def merging() -> AutoMerge:
             root = getattr(controller, "root", None)
             if getattr(args, "no_merge", False):
@@ -2195,7 +2417,8 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                     harness=args.harness, project=project, state_dir=state_dir, review_base=getattr(ports, "review_base", None),
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
                     ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
-                    hold_note=HOLD_LIMIT, quota=quota_from_env(), auto_merge=merging)
+                    hold_note=HOLD_LIMIT, quota=quota_from_env(), auto_merge=merging,
+                    resume_flags=resume_flags)
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)
