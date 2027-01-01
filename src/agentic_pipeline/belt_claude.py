@@ -860,17 +860,19 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
     under its lease. Without it the default transport refuses to start a write role: nothing unsupervised runs.
     A reviewer holds no lease, so it starts as a plain child of the belt. ``worker_wait_seconds`` is how long the
     belt waits for a worker; a run may last that long, and at least ``DEFAULT_TIMEOUT_SECONDS``.
-    ``review_source`` names the controller receipt the merge decision reads (#794)."""
+    ``review_source`` names the controller receipt the merge decision reads (#794). The implementer counts as
+    supervised only with the default transport and no ``adapter`` of the caller's, whose transport is unknown."""
     project = Path(project)
     state_root = Path(state_dir) if state_dir is not None else project / DEFAULT_STATE_DIR
     default_transport = transport_factory is None
+    supervised = default_transport and adapter is None and spawn is not None  # before ``adapter`` is filled in
     if transport_factory is None:
         transport_factory = lambda: RoleTransport(spawn, state_root / "streams")  # noqa: E731
     adapter = adapter or ClaudeAdapter(project_dir=project, transport_factory=transport_factory,
                                        timeout_seconds=max(DEFAULT_TIMEOUT_SECONDS, worker_wait_seconds))
     store = RunStore(state_root)
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
-                                               store=store, supervised=default_transport and spawn is not None,
+                                               store=store, supervised=supervised,
                                                nothing_started=nothing_started),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
                  merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep, review_source=review_source),

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_pipeline import belt_claude
 from agentic_pipeline import process_supervisor as ps
 from test_belt_supervised_run import FID, FIRST, REPAIR, Rig, _one_milestone, _wait_for
 from test_controller import _controller
@@ -146,3 +147,11 @@ def test_a_run_killed_after_the_start_intent_stays_held(rig):
     done = r.run()
     assert done.returncode == 3, done.stdout + done.stderr
     assert "hold is kept" in done.stderr and r.worker_calls == 0 and "Traceback" not in done.stderr
+
+
+def test_claude_ports_claims_no_supervision_for_an_adapter_the_caller_passes_in(tmp_path):
+    """Nothing shows that such an adapter starts its write roles through the supervisor's transport."""
+    spawn = lambda *a, **kw: None  # noqa: E731
+    adapter = belt_claude.ClaudeAdapter(project_dir=tmp_path, transport_factory=lambda: None)
+    assert belt_claude.claude_ports(tmp_path, spawn=spawn).implementer.supervised is True
+    assert belt_claude.claude_ports(tmp_path, spawn=spawn, adapter=adapter).implementer.supervised is False

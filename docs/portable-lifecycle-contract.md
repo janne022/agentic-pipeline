@@ -14,12 +14,12 @@ covers:
 file_hashes:
   - 637d757641a1 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
-  - 589a973e1555 src/agentic_pipeline/_controller_dispatch.py
-  - cf9d50e7f069 src/agentic_pipeline/_controller_release.py
+  - 0e64693fee3b src/agentic_pipeline/_controller_dispatch.py
+  - aad6bd9e79f8 src/agentic_pipeline/_controller_release.py
   - 52441eae1e43 src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
-  - d7ed2e20efd3 src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:ef0fdec0048f820de2f536922ffe399d5c36f40a51fd7ae0fdf1f1681e1b26e2
+  - 4d4e62cfacb7 src/agentic_pipeline/process_supervisor.py
+fingerprint: sha256:a29ab3d113f81b6b5bd65a6a24c1f237e2b45ddc159927bd9968ae1e7e513cea
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -315,7 +315,8 @@ No second worker under one lease (#826). `spawn_supervised_process` refuses a st
 `lease_worker_may_run` (`INFRA_WAIT`) while the lease has an ACTIVE supervised root of another
 supervisor instance, or an open start intent of one (an intent id names its instance; an older one
 counts as another's). This also covers a run whose `belt/<feature>.json` was lost: it waits
-(exit 3), names the lease, and goes on once the worker has provably ended.
+(exit 3), names the lease, and goes on once the worker has provably ended, except in the repair
+stage, where it stops with `owner_decision` (exit 1). No second worker starts in either case.
 
 Only one `apipe run` works on a feature at a time (#820): the run holds a kernel lock
 on `belt/<feature>.lock` beside the controller database until its process ends. A second

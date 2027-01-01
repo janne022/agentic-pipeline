@@ -116,6 +116,7 @@ def test_a_detached_process_with_the_leases_token_keeps_the_hold(tmp_path, statu
         assert ctrl.release_stranded_worker_holds("other", actor="belt") == []
         (note,) = ctrl.stranded_hold_notes
         assert lease in note and f"pid {detached.pid}" in note and "supervision token" in note, note
+        assert "the hold clears after that process ended" in note, note
     finally:
         _stop(detached)
     assert [r["lease_id"] for r in ctrl.release_stranded_worker_holds("other", actor="belt")] == [lease]

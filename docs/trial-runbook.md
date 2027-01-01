@@ -95,7 +95,8 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   over leaves no hold (#824). A run that was killed after it took a lease and
   before its worker started goes on too (#826). While an earlier worker may live,
   no second one starts, also when the run's state file is lost: the run waits
-  (exit 3) and names the lease. A hold whose record cannot show what was started
+  (exit 3) and names the lease, except in the repair stage, where it stops with
+  `owner_decision` (exit 1). A hold whose record cannot show what was started
   (from before these rules, or a run that ended during a worker start) stays: after checking that no worker runs on the worktree, continue
   in a new worktree outside it, on a new branch, as a new feature. The full rule is
   in "Releasing a stranded hold" in `docs/portable-lifecycle-contract.md`.

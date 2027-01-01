@@ -1415,7 +1415,8 @@ class _DispatchMixin:
             proofs.append((row, meta, {**proof, "belt": belt_proof}))
         carrier = find_token(lease_id)  # #826: a child that left the worker's session and group
         if carrier is not None:
-            return keep(f"process pid {carrier} is running and carries the lease's supervision token")
+            return keep(f"process pid {carrier} is running and carries the lease's supervision token; "
+                        "the hold clears after that process ended")
         pending = self._unfinished_verification(conn, lease["canonical_worktree"])
         if pending:  # #817: the reservation's lapse does not prove that a killed run's verifier ended
             return keep(pending)
