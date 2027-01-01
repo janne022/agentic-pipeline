@@ -302,13 +302,18 @@ class _VerificationMixin:
             with self._connect() as conn:
                 conn.execute("INSERT INTO verification_runs VALUES (?, ?, ?, ?, ?)", (*run, json.dumps(meta)))
         spawned = over = False
+        unrecorded: tuple[Exception, dict[str, int] | None] | None = None  # the identity write failed
 
         def on_spawn(identity: dict[str, int] | None) -> None:
-            nonlocal spawned
+            nonlocal spawned, unrecorded
             spawned = True
-            with self._connect() as conn:
-                conn.execute("UPDATE verification_runs SET metadata_json = ? WHERE reservation_id = ?",
-                             (json.dumps({**meta, **(identity or {})}), reservation_id))
+            try:
+                with self._connect() as conn:
+                    conn.execute("UPDATE verification_runs SET metadata_json = ? WHERE reservation_id = ?",
+                                 (json.dumps({**meta, **(identity or {})}), reservation_id))
+            except Exception as exc:
+                unrecorded = (exc, identity)
+                raise
 
         try:
             isolation = None
@@ -325,6 +330,12 @@ class _VerificationMixin:
                                                              timeout=self._verification_timeout, on_spawn=on_spawn)
                 except subprocess.TimeoutExpired:
                     over = True
+                    raise
+                except Exception as exc:
+                    # #820: without an identity in the row nothing but a reboot removes it. The write error comes out
+                    # only when killing the verifier raised nothing; the recorded identity must also prove it gone.
+                    if unrecorded and exc is unrecorded[0] and prove_root_ended(unrecorded[1]) is not None:
+                        over = True
                     raise
                 over = True  # before the temp root is removed: an interrupt there leaves no row
             return returncode, isolation

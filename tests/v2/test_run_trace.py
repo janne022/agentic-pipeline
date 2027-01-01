@@ -431,16 +431,15 @@ def test_a_crash_inside_a_routing_call_leaves_nothing(jumping, method, failing):
 
 
 @pytest.mark.parametrize("method", ROUTING)
-def test_a_replayed_routing_call_fails_and_leaves_nothing(jumping, method):
+def test_a_replayed_routing_call_returns_the_record_and_leaves_nothing(jumping, method):
     ctl = Controller(jumping, root=jumping.parent)
-    ROUTING[method](ctl)
+    first = ROUTING[method](ctl)
     before = _stored(jumping)
-    with pytest.raises(sqlite3.IntegrityError, match="idempotency_key" if method == "dispatch" else "UNIQUE"):
-        if method == "dispatch":
-            ROUTING[method](ctl)
-        else:  # its default key names the new selection, so only a caller's key repeats
-            ctl.resolve_milestone_routing("feat-a", "M1", idempotency_key=_events(jumping)[-1]["idempotency_key"])
-    assert _stored(jumping) == before
+    if method == "dispatch":
+        again = ROUTING[method](ctl)
+    else:  # its default key names the new selection, so only a caller's key repeats
+        again = ctl.resolve_milestone_routing("feat-a", "M1", idempotency_key=_events(jumping)[-1]["idempotency_key"])
+    assert again == first and _stored(jumping) == before  # #820
 
 
 def test_a_refused_routing_call_leaves_only_its_refusal(jumping):

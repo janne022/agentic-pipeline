@@ -104,6 +104,15 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   the machine is suspended. `apipe run` needs Linux, so on a Windows PC it runs
   under WSL; whether a sleeping Windows PC stops that clock in the same way has
   not been observed.
+- **One run per feature, and a held worktree (#820).** A second `apipe run` of a
+  feature, on the same controller database, exits 2 with `run_in_progress` and does
+  nothing. The lock ends with the run that holds it, so after a stop, a wait or a
+  killed run the next command is not refused for it. A run whose verification does
+  not start because another verification or a writer lease holds the worktree
+  (`worktree_verification_in_progress`, `verification_writer_active`) ends waiting
+  (exit 3): nothing is charged, and a verification timeout noted before (below)
+  stays noted. Its `resume:` line names only the feature, so repeat the options you
+  gave.
 - **Verification limit (#841).** One verification run may take 300 s. A run that
   takes longer is ended with its process group and the belt stops with
   `owner_decision`: nothing is recorded, no budget is used and no worker starts.

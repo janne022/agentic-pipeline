@@ -6,10 +6,13 @@ Fakes: the model, QA, CI and merge (the rigs of the other belt tests).
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import shlex
+import signal
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +20,8 @@ import pytest
 from agentic_pipeline import belt, cli, testing_contracts
 from agentic_pipeline.controller import _git_source_is_current
 from test_belt_failed_ci import FIX, _fix_rig
-from test_belt_repair import _repair_rig
-from test_belt_reverify import ATTESTING, FID, _rig, _Stop
+from test_belt_repair import _repair_rig, _time_passes
+from test_belt_reverify import ATTESTING, FID, TEST_REPO, _rig, _Stop, _two_milestones
 
 pytestmark = [pytest.mark.real_spec_verification,
               pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs the process supervisor")]
@@ -311,7 +314,7 @@ def test_the_mark_is_cleared_by_any_other_result_or_a_new_head(tmp_path, later):
         run._step(f)
     else:
         results.append({"passed": {}, "failed": _refusal("verification_command_failed"),
-                        "refused": _refusal("verification_writer_active")}[later])
+                        "refused": _refusal("verification_supervision_unsupported")}[later])
         run._execute(f, m, {}, plan)
     assert run._load()["timed_out"] == {}
     results.append(dirty)
@@ -499,7 +502,7 @@ def test_a_plan_that_a_left_file_breaks_is_the_timeout_stop(tmp_path, monkeypatc
     assert _run_again(tmp_path) == 0, capsys.readouterr()
 
 
-@pytest.mark.parametrize("code", belt.LEFTOVER_REFUSALS + ("verification_writer_active",))
+@pytest.mark.parametrize("code", belt.LEFTOVER_REFUSALS + ("verification_supervision_unsupported",))
 def test_which_refusals_are_the_timeout_stop_while_a_file_is_left(tmp_path, code):
     """Another refusal is not caused by a file: it is filed as before, and the mark stays for the file."""
     ctrl, run, repo = _rig(tmp_path)
@@ -538,3 +541,121 @@ def test_a_name_that_is_not_utf8_is_dirty_for_every_caller_of_the_source_check(t
     with open(os.fsencode(repo) + b"/bad\xff", "wb"):
         pass
     assert _git_source_is_current(repo, head) is False
+
+
+# -- with #820: a held worktree and one run per feature ---------------------------------------------
+
+def _state(tmp_path) -> bytes:
+    return (tmp_path / "belt" / f"{FID}.json").read_bytes()
+
+
+def _other_writer(ctrl, repo):
+    """A writer lease of another feature on the same worktree."""
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    state = ctrl.create_feature("feat-other", repository=TEST_REPO, worktree_path=str(repo), branch="main",
+                                base_sha=head, idempotency_key="create-other")
+    ctrl.approve_contract("feat-other", contract=_two_milestones(), approver="planner",
+                          expected_revision=state["revision"], idempotency_key="approve-other")
+    ctrl.record_spec_verification("feat-other", verifier="spec-verifier", planner="planner", verdict="ACCEPTED",
+                                  contract_hash=ctrl.get_feature("feat-other")["contract_sha256"], findings=["ok"])
+    ctrl.acquire_lease("feat-other", "M1", worker_id="other", run_id="other", expected_revision=ctrl.get_feature("feat-other")["revision"],
+                       idempotency_key="lease-other")
+
+
+HOLDERS = {
+    "worktree_verification_in_progress": lambda ctrl, repo: ctrl._reserve_verification("feat-other", "M9", str(repo)),
+    "verification_writer_active": _other_writer,
+}
+
+
+@pytest.mark.parametrize("place", ["milestone", "earlier_milestone"])
+@pytest.mark.parametrize("code", HOLDERS)
+def test_a_held_worktree_waits_and_keeps_the_timeout_mark(tmp_path, monkeypatch, capsys, code, place):
+    milestone = PLACES[place][2]
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, place)
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    _stop_of(capsys, milestone)
+    charged, started, mark = _charged(ctrl), list(run.implementer.starts), json.loads(_state(tmp_path))["timed_out"]
+    assert list(mark) == [milestone]
+    HOLDERS[code](ctrl, repo)
+    for _ in range(2):
+        assert _run_again(tmp_path) == 3
+        out = capsys.readouterr().out
+        assert f"WAITING: {code}" in out and "STOP" not in out, out
+        assert _charged(ctrl) == charged and run.implementer.starts == started
+        assert json.loads(_state(tmp_path))["timed_out"] == mark
+
+    _time_passes(monkeypatch, 100_000)  # the holder's time is over
+    assert _run_again(tmp_path) == 1
+    out = _stop_of(capsys, milestone)
+    assert "refused (dirty_worktree_cannot_verify)" in out and "'leftover.txt'" in out
+    assert _charged(ctrl) == charged and run.implementer.starts == started
+    (repo / "leftover.txt").unlink()
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+
+
+def test_the_resume_line_runs_at_once_and_a_second_run_during_it_changes_nothing(tmp_path, monkeypatch, capsys):
+    ctrl, run, _ = _leaving(tmp_path, monkeypatch, "milestone", names=())
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    resume = _resume_line(_stop_of(capsys, "M1"))
+    real, seen = belt.Belt._execute, []
+
+    def execute(self, *a):
+        if not seen:
+            before = _state(tmp_path)
+            assert json.loads(before)["timed_out"]
+            seen.append(_apipe_run(tmp_path))
+            assert "run_in_progress" in capsys.readouterr().err
+            assert _state(tmp_path) == before
+        return real(self, *a)
+
+    monkeypatch.setattr(belt.Belt, "_execute", execute)
+    assert resume[:2] == ["apipe", "run"]
+    assert cli.main(resume[1:]) == 0, capsys.readouterr()  # no run_in_progress: the stopped run holds no lock
+    assert seen == [2]
+    assert run.implementer.starts == ["M1", "M2"]
+
+
+def test_a_run_killed_while_verifying_again_leaves_the_mark_and_the_files_are_still_named(tmp_path, monkeypatch,
+                                                                                          capsys):
+    ctrl, run, repo = _run_cli_rig(tmp_path, monkeypatch, "pass")
+    quick, started = run.verifier.plan, tmp_path / "started"
+    slow = "import time; time.sleep(600)"
+    leaving = f"import time; open('leftover.txt', 'w').close(); open({str(started)!r}, 'w').close(); time.sleep(600)"
+    commands = [slow, leaving]  # the first run times out, the second is killed
+
+    def plan(*a):
+        planned = quick(*a)
+        return dict(planned, command_argv=_command(commands.pop(0))) if commands else planned
+
+    run.verifier.plan = plan
+    assert _apipe_run(tmp_path, "--verification-timeout", "1") == 1
+    _stop_of(capsys, "M1")
+    charged, mark = _charged(ctrl), json.loads(_state(tmp_path))["timed_out"]
+
+    killed = multiprocessing.get_context("fork").Process(target=_run_again, args=(tmp_path,))
+    killed.start()
+    meta, deadline = {}, time.monotonic() + 120
+    while not (started.exists() and "pid" in meta):
+        assert killed.is_alive() and time.monotonic() < deadline
+        time.sleep(0.05)
+        with ctrl._connect() as conn:
+            row = conn.execute("SELECT metadata_json FROM verification_runs").fetchone()
+        meta = json.loads(row[0]) if row else {}
+    killed.kill()
+    killed.join()
+    group = os.getpgid(meta["pid"])
+    assert group != os.getpgrp()
+    os.killpg(group, signal.SIGKILL)  # the verifier the killed run left
+
+    assert _run_again(tmp_path) == 3  # the killed run's reservation
+    assert "WAITING: worktree_verification_in_progress" in capsys.readouterr().out
+    assert json.loads(_state(tmp_path))["timed_out"] == mark and _charged(ctrl) == charged
+    _time_passes(monkeypatch, 3600)
+    assert _run_again(tmp_path) == 1
+    out = _stop_of(capsys, "M1")
+    assert "refused (dirty_worktree_cannot_verify)" in out and "'leftover.txt'" in out
+    assert _charged(ctrl) == charged and run.implementer.starts == ["M1"]
+    (repo / "leftover.txt").unlink()
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+    assert run.implementer.starts == ["M1", "M2"] and _rows(ctrl) == (0, 0)  # the next writer removed the dead row
