@@ -169,6 +169,8 @@ Nothing checks the guidance; follow it yourself.
     becomes a follow-up issue and the reviewer approves.
   - **Round limit.** At most 3 review rounds per PR. If round 3 still
     requests changes, stop and put the remaining findings to the owner.
+- **Issues.** Set relationships between issues with `gh`'s flags (`--parent`,
+  `--blocked-by`), not as text; give each issue one `type/` and its `area/` label.
 - **Scope.** One concern per PR. Keep refactors of security-sensitive code
   separate from features.
 - **Acceptance items must be checkable:** a command, a test or an observable

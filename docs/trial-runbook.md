@@ -592,14 +592,15 @@ do not pass it on your own. `submit-release` cannot pass that approval: use
 `merge-exec` for such a change. Never merge with plain `gh pr merge`.
 
 After the merge, check the deployment on Vercel is healthy and look at the live
-site. The controller cannot yet record a merge made by hand, on GitHub or with
-`merge-exec`: the feature stays `QA_APPROVED` until
-[#855](https://github.com/janne022/agentic-pipeline/issues/855). Note the merge
-commit with `apipe run-trace note` (section 3).
+site. A merge you made yourself, on GitHub or with `merge-exec`, is recorded by
+the next `apipe run` of the feature (#855), which merges nothing; keep the
+feature's worktree until then. Note the merge commit with `apipe run-trace note`
+(section 3).
 
-`verify-landing` records the landing of a feature that is `MERGING`, the state
-`submit-release` (by hand or in a run) sets when it requests a merge. If that
-landing is not recorded yet, use the merge commit:
+`verify-landing` records the same by hand: of a feature that is `QA_APPROVED`
+and merged by hand, or `MERGING`, the state `submit-release` (by hand or in a
+run) sets when it requests a merge. If that landing is not recorded yet, use the
+merge commit:
 
 ```bash
 apipe controller verify-landing --feature <f> --landing-sha <merge-commit> --target-branch master --idempotency-key <f>-landing
@@ -609,8 +610,8 @@ apipe controller evaluate-release --feature <f> --expected-head-sha <sha>
 `evaluate-release` is read-only evidence. `submit-release` is disabled unless
 `release.enabled: true` is set in the `.apipe/pipeline.yaml` of its `--repo` root,
 which is the current directory by default (README, "Release"); this repository
-has it on. `merge-exec` stays the manual merge command; the controller does not
-record what it merges.
+has it on. `merge-exec` stays the manual merge command; it writes nothing to the
+controller, so record its merge with `apipe run` or `verify-landing`.
 
 ## 3. Recording: what to note at each step
 

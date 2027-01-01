@@ -25,7 +25,7 @@ from ._controller_dispatch import _recorded_repair_defects, _require_repair_budg
 from .acceptance_executor import verify_artifacts
 from .manifest import DEFAULT_OWNER_PATHS
 from .mergeauth import NotUnmerged, SourceError, unmerged_reads
-from .mergeprovenance import _APPROVALS, _VERDICTS
+from .mergeprovenance import _APPROVALS, _VERDICTS, ControllerReview, ProvenanceError, controller_receipt
 from .testing_contracts import SHA
 from ._controller_base import (
     CI_STATES,
@@ -76,6 +76,7 @@ class AutoMerge:
     base: str = ""  # the only branch such a merge goes into
     owner_paths: tuple[str, ...] = DEFAULT_OWNER_PATHS  # what such a merge leaves to the owner
     full_suite: str = ""  # the workflow that has to pass on the head first; empty: none
+    target: str = ""  # the default branch a merge by hand is verified against (#855), also when merging is off
 
 
 def auto_merge_policy(root: Path, repository: str, worktree: str) -> AutoMerge:
@@ -86,21 +87,25 @@ def auto_merge_policy(root: Path, repository: str, worktree: str) -> AutoMerge:
     where the manifest could be a branch's own."""
     manifest = _release_manifest(root)
     path = root / ".apipe" / "pipeline.yaml"
-    if not manifest.release_auto_merge:
-        return AutoMerge(False, f"release.auto_merge is not set in {path}")
     named = f"{manifest.owner}/{manifest.name}" if manifest.owner and manifest.name else ""
-    if not named or named.casefold() != str(repository).casefold():
-        return AutoMerge(False, f"release.auto_merge in {path} covers the repository its repo: block names "
-                                f"({named or 'none'}), not {repository}")
+    covered = bool(named) and named.casefold() == str(repository).casefold()
+    inside = not worktree or root.resolve().is_relative_to(Path(worktree).resolve())
+    linked = (root / ".git").is_file()
+    target = (manifest.default_branch or "") if covered and not inside and not linked else ""
+    off = partial(AutoMerge, False, target=target)
+    if not manifest.release_auto_merge:
+        return off(f"release.auto_merge is not set in {path}")
+    if not covered:
+        return off(f"release.auto_merge in {path} covers the repository its repo: block names "
+                   f"({named or 'none'}), not {repository}")
     if not manifest.default_branch:
-        return AutoMerge(False, f"{path} names no repo.default_branch to merge into")
-    if not worktree or root.resolve().is_relative_to(Path(worktree).resolve()):
-        return AutoMerge(False, f"the controller's root {root} is in the feature's worktree, whose setting does "
-                                f"not count")
-    if (root / ".git").is_file():
-        return AutoMerge(False, f"the controller's root {root} is a linked worktree, not a main checkout")
+        return off(f"{path} names no repo.default_branch to merge into")
+    if inside:
+        return off(f"the controller's root {root} is in the feature's worktree, whose setting does not count")
+    if linked:
+        return off(f"the controller's root {root} is a linked worktree, not a main checkout")
     return AutoMerge(True, f"release.auto_merge is set in {path}", manifest.default_branch,
-                     tuple(manifest.release_owner_paths), manifest.release_full_suite)
+                     tuple(manifest.release_owner_paths), manifest.release_full_suite, target)
 
 
 #: #763: the further substantive reviews one contract of a feature can get because a new head replaced an approval.
@@ -179,7 +184,8 @@ def _independent_review_on_head(conn: sqlite3.Connection, feature_id: str, head_
 @contextmanager
 def _release_lock(db_path: Path, feature_id: str) -> Iterator[None]:
     """One release operation per feature (#789): held while ``submit_release`` is between its request and the
-    recorded outcome, so ``resolve_unmerged`` never reads a PR that is still about to be merged.
+    recorded outcome, so ``resolve_unmerged`` never reads a PR that is still about to be merged, and
+    ``verify_landing`` never runs beside either (#855).
 
     An OS file lock next to the database: it is dropped when its process dies. It does not reach between
     Windows and WSL sharing one database."""
@@ -190,7 +196,8 @@ def _release_lock(db_path: Path, feature_id: str) -> Iterator[None]:
         if not _try_lock(fd):
             raise ControllerError("release_in_progress", "$.feature_id", "no running release operation", feature_id,
                                   category="ACCEPTANCE_GAP", retryable=True,
-                                  required_action="wait until the running submit_release or resolve_unmerged ends")
+                                  required_action="wait until the running submit_release, resolve_unmerged or "
+                                                  "verify_landing ends")
         try:
             yield
         finally:
@@ -200,7 +207,7 @@ def _release_lock(db_path: Path, feature_id: str) -> Iterator[None]:
 
 
 def release_running(db_path: Path, feature_id: str) -> bool:
-    """Whether another process is in ``submit_release`` or ``resolve_unmerged`` of this feature."""
+    """Whether another process is in ``submit_release``, ``resolve_unmerged`` or ``verify_landing`` of this feature."""
     try:
         with _release_lock(db_path, feature_id):
             return False
@@ -1352,6 +1359,29 @@ class _ReleaseMixin:
                     conn.execute("ROLLBACK")
                     raise
 
+    def _require_standing_approval(self, conn: sqlite3.Connection, f_row: sqlite3.Row) -> None:
+        """#855: what ``QA_APPROVED`` guarantees still holds for the current head and contract, or a refusal.
+
+        The final QA receipt is read as merge-exec reads it, and no condition of ``evaluate_release`` is unmet. A
+        worktree hold is not one here: it says who may write the worktree now, not what was approved."""
+        fid, head = f_row["feature_id"], f_row["head_sha"]
+        why = [r for r in self._evaluate_release(conn, fid, head, None, True)["reasons"]
+               if r != "WORKTREE_WRITER_UNVERIFIED"]
+        try:
+            stands, evidence = controller_receipt(ControllerReview(self.db_path, fid, root=self.root),
+                                                  f_row["repository"], f_row["pr_number"], head)
+        except ProvenanceError as exc:
+            stands, evidence = False, str(exc)
+        if not stands:
+            why.insert(0, evidence)
+        if why:
+            raise ControllerError(
+                "landing_approval_not_current", "$.approval",
+                "a standing approval of the current head and contract", "; ".join(why),
+                category="ACCEPTANCE_GAP", retryable=False,
+                required_action="the approval does not cover what the feature records now, so this merge is not "
+                                "recorded: " + "; ".join(why))
+
     def verify_landing(
         self,
         feature_id: str,
@@ -1364,7 +1394,12 @@ class _ReleaseMixin:
         expected_revision: int | None = None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Verify GitHub target-branch state independently of the local worktree."""
+        """Verify GitHub target-branch state independently of the local worktree.
+
+        Takes a ``MERGING`` feature (the merge ``submit_release`` asked for) and a ``QA_APPROVED`` one whose pull
+        request was merged by hand (#855): there the approval must still stand for the current head and contract
+        (``_require_standing_approval``), and the record says ``submitted_by_controller: false`` and who GitHub
+        names as ``merged_by`` (None: unknown)."""
         from . import controller as _hub  # tests patch verify_github_landing on agentic_pipeline.controller
         if not re.fullmatch(SHA, landing_sha):
             raise ControllerError("invalid_landing_sha", "$.landing_sha", "40-char lowercase hex SHA", landing_sha)
@@ -1387,78 +1422,99 @@ class _ReleaseMixin:
             cached = self._check_idempotency(conn, idempotency_key, idem_payload)
             if cached is not None:
                 return cached
-            snapshot = self._require_feature_row(conn, feature_id)
-            if expected_revision is not None:
-                self._require_revision(snapshot, expected_revision)
-            if snapshot["feature_state"] != "MERGING":
-                raise ControllerError("landing_not_submitted", "$.feature_state", "MERGING", snapshot["feature_state"], category="ACCEPTANCE_GAP")
-            revision = snapshot["revision"]
-            repository, pr_number, head = snapshot["repository"], snapshot["pr_number"], snapshot["head_sha"]
-        try:
-            readback = _hub.verify_github_landing(repository, pr_number, head, landing_sha, target_branch,
-                                             expected_files_present or [], expected_files_deleted or [])
-        except SourceError as exc:
-            raise ControllerError("landing_readback_unverified", "$.landing", "verified merged PR and target-branch content", str(exc), category="ACCEPTANCE_GAP", retryable=True) from exc
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
+            self._require_feature_row(conn, feature_id)
+        with _release_lock(self.db_path, feature_id):  # never beside submit_release or resolve_unmerged
+            with self._connect() as conn:
                 cached = self._check_idempotency(conn, idempotency_key, idem_payload)
                 if cached is not None:
-                    conn.execute("COMMIT")
                     return cached
-                f_row = self._require_feature_row(conn, feature_id)
-                self._require_revision(f_row, revision)
-                if (f_row["feature_state"] != "MERGING" or f_row["repository"] != repository
-                        or f_row["pr_number"] != pr_number or f_row["head_sha"] != head):
-                    raise ControllerError("stale_landing_evidence", "$.landing", "unchanged submitted feature", None, category="ACCEPTANCE_GAP")
+                snapshot = self._require_feature_row(conn, feature_id)
+                if expected_revision is not None:
+                    self._require_revision(snapshot, expected_revision)
+                state_read = snapshot["feature_state"]
+                if state_read not in ("MERGING", "QA_APPROVED"):
+                    raise ControllerError(
+                        "landing_not_submitted", "$.feature_state",
+                        "MERGING (after submit-release) or QA_APPROVED (merged by hand)", state_read,
+                        category="ACCEPTANCE_GAP",
+                        required_action="only the landing of a submitted merge, or of an approved pull request that "
+                                        "was merged by hand, is recorded")
+                submitted = state_read == "MERGING"
+                if not submitted:
+                    self._require_standing_approval(conn, snapshot)
+                revision = snapshot["revision"]
+                repository, pr_number, head = snapshot["repository"], snapshot["pr_number"], snapshot["head_sha"]
+            try:
+                readback = _hub.verify_github_landing(repository, pr_number, head, landing_sha, target_branch,
+                                                 expected_files_present or [], expected_files_deleted or [])
+            except SourceError as exc:
+                raise ControllerError("landing_readback_unverified", "$.landing", "verified merged PR and target-branch content", str(exc), category="ACCEPTANCE_GAP", retryable=True) from exc
+            readback = dict(readback)
+            merged_by = readback.pop("merged_by", None)
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                    if cached is not None:
+                        conn.execute("COMMIT")
+                        return cached
+                    f_row = self._require_feature_row(conn, feature_id)
+                    self._require_revision(f_row, revision)
+                    if (f_row["feature_state"] != state_read or f_row["repository"] != repository
+                            or f_row["pr_number"] != pr_number or f_row["head_sha"] != head):
+                        raise ControllerError("stale_landing_evidence", "$.landing", "unchanged submitted feature", None, category="ACCEPTANCE_GAP")
+                    if not submitted:
+                        self._require_standing_approval(conn, f_row)
 
-                new_rev = int(f_row["revision"]) + 1
-                conn.execute(
-                    """
-                    UPDATE features
-                       SET feature_state = 'LANDED_VERIFIED',
-                           landing_sha = ?,
-                           landing_verified = 1,
-                           revision = ?,
-                           updated_at = ?
-                     WHERE feature_id = ?
-                    """,
-                    (landing_sha, new_rev, _now_iso(), feature_id),
-                )
-                state = self._serialize_feature(conn, feature_id)
-                state["landing_sha"] = landing_sha
-                state["landing_verified"] = True
-                res = {
-                    "feature_id": feature_id,
-                    "landing_sha": landing_sha,
-                    "target_branch": target_branch,
-                    "verified_landing": True,
-                    "readback": readback,
-                    "state": state,
-                }
-                self._append_journal(
-                    conn,
-                    feature_id=feature_id,
-                    milestone_id=None,
-                    event_type="LANDING_VERIFIED",
-                    actor_role="controller",
-                    run_id=None,
-                    lease_id=None,
-                    expected_revision=f_row["revision"],
-                    new_revision=new_rev,
-                    source_head_sha=landing_sha,
-                    contract_hash=f_row["contract_sha256"],
-                    evidence_ids=[],
-                    idempotency_key=idempotency_key,
-                    payload_for_idempotency=idem_payload,
-                    details=res,
-                    result_snapshot=res,
-                )
-                conn.execute("COMMIT")
-                return res
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+                    new_rev = int(f_row["revision"]) + 1
+                    conn.execute(
+                        """
+                        UPDATE features
+                           SET feature_state = 'LANDED_VERIFIED',
+                               landing_sha = ?,
+                               landing_verified = 1,
+                               revision = ?,
+                               updated_at = ?
+                         WHERE feature_id = ?
+                        """,
+                        (landing_sha, new_rev, _now_iso(), feature_id),
+                    )
+                    state = self._serialize_feature(conn, feature_id)
+                    state["landing_sha"] = landing_sha
+                    state["landing_verified"] = True
+                    res = {
+                        "feature_id": feature_id,
+                        "landing_sha": landing_sha,
+                        "target_branch": target_branch,
+                        "verified_landing": True,
+                        "readback": readback,
+                        "submitted_by_controller": submitted,
+                        **({} if submitted else {"merged_by": merged_by}),
+                        "state": state,
+                    }
+                    self._append_journal(
+                        conn,
+                        feature_id=feature_id,
+                        milestone_id=None,
+                        event_type="LANDING_VERIFIED",
+                        actor_role="controller",
+                        run_id=None,
+                        lease_id=None,
+                        expected_revision=f_row["revision"],
+                        new_revision=new_rev,
+                        source_head_sha=landing_sha,
+                        contract_hash=f_row["contract_sha256"],
+                        evidence_ids=[],
+                        idempotency_key=idempotency_key,
+                        payload_for_idempotency=idem_payload,
+                        details=res,
+                        result_snapshot=res,
+                    )
+                    conn.execute("COMMIT")
+                    return res
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
 
     def enqueue_outbox(
         self,

@@ -60,6 +60,7 @@ class _Remote:
         self.main_changed = []  # what main changed since the branch left it
         self.base_manifest = "version: 1\n"  # .apipe/pipeline.yaml on the base branch
         self.armed = None  # GitHub's autoMergeRequest
+        self.merged_by = None  # the login GitHub names for a merge
 
     def answer(self, argv):
         text = " ".join(argv)
@@ -76,7 +77,8 @@ class _Remote:
             return done({"number": PR, "state": "closed" if self.merged else "open", "merged": self.merged,
                          "merge_commit_sha": LANDED if self.merged else None, "head": {"sha": self.head},
                          "base": {"ref": self.base, "repo": {"full_name": TEST_REPO}},
-                         "changed_files": len(self.files)})
+                         "changed_files": len(self.files),
+                         "merged_by": {"login": self.merged_by} if self.merged_by else None})
         if "/branches/" in text:
             if not argv[2].endswith("/branches/main"):  # the PR's branch is deleted after a merge
                 return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
@@ -431,7 +433,7 @@ NOT_MERGEABLE = {
 }
 
 
-@pytest.mark.parametrize("case", NOT_MERGEABLE)
+@pytest.mark.parametrize("case", [c for c in NOT_MERGEABLE if c != "closed"])  # closed: a stop (#855)
 def test_a_decision_that_is_not_mergeable_ends_as_before(station, case):
     s = station()
     NOT_MERGEABLE[case](s)

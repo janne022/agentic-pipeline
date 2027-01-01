@@ -89,6 +89,7 @@ FROZEN_REFUSAL_CODES = [
     "invalid_verification_field",
     "invalid_worker_id",
     "invalid_worktree_path",
+    "landing_approval_not_current",
     "landing_not_submitted",
     "landing_readback_unverified",
     "lease_not_found",
