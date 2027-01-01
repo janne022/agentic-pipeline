@@ -192,7 +192,6 @@ def test_command_forms_are_refused(command):
     "gh issue create --body \"Part of #12 $EXTRA\"",
     "gh issue create --body \"Part of #12 `date`\"",
     "gh issue create --body \"$(cat body.md)\"",
-    "gh issue create --body \"$(cat <<'EOF'\nPart of #12\nEOF\n)\"",
     "gh issue create --body 'Part of #12",
 ])
 def test_other_commands_and_unreadable_bodies_are_allowed(command):
@@ -236,8 +235,6 @@ def test_literal_heredoc_is_refused(command):
     "gh issue create -F - <<'EOF'\nfound in #12\nEOF",
     "gh issue create -F - <<EOF\nPart of #12\n$EXTRA\nEOF",
     "gh issue create -F - <<EOF\nPart of #12\n$(date)\nEOF",
-    "cat <<'EOF' | gh issue create -F -\nPart of #12\nEOF",
-    "cat <<'A'\nPart of #12\nA\ngh issue create -F - <<'B'\nfine\nB",
     "gh issue create -F - < body.md",
     "gh issue create -F -",
 ])
@@ -337,3 +334,209 @@ def test_a_huge_inline_body_is_judged_quickly():
     started = time.monotonic()
     assert run(create(body)) is None
     assert time.monotonic() - started < 10
+
+
+# --- the command that led to #892 ---------------------------------------------------
+
+_ISSUE_892_SHAPE = """\
+cat > 0.md <<'XEOF'
+## Why
+
+Some text.
+
+## Steps
+STEPS
+XEOF
+cat > 1.md <<'XEOF'
+{first}
+XEOF
+D=o/r
+mkissue() {{ gh issue create --repo $D --title "$1" --label "$2" --body-file $3 | tail -1; }}
+E=$(mkissue "Epic title" "type/epic" 0.md)
+E=${{E##*/}}
+steps=""
+sed -i "s/#EPIC/#$E/" 1.md; n=$(mkissue "Step one" "type/feature,area/guard" 1.md)
+{step}
+sed -i "s/STEPS/$steps/" 0.md
+gh issue edit $E --body-file 0.md
+"""
+_ISSUE_892_FIRST = "Part of #EPIC. Blocks all other steps.\n\n## What\n\nText."
+_ISSUE_892_STEP = 'steps="$steps- [ ] #$n\n"'
+
+
+def test_the_command_that_led_to_issue_892_is_refused(tmp_path):
+    command = _ISSUE_892_SHAPE.format(first=_ISSUE_892_FIRST, step=_ISSUE_892_STEP)
+    assert "Part of #EPIC. Blocks all other steps." in refused(command, tmp_path)
+
+
+def test_the_892_checklist_assignment_alone_is_refused():
+    command = _ISSUE_892_SHAPE.format(first="Step one.", step=_ISSUE_892_STEP)
+    assert "- [ ] #$n" in refused(command)
+
+
+def test_the_892_shape_without_relationships_is_allowed():
+    command = _ISSUE_892_SHAPE.format(first="Step one.", step='steps="$steps $n"')
+    assert run(command) is None
+
+
+# --- heredocs anywhere in a command that creates or edits an issue -------------------
+
+_BAD_FILE = "cat > 1.md <<'EOF'\nPart of #12\nEOF\n"
+
+
+@pytest.mark.parametrize("command", [
+    _BAD_FILE + "gh issue create -F 1.md",
+    _BAD_FILE + "gh issue edit 3 --body-file 1.md",
+    _BAD_FILE + "f() { gh issue create -F $1; }\nf 1.md",
+    _BAD_FILE + "f()\n{\n  gh issue create -F $1\n}\nf 1.md",
+    _BAD_FILE + "function f { gh issue create -F $1; }; f 1.md",
+    _BAD_FILE + "for f in 1.md; do gh issue create -F \"$f\"; done",
+    _BAD_FILE + "while read -r f; do\n  gh issue create -F \"$f\"\ndone < list",
+    _BAD_FILE + "n=$(gh issue create -F $f)",
+    _BAD_FILE + "n=\"$(gh issue create -F $f | tail -1)\"",
+    _BAD_FILE + "n=`gh issue create -F $f`",
+    _BAD_FILE + "echo \"made $(gh issue create --title \"t\" -F $f)\"",
+    "gh issue create -F x.md\n" + _BAD_FILE,
+    "cat <<'EOF' | gh issue create -F -\nPart of #12\nEOF",
+    "cat <<'A'\nPart of #12\nA\ngh issue create -F - <<'B'\nfine\nB",
+    "tee 1.md <<\\EOF >/dev/null\nPart of #12\nEOF\ngh issue create -F 1.md",
+    "BODY=$(cat <<'EOF'\nPart of #12\nEOF\n)\ngh issue create --body \"$BODY\"",
+    "cat > 1.md <<EOF\nPart of #$E\nEOF\ngh issue create -F 1.md",
+    "gh issue create -F - <<EOF\nBlocked by #${E}\nEOF",
+])
+def test_a_heredoc_beside_an_issue_command_is_refused(command):
+    refused(command)
+
+
+@pytest.mark.parametrize("command", [
+    "gh issue create --body fine\ngit commit -F - <<'EOF'\nPart of #12\nEOF",
+    "gh issue create --body fine && git commit -m \"$(cat <<'EOF'\nPart of #12\nEOF\n)\"",
+    "gh issue create --body fine\ngh pr create --body \"$(cat <<'EOF'\nPart of #12\nEOF\n)\"",
+    "gh issue create --body fine\ngh pr create -F - <<'EOF'\nPart of #12\nEOF",
+    "gh issue create --body fine\ncat <<'EOF' | gh pr edit 3 -F -\nPart of #12\nEOF",
+    "gh issue create --body fine\ngh -R o/r issue comment 3 -F - <<'EOF'\nPart of #12\nEOF",
+    "cat > n.md <<'EOF'\nPart of #12\nEOF\necho \"gh issue create\"",
+    "git commit -F - <<'EOF'\ngh issue create\nPart of #12\nEOF",
+    "cat > n.md <<'EOF'\nPart of #12\nEOF\ngh issue view 3",
+    "gh issue create --body fine\ncat > n.md <<EOF\nPart of #12\n$EXTRA\nEOF",
+    "gh issue create --body fine\ncat > n.md <<'EOF'\nfound in #12\nEOF",
+])
+def test_other_heredocs_are_allowed(command):
+    assert run(command) is None, command
+
+
+# --- --body "$(cat <<EOF ...)" ------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    "gh issue create --body \"$(cat <<'EOF'\nPart of #12\nEOF\n)\"",
+    "gh issue create --title t --body \"$(cat <<EOF\nPart of #12\nEOF\n)\"",
+    "gh issue create --body \"$(cat <<EOF\nPart of #12\n$EXTRA\nEOF\n)\"",
+    "gh issue create -b \"$(cat <<-'EOF'\n\tPart of #12\n\tEOF\n)\"",
+    "gh issue create --body=\"$(cat <<'EOF'\nit's `code` (x\n\nPart of #12\nEOF\n)\"",
+    "gh issue edit 3 --body \"$(cat <<'EOF'\nBlocked by #12\nEOF\n)\"",
+    "gh issue create --body \"$(cat <<'EOF'\nPart of #12\nEOF)\"",
+])
+def test_a_cat_heredoc_body_is_judged(command):
+    assert "#12" in refused(command)
+
+
+def test_a_harmless_cat_heredoc_body_is_allowed():
+    assert run("gh issue create --body \"$(cat <<'EOF'\nfound in #12\nEOF\n)\"") is None
+
+
+# --- placeholders -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body", [
+    "Part of #EPIC", "Blocked by #$E", "Depends on #${E}", "Parent: #<n>", "Blocks #N",
+    "Part of owner/repo#<epic number>", "- [ ] #$n", "- [ ] #EPIC", "- [ ] #<n>",
+])
+def test_a_placeholder_reference_is_refused(body):
+    refused(create(body))
+
+
+@pytest.mark.parametrize("body", [
+    "Part of #Section", "Part of # 12", "# Title", "Needs # of retries",
+    "- [ ] #todo-list", "Part of #epic", "Part of\n# Title",
+])
+def test_headings_and_other_hashes_are_allowed(body):
+    assert run(create(body)) is None
+
+
+@pytest.mark.parametrize("command", [
+    "gh issue create --body \"Part of #$E\"",
+    "gh issue create --body \"Part of #${EPIC}\"",
+    "gh issue create --body \"- [ ] #$1\"",
+    "steps=\"$steps- [ ] #$n\"; gh issue create --body \"$steps\"",
+    "steps=\"${steps}\n- [ ] #$n\"; gh issue edit 3 --body \"$steps\"",
+    "steps+=\"- [ ] #$n\\n\"; gh issue edit 3 --body \"$steps\"",
+    "for n in 1 2; do s=\"$s- [ ] #$n\n\"; done; gh issue create --body \"$s\"",
+])
+def test_a_placeholder_the_shell_fills_in_is_refused(command):
+    refused(command)
+
+
+@pytest.mark.parametrize("command", [
+    "gh issue create --body \"Part of #$E $EXTRA\"",
+    "gh issue create --body \"Part of #$(cat n)\"",
+    "title=\"$t #$n\"; gh issue create --body x",
+    "steps=\"$other- [ ] #$n\"; gh issue create --body x",
+    "steps=\"$steps- [ ] #$n test it\"; gh issue create --body x",
+    "steps=\"$steps- [ ] #$n\"; gh pr create --body \"$steps\"",
+])
+def test_other_expansions_and_assignments_are_allowed(command):
+    assert run(command) is None, command
+
+
+# --- a heading over a list of bare references ---------------------------------------
+
+
+@pytest.mark.parametrize("body", [
+    "## Blocked by\n\n- #12\n- #13",
+    "## Depends on\n- [ ] owner/repo#12",
+    "### Parent\n* #12, #13",
+    f"## **Parent:**\n1. {URL}",
+    "# Blocked by\n- #EPIC and #13.",
+])
+def test_a_heading_over_bare_references_is_refused(body):
+    refused(create(body))
+
+
+@pytest.mark.parametrize("body", [
+    "## Blocked by\n\nNothing",
+    "## Blocked by\n- #12 because of the parser",
+    "## Blocked by\nsee\n- #12",
+    "## Related\n- #12",
+    "## Parent\n#12",
+    "```\n## Blocked by\n- #12\n```",
+    "## Blocked by\n```\n- #12\n```",
+])
+def test_other_headings_and_lists_are_allowed(body):
+    assert run(create(body)) is None
+
+
+# --- speed --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    "gh issue create --body x\n" + "cat > f <<'EOF'\nfound in #12\nEOF\n" * 6000,
+    "gh issue create --body x\ncat > f <<'EOF'\n" + "found in #12\n" * 16000 + "EOF",
+    "gh issue create --body x; " + "a;" * 100_000,
+    "gh issue create --body \"" + "$(echo x) " * 20_000 + "\"",
+    "gh issue create --body x " + "x" * 200_000,
+    "gh issue create --body x\n## " + " " * 200_000,
+    "gh issue create --body '## Blocked by" + " " * 100_000 + ":" + " " * 100_000 + "x'",
+    "gh issue create --body '- [ ] #12" + " " * 200_000 + "x'",
+    "gh issue create --body '## Parent\n- #12" + " " * 200_000 + "x'",
+    "gh issue create --body x " + "\"$(cat <<'E'\nfine\nE\n)\" " * 9000,
+    "gh issue create --body x\n" + "<<a " * 50_000,
+], ids=["heredocs", "long-heredoc", "commands", "substitutions", "word", "comment", "heading",
+        "checklist-spaces", "list-spaces", "many-substituted-heredocs", "heredoc-operators"])
+def test_a_large_command_is_judged_quickly(command):
+    import time
+
+    assert len(command) > 190_000
+    started = time.monotonic()
+    assert guard_plugin._check_issue_relationships(command) is None
+    assert time.monotonic() - started < 2

@@ -13,9 +13,9 @@ file_hashes:
   - 11f734076066 src/agentic_pipeline/folder_links.py
   - 1b7b8ea99f5d src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
-  - 63133f104931 src/agentic_pipeline/guard_plugin.py
+  - 5a2837230601 src/agentic_pipeline/guard_plugin.py
   - df19c7fe06bb src/agentic_pipeline/install_claude.py
-fingerprint: sha256:8d036989f94bfba01339074e74cb46d3b2c09276f54d294de34482ece34f6819
+fingerprint: sha256:547f0585a66674b6a28224e0b173511cb85359609e91035cd5fb2310fe90048e
 ---
 
 # Install the Claude Code mode on another repo
@@ -529,28 +529,46 @@ which GitHub does not show as one. The message names the line and the flags:
 Refused, in any case, at the start of a line (after list markers, quote marks,
 heading marks or emphasis) or of a sentence: `part of`, `parent`, `blocked by`,
 `depends on`, `blocks`, `blocking`, `needs` or `sub-issue of`, followed directly
-(a colon may stand between) by `#12`, `owner/repo#12` or a GitHub issue URL; and
-a checklist item that is only such a reference. Fenced code, inline code and
-text in double quotes are ignored. "found in #12", "fixed by #34", "see #5", a
-checklist item with text of its own, comments and pull requests are allowed.
+(a colon may stand between) by an issue reference; a checklist item that is only
+a reference, also one appended to a variable (`steps="$steps- [ ] #$n"`); and a
+heading of one of those words over a list item that holds only references. A
+reference is `#12`, `owner/repo#12`, a GitHub issue URL, or a number filled in
+later: `#EPIC`, `#N`, `#<n>`, `#$n`, `#${n}`. Fenced code, inline code and text
+in double quotes are ignored. "found in #12", "fixed by #34", "see #5", a list
+item with text of its own, comments and pull requests are allowed.
 
-The body is read from `--body`/`-b`, from a `--body-file`/`-F` that is a regular
-UTF-8 file of at most 256 KiB (a relative path against the tool call's cwd and
-literal `cd`s in the command), and from a literal heredoc on `--body-file -`.
+The body is read from:
+
+- `--body`/`-b`, also `--body "$(cat <<EOF ... EOF)"`, by its literal text;
+- a `--body-file`/`-F` that is a regular UTF-8 file of at most 256 KiB (a
+  relative path against the tool call's cwd and literal `cd`s in the command);
+- every literal heredoc in the same command, wherever it is written to, as long
+  as the command creates or edits an issue somewhere, also in a function, a loop
+  or `$(...)`. Not read: a heredoc of `gh pr`, `gh issue comment`/`close` or
+  `git commit`, on its stdin, in a `$(...)` argument or piped to it by `cat`.
 
 It is a help, not a security boundary: it runs after every other rule and an
 error of its own allows the call. Accepted gaps:
 
-- a body with shell expansion (`"$BODY"`, `"$(cat <<'EOF' ...)"`, an unquoted
-  heredoc with `$` or a backtick), a pipe or `<` redirect into `--body-file -`,
-  and `--editor`, `--web`, `--recover`, `--template` or the prompts;
+- a body with shell expansion other than an issue number (`"$BODY"`, an unquoted
+  heredoc with `$EXTRA` or a backtick outside `$(cat <<EOF)`), a pipe from
+  anything but a heredoc or a `<` redirect into `--body-file -`, and
+  `--editor`, `--web`, `--recover`, `--template` or the prompts;
 - a `--body-file` that is missing, too large, or preceded in the same command
   by anything that could have written it (a redirect, or a command other than
   `cd`, `gh`, `echo`, `cat`, `grep` and a few more);
-- `bash -c`, `$(...)`, scripts, aliases, `gh api` and other tools;
-- a relationship in other words, on a list line under a heading (`## Blocked by`
-  then `- #12`), or a URL of a pull request;
+- text the command builds otherwise: quoted strings given to `echo`, `printf`,
+  `sed` or a variable (except the checklist item above), a checklist item whose
+  assignment has another variable or text before it;
+- `bash -c`, scripts, aliases, `gh api` and other tools; a `case` pattern
+  without `(` inside `$(...)`;
+- a relationship in other words, a list under another heading, or a URL of a
+  pull request;
 - without a cwd (the Hermes plugin gets none), relative body files are not read.
+
+False refusals are possible: a heredoc in such a command is judged also when it
+goes elsewhere (notes, or a file that `gh pr create -F` reads later), and so is
+a function that is never called. Run the two in separate commands.
 
 ## The guard protects its own configuration
 
