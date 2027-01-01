@@ -548,7 +548,8 @@ class Belt:
                     raise
                 out = RunResult("waiting", waiting_on=(  # #820: another one's verification: no failure, no attempt
                     f"{exc.code}: {exc.required_action}. Run apipe run again then; the reservation of a run that was "
-                    f"killed lapses at its time limit or at a reboot"))
+                    f"killed lapses at its time limit or at a reboot, and a verifier it left running holds the "
+                    f"worktree until its process ends or a reboot"))
             if out is not None:
                 return dataclasses.replace(out, notes=notes, feature_id=feature_id)
 
@@ -1545,7 +1546,8 @@ class Belt:
         filed = any(r["head_sha"] == head and r["contract_hash"] == contract and CI_NO_COMMIT_ID in r["failing_ids"]
                     for r in rows)
         if (ran and not ran.get("done") and not ran.get("lease_id")  # #820: opened, then the belt died or was refused
-                and next(m for m in _milestones(f) if m["id"] == ran["milestone_id"])["state"] == "VERIFIED"):
+                and next(m for m in _milestones(f) if m["id"] == ran["milestone_id"])["state"] == "VERIFIED"
+                and self._may_reopen(f, ran)):
             return self._run_ci_fix(f, ran)  # the same run id: its routing is recorded once
         if ran.get("infra"):  # another run for this head, up to the bound; each stop opens the next bounded batch
             tried = sum(r["head_sha"] == head and r["contract_hash"] == contract and CI_INFRA_ID in r["failing_ids"]
@@ -1657,8 +1659,11 @@ class Belt:
         m = next((m for m in _milestones(f) if m["id"] == rep["milestone_id"]), None)
         if m is None:
             return None
-        if m.get("active_lease_id"):  # ours, or a lease of this run that a crash left unsaved
-            return (rep, m) if rep["lease_id"] in (None, m["active_lease_id"]) else None
+        active = m.get("active_lease_id")
+        if active:  # ours, or a lease of this run that a crash left unsaved, never another run's worker (#820)
+            ours = rep["lease_id"] == active if rep["lease_id"] else any(
+                x["lease_id"] == active and x["run_id"] == rep["run_id"] for x in f.get("active_leases") or ())
+            return (rep, m) if ours else None
         return (rep, m) if rep["lease_id"] and m["state"] == "CHECKPOINTED" else None  # the lease ran out
 
     def _resume_ci_fix(self, f: dict, rep: dict, m: dict) -> RunResult | None:
@@ -1686,6 +1691,28 @@ class Belt:
         if rep.get("done"):  # the worker ended; only the hand-over to verification is left
             return self._hand_over_ci_fix(rep)
         return self._run_ci_fix(f, rep)
+
+    def _may_reopen(self, f: dict, rep: dict) -> bool:
+        """#820: whether a CI fix record without a saved lease can go on under its run id. The milestone holds no
+        lease here, so a journaled lease of this run has ended and repeating its key is refused. So is a routing
+        decision journaled with another payload (an earlier version). On False the caller opens a new run."""
+        keys = {e.get("idempotency_key") for e in self.ctl.list_events(self.fid)}
+        if self._key("lease", rep["run_id"]) in keys:
+            return False
+        if rep.get("routing") is None and self._key("route", rep["run_id"]) in keys:
+            try:  # journaled: this only reads the record back, or refuses
+                rep["routing"] = self._route_ci_fix(f, rep)
+            except ControllerError as exc:
+                if exc.code != "idempotency_payload_conflict":
+                    raise
+                return False
+        return True
+
+    def _route_ci_fix(self, f: dict, rep: dict) -> dict:
+        return self.ctl.resolve_milestone_routing(
+            self.fid, rep["milestone_id"], surfaces=sorted({s for x in _milestones(f) for s in x["surfaces"]}),
+            requested_tier=rep.get("tier"), rationale=f"belt CI fix {rep['run_id']}",
+            idempotency_key=self._key("route", rep["run_id"]))
 
     def _run_ci_fix(self, f: dict, rep: dict) -> RunResult | None:
         fid, run_id, head, mid = self.fid, rep["run_id"], rep["head"], rep["milestone_id"]
@@ -1717,10 +1744,7 @@ class Belt:
         try:
             routing = rep.get("routing")
             if routing is None:
-                routing = self.ctl.resolve_milestone_routing(
-                    fid, mid, surfaces=surfaces, requested_tier=rep.get("tier"), rationale=f"belt CI fix {run_id}",
-                    idempotency_key=self._key("route", run_id))
-                rep["routing"] = routing
+                routing = rep["routing"] = self._route_ci_fix(f, rep)
                 self._save()
             if not leased:
                 lease = self.ctl.acquire_lease(

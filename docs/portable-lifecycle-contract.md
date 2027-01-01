@@ -314,8 +314,11 @@ one exits 2 with `run_in_progress` and does nothing. A run that finds the worktr
 by another verification (`worktree_verification_in_progress`) ends waiting (exit 3); it
 is not a failed attempt. A run that died after the controller recorded a routing decision
 goes on with that decision: the same idempotency key with the same content returns the
-record, and with other content is refused (`idempotency_payload_conflict`). A decision recorded by an earlier
-version carries another payload, so repeating its key is refused the same way.
+record, and with other content is refused (`idempotency_payload_conflict`). A decision
+recorded by an earlier version carries another payload, so repeating its key is refused the
+same way. A CI fix whose lease was never saved keeps its run id only while that can succeed:
+the milestone holds that run's own lease, or no lease of it was journaled and its routing
+record repeats. Otherwise the run opens a new CI fix run, which is charged no extra attempt.
 
 Releasing a stranded hold (#735; changes the #168 owner decision "no release after a
 controller restart"). The controller database already records, per supervised root,

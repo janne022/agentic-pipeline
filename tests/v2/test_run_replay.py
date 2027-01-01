@@ -4,6 +4,7 @@ Real Controller and real Belt on real git commits; the model, QA, CI and merge a
 """
 from __future__ import annotations
 
+import json
 import multiprocessing
 import shutil
 import sqlite3
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from agentic_pipeline import _controller_verification
+from agentic_pipeline._controller_base import _payload_digest
 from agentic_pipeline.controller import ControllerError
 from test_belt_failed_ci import FIX, _fix_rig
 from test_belt_repair import _repair_rig, _time_passes
@@ -167,6 +169,94 @@ def test_a_ci_fix_lease_that_ran_out_after_the_dispatch_record_is_taken_over(tmp
     assert result.outcome == "decision" and "no new pushed commit" in result.decision.evidence["summary"], result.render()
     assert len([e for e in _events(ctrl, ROUTED) if "-cifix-" in e["idempotency_key"]]) == 1
     assert run.implementer.starts == ["M1", "M2", FIX]
+
+
+# -- 2: a CI fix whose run id cannot be used again gets a new one ------------------------------------
+
+def _retries_commit_nothing(worker):
+    """The milestone worker commits once per milestone; a later run of it pushes nothing new."""
+    start = worker.start
+
+    def again(task, role, context, ownership):
+        if context.startswith("You are fixing failed CI") or task["milestone_id"] not in worker.starts:
+            return start(task, role, context, ownership)
+        if task["run_id"] not in worker.runs:
+            worker.starts.append(task["milestone_id"])
+            worker.runs[task["run_id"]] = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=worker.worktree, text=True).strip()
+        return {"run_id": task["run_id"], "milestone_id": task["milestone_id"]}
+
+    worker.start = again
+
+
+def _fix_leases(ctrl):
+    return [e for e in _events(ctrl, "MILESTONE_LEASE_ACQUIRED")  # g0:allow:secrets journal event name
+            if "-cifix-" in e["idempotency_key"]]
+
+
+def _crash_at_the_fix_lease(ctrl, run, monkeypatch):
+    """The belt dies right after the controller leased the milestone to a CI fix, and that lease runs out."""
+    real = ctrl.acquire_lease
+    _die_after(ctrl, "acquire_lease", "-cifix-")
+    with pytest.raises(_Crash):
+        run.run(FID)
+    ctrl.acquire_lease = real
+    _time_passes(monkeypatch, run.lease_ttl_seconds + 60)
+    assert ctrl.expire_leases()
+
+
+@pytest.mark.parametrize("crashes", [1, 3])
+def test_a_ci_fix_whose_unsaved_lease_ran_out_gets_a_new_run(tmp_path, monkeypatch, crashes):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    _retries_commit_nothing(run.implementer)
+    for _ in range(crashes):
+        _crash_at_the_fix_lease(ctrl, run, monkeypatch)
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts == ["M1", "M2", *["M2"] * crashes, FIX]  # one retry per crash, one fix worker
+    assert len({e["run_id"] for e in _fix_leases(ctrl)}) == len(_fix_leases(ctrl)) == crashes + 1
+    assert len(ctrl.failure_attempts(FID)) == 1  # the crashes are charged no attempt
+
+
+def test_the_lease_of_an_ordinary_retry_is_not_taken_for_the_ci_fix(tmp_path, monkeypatch):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    _retries_commit_nothing(run.implementer)
+    _crash_at_the_fix_lease(ctrl, run, monkeypatch)
+    observe, alive = run.implementer.observe, [True]
+    run.implementer.observe = lambda w: ({"state": "running", "waiting_on": "the retry works"}
+                                         if alive and "cifix" not in w["run_id"] else observe(w))
+    for _ in range(2):
+        result = run.run(FID)
+        assert result.outcome == "waiting" and "the retry works" in result.waiting_on, result.render()
+    assert run.implementer.starts == ["M1", "M2", "M2"] and len(_fix_leases(ctrl)) == 1  # no second worker
+    alive.clear()
+    assert run.run(FID).outcome == "merge_decision"
+    assert run.implementer.starts == ["M1", "M2", "M2", FIX]
+
+
+def test_a_ci_fix_routed_by_an_earlier_version_gets_a_new_run(tmp_path):
+    ctrl, run, _ = _fix_rig(tmp_path)
+    real, died = ctrl.resolve_milestone_routing, []
+
+    def as_the_earlier_version(*args, **kw):
+        out = real(*args, **kw)
+        if died or "-cifix-" not in kw["idempotency_key"]:
+            return out
+        old = {"resolved_model": out["resolved_model"], "resolved_provider": out["resolved_provider"]}
+        with ctrl._connect() as conn:  # the row as it was journaled: digest of the selection, a short snapshot
+            assert conn.execute(
+                "UPDATE journal_events SET payload_sha256 = ?, result_snapshot_json = ? WHERE idempotency_key = ?",
+                (_payload_digest({"selection": out}), json.dumps(old), kw["idempotency_key"])).rowcount == 1
+        died.append(1)
+        raise _Crash("resolve_milestone_routing")
+
+    ctrl.resolve_milestone_routing = as_the_earlier_version
+    with pytest.raises(_Crash):
+        run.run(FID)
+    result = run.run(FID)
+    assert result.outcome == "merge_decision", result.render()
+    assert run.implementer.starts == ["M1", "M2", FIX] and len(ctrl.failure_attempts(FID)) == 1
+    assert len([e for e in _events(ctrl, ROUTED) if "-cifix-" in e["idempotency_key"]]) == 2
 
 
 # -- 3: two runs of one feature ------------------------------------------------------------------
