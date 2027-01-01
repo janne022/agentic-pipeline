@@ -663,6 +663,72 @@ def test_doctor_flags_hook_command_that_differs_from_installed_form(target, caps
     assert "differs from the installed form" in capsys.readouterr().out
 
 
+def _write_hook(target: Path, **changes: object) -> Path:
+    """Change the installed guard hook (`command`, `timeout`)."""
+    path = target / ".claude" / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings["hooks"]["PreToolUse"][0]["hooks"][0].update(changes)
+    path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    return path
+
+
+def _installed_command(path: Path) -> str:
+    return json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def test_previous_hook_command_is_the_old_text():
+    command = install_claude.previous_hook_command()
+    assert "APIPE_HOME not set to a agentic-pipeline checkout; blocking" in command
+    assert command != install_claude.hook_command("checkout")
+    assert command.endswith(guard_hook.FAIL_CLOSED_TAIL)
+
+
+def test_doctor_reports_the_previous_hook_command_as_older_and_install_updates_it(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = _write_hook(target, command=install_claude.previous_hook_command())
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "guard hook command is an older version" in out
+    assert "run `apipe install claude` outside the session" in out
+    assert "old absolute-path form" not in out
+    assert "differs from the installed form" not in out
+    assert install(target) == 0
+    assert _installed_command(path) == install_claude.hook_command("checkout")
+    assert doctor(target) == 0
+
+
+def test_previous_hook_command_in_a_changed_entry_is_not_overwritten(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    path = _write_hook(target, command=install_claude.previous_hook_command(), timeout=5)
+    before = path.read_bytes()
+    capsys.readouterr()
+    assert doctor(target) == 1
+    assert "re-run with --force" in capsys.readouterr().out
+    assert install(target) == 1
+    assert path.read_bytes() == before
+    assert install(target, "--force") == 0
+    assert _installed_command(path) == install_claude.hook_command("checkout")
+
+
+def test_a_hand_changed_previous_hook_command_stays_the_users(target, capsys):
+    assert install(target) == 0
+    commit_manifest(target)
+    changed = install_claude.previous_hook_command().replace("-P -m", "-P -W error -m")
+    path = _write_hook(target, command=changed)
+    capsys.readouterr()
+    assert doctor(target) == 1
+    out = capsys.readouterr().out
+    assert "older version" not in out
+    assert "re-run with --force unless the change is yours" in out
+    assert install(target) == 1
+    assert _installed_command(path) == changed
+    assert install(target, "--force") == 0
+    assert _installed_command(path) == install_claude.hook_command("checkout")
+
+
 def _run_write_hook(target: Path, tool: str, tool_input: dict):
     payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(target)}
     full_env = {k: v for k, v in os.environ.items()

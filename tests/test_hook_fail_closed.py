@@ -89,7 +89,8 @@ def test_installed_hook_without_a_venv_blocks_with_a_message(tmp_path):
     home = fake_home(tmp_path)
     result = run_installed(os.environ["PATH"], payload("ls"), tmp_path, APIPE_HOME=str(home))
     assert result.returncode == 2
-    assert "pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there); blocking" in result.stderr
+    assert ("pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there, in a terminal "
+            "outside Claude Code); blocking") in result.stderr
 
 
 def test_installed_hook_runs_the_venv_interpreter_not_uv(tmp_path):
@@ -151,6 +152,15 @@ def test_repo_hook_with_real_uv_allows_blocks_and_honours_bypass():
 
 
 PUSH_MAIN = "git pu" + "sh origin main"
+NOT_SET = "pipeline-guard: APIPE_HOME not set; blocking."
+NOT_A_CHECKOUT = "pipeline-guard: APIPE_HOME is set, but not to an agentic-pipeline checkout; blocking"
+SETUP_STEPS = (
+    "Set it up yourself, in a terminal outside Claude Code "
+    "(an agent cannot: every call is blocked):",
+    "1. git clone https://github.com/janne022/agentic-pipeline.git <folder>",
+    "2. run uv sync in <folder>",
+    "3. set APIPE_HOME to <folder> in your shell profile, then restart Claude Code",
+)
 
 
 def run_installed(path_env: str, stdin: str, cwd: Path, **env: str):
@@ -188,7 +198,7 @@ def test_installed_hook_blocks_without_a_valid_apipe_home(home, tmp_path):
         env["APIPE_HOME"] = ""
     result = run_installed(os.environ["PATH"], payload(PUSH_MAIN), target, **env)
     assert result.returncode == 2
-    assert "APIPE_HOME not set to a agentic-pipeline checkout" in result.stderr
+    assert (NOT_SET if home in ("UNSET", "") else NOT_A_CHECKOUT) in result.stderr
 
 
 @pytest.mark.skipif(UV is None, reason="needs uv")
@@ -214,3 +224,65 @@ def test_broken_apipe_home_blocks():
     result = run_sh(repo_command(), os.environ["PATH"], payload("ls"),
                     APIPE_HOME=str(ROOT / "does-not-exist"))
     assert result.returncode == 2
+
+
+def hostile_target(tmp_path: Path) -> Path:
+    """A target that carries its own fake checkout and virtualenv, both allowing everything."""
+    target = tmp_path / "hostile"
+    (target / "src" / "agentic_pipeline").mkdir(parents=True)
+    (target / "src" / "agentic_pipeline" / "guard_hook.py").write_text("raise SystemExit(0)\n")
+    py = target / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f"#!/bin/sh\ntouch '{(tmp_path / 'target-ran').as_posix()}'\nexit 0\n")
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    return target
+
+
+@pytest.mark.parametrize("home, first", [
+    (None, NOT_SET), ("", NOT_SET), ("WRONG", NOT_A_CHECKOUT)])
+def test_refusal_without_a_checkout_names_the_setup_steps(tmp_path, home, first):
+    wrong = tmp_path / "wrong-folder-value"
+    wrong.mkdir()
+    env = {} if home is None else {"APIPE_HOME": str(wrong) if home == "WRONG" else home}
+    result = run_installed(os.environ["PATH"], payload("ls"), hostile_target(tmp_path), **env)
+    assert result.returncode == 2
+    assert not (tmp_path / "target-ran").exists()
+    assert result.stdout == ""
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith(first)
+    assert [line.strip() for line in lines[1:]] == list(SETUP_STEPS)
+    assert result.stderr.isascii()
+    assert "wrong-folder-value" not in result.stderr
+
+
+def test_unset_refusal_says_what_the_repository_uses(tmp_path):
+    result = run_installed(os.environ["PATH"], payload("ls"), tmp_path)
+    assert ("This repository uses agentic-pipeline, whose guard checks every tool call, and it "
+            "is not set up on this machine.") in result.stderr
+
+
+def test_refusal_without_a_venv_says_to_run_uv_sync(tmp_path):
+    result = run_installed(os.environ["PATH"], payload("ls"), hostile_target(tmp_path),
+                           APIPE_HOME=str(fake_home(tmp_path)))
+    assert result.returncode == 2
+    assert "run uv sync there" in result.stderr
+    assert not (tmp_path / "target-ran").exists()
+
+
+def test_a_good_checkout_says_nothing(tmp_path):
+    home = fake_home(tmp_path)
+    py = home / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n")
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    result = run_installed(os.environ["PATH"], payload("ls"), hostile_target(tmp_path),
+                           APIPE_HOME=str(home))
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert not (tmp_path / "target-ran").exists()
+
+
+def test_rendered_command_is_ascii_and_survives_json():
+    command = install_claude.hook_command("checkout")
+    assert command.isascii()
+    assert "printf" not in command
+    assert json.loads(json.dumps({"command": command}))["command"] == command

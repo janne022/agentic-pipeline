@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 7ea376433874 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:897acb711a98e03d5f74b31b03b4491457011c1128935e0a2578745ffbbfea27
+  - 19c412d7eb0e src/agentic_pipeline/install_claude.py
+fingerprint: sha256:8a8f301e5e5e8ffb6b968259f1b47f0a944a1507e00e8307017f167496fa9b88
 ---
 
 # Install the Claude Code mode on another repo
@@ -127,7 +127,11 @@ expands `${VAR}` and `${VAR:-default}` in `.mcp.json`
 .mcp.json"). The hook command first checks that `$APIPE_HOME` is non-empty and
 holds `src/agentic_pipeline/guard_hook.py`, and otherwise exits 2 (blocks)
 before any interpreter runs, so an unset or empty variable can never make the
-hook use the target's own project. `doctor` reports `APIPE_HOME` unset or wrong, and any
+hook use the target's own project. The refusal says whether the variable is unset
+or does not name a checkout (without printing its value) and gives the setup
+steps, for the person to run in a terminal outside Claude Code: `git clone
+https://github.com/janne022/agentic-pipeline.git <folder>`, `uv sync` there, set
+`APIPE_HOME` to that folder in the shell profile, restart Claude Code. `doctor` reports `APIPE_HOME` unset or wrong, and any
 installed file that still holds an absolute pipeline path (the old form);
 `--force` migrates it.
 
@@ -300,7 +304,7 @@ else `"$APIPE_HOME/.venv/bin/python"`, with `-P -m agentic_pipeline.guard_hook`.
 That saves the `uv` start-up on every tool call. The checkout therefore needs a
 virtualenv: `apipe install claude` runs `uv sync` in it when `.venv` is missing,
 and without one the hook prints `pipeline-guard: no virtualenv in $APIPE_HOME
-(run uv sync there); blocking` and exits 2. `doctor` reports a missing venv.
+(run uv sync there, in a terminal outside Claude Code); blocking` and exits 2. `doctor` reports a missing venv.
 The work tree is found by walking up to `.git` (no `git` subprocess; the
 `GIT_DIR`/`GIT_WORK_TREE` overrides and bare repositories are not honoured), and
 `yaml` is imported only for a target that has a `.apipe/pipeline.yaml`.
@@ -560,7 +564,10 @@ cannot be proven read-only.
 
 `doctor` also warns when `.claude/settings.json` or `.claude/settings.local.json`
 sets `env.APIPE_HOME` (it can point the guard at another checkout) or when the
-hook command differs from the installed form.
+hook command differs from the installed form. A checkout-mode hook command from
+before the refusals gave setup steps is reported as an older version instead: a
+plain `apipe install claude` updates it while the rest of the guard entry is as
+installed; otherwise it takes `--force`, like any changed entry.
 
 ## Vendored code and the diff gates
 
