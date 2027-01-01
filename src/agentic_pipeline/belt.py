@@ -1402,8 +1402,8 @@ class Belt:
             if left["lost"]:
                 todo.append(f"git does not track these and they were there when the contract was approved; restore "
                             f"their content or approve the contract again: {_named(left['lost'])}")
-            for path, content in list(receipts.items())[:10]:
-                todo.append(f"restore the verification receipt {path!r} in {self.project}" + (
+            for receipt, content in list(receipts.items())[:10]:
+                todo.append(f"restore the verification receipt {receipt!r} in {self.project}" + (
                     f" with exactly this content and no newline: {content}" if content else ""))
             needed = ". ".join(todo) + f". Then {needed}"
         what = (f"the verification of milestone {hit.milestone_id} ran longer than the limit of {limit} s "
