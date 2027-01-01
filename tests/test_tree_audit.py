@@ -60,7 +60,8 @@ def test_the_suite_fails_a_test_that_writes_into_the_real_tree() -> None:
 def _child_env() -> dict[str, str]:
     # CI and BUILD_NUMBER stop pytest from shortening its summary lines.
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith("PYTEST_") and k not in ("CI", "BUILD_NUMBER")}
+           if (not k.startswith("PYTEST_") or k == "PYTEST_DEBUG_TEMPROOT")  # the session's, #859
+           and k not in ("CI", "BUILD_NUMBER")}
     env["PYTHONPATH"] = os.pathsep.join([str(TESTS), str(REPO / "src")])
     return env
 

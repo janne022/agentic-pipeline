@@ -6,8 +6,8 @@ status: current
 covers:
   - tests/conftest.py
 file_hashes:
-  - d3e1fa77abfc tests/conftest.py
-fingerprint: sha256:eb8f558f529d5573ca80f43bfcfb47dedbc8d73a03a9ca0f5a0bfe2909173867
+  - 0ca8fc347e6b tests/conftest.py
+fingerprint: sha256:11ac7007dd7dd2be4ef758d5566ab72637232299fe6831294411ffe4d95442d4
 ---
 
 A consolidated record of the test-suite timing measurements taken for issue #128
