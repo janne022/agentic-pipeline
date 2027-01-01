@@ -113,6 +113,7 @@ number, the retry context from ``plan_retry``, and the repair attempt (run id, l
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -125,7 +126,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from . import agent_render, ci_events, testing_contracts, verify_sequence
 from .belt_git import git_review_base, git_review_diff, git_untracked
@@ -152,6 +153,7 @@ HOLD_LIMIT = ("the worktree hold of a supervised worker cannot be released by a 
               "second worker while the old one may be alive")
 HOLD_CODES = ("worker_termination_unverified", "worktree_writer_unverified", "worktree_lease_busy",
               "worktree_history_unknown")
+RESERVED_CODE = "worktree_verification_in_progress"  # #820: another verification holds the worktree
 _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
 _WORKING_STATES = ("LEASED", "RUNNING")  # the controller's acquire_lease sets RUNNING; a fake may keep LEASED
 _UNFILED_FAILURE_STATES = (*_WORKING_STATES, "VERIFYING") + _TO_RETRY_GATE
@@ -484,6 +486,10 @@ def quota_from_env(env: Any = None) -> dict[str, Any]:
     return out
 
 
+def _file_name(feature_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", feature_id)
+
+
 class Belt:
     def __init__(self, controller: Any, implementer: Any, verifier: Any, ci: Any, qa: Any, merge: Any, *,
                  harness: str, project: Path, state_dir: Path,
@@ -535,13 +541,20 @@ class Belt:
             if steps > 60 + 40 * len(_milestones(feature)):
                 raise RuntimeError(f"belt made no progress on {feature_id} after {steps} steps "
                                    f"(feature_state={feature['feature_state']})")
-            out = self._step(feature)
+            try:
+                out = self._step(feature)
+            except ControllerError as exc:
+                if exc.code != RESERVED_CODE:
+                    raise
+                out = RunResult("waiting", waiting_on=(  # #820: another one's verification: no failure, no attempt
+                    f"{exc.code}: {exc.required_action}. Run apipe run again then; the reservation of a run that was "
+                    f"killed lapses at its time limit or at a reboot"))
             if out is not None:
                 return dataclasses.replace(out, notes=notes, feature_id=feature_id)
 
     # -- write-ahead state --------------------------------------------------
     def _path(self) -> Path:
-        return self.state_dir / (re.sub(r"[^A-Za-z0-9_.-]", "_", self.fid) + ".json")
+        return self.state_dir / (_file_name(self.fid) + ".json")
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -1290,6 +1303,8 @@ class Belt:
                 self.fid, m["id"], **plan, expected_revision=f["revision"],
                 idempotency_key=self._key("verify", m["id"], f["revision"]))
         except ControllerError as exc:
+            if exc.code == RESERVED_CODE:  # nothing was verified; ``run`` ends waiting
+                raise
             failure = {"failing_ids": [], "output": str(exc)}
             if f.get("qa_state") == "TARGETED_REVIEW" and exc.category in WAIT_CATEGORIES:
                 failure["infrastructure_error"] = True  # no worker could answer it: verify the repaired head again
@@ -1529,6 +1544,9 @@ class Belt:
         ran = {} if ran.get("limit") else ran
         filed = any(r["head_sha"] == head and r["contract_hash"] == contract and CI_NO_COMMIT_ID in r["failing_ids"]
                     for r in rows)
+        if (ran and not ran.get("done") and not ran.get("lease_id")  # #820: opened, then the belt died or was refused
+                and next(m for m in _milestones(f) if m["id"] == ran["milestone_id"])["state"] == "VERIFIED"):
+            return self._run_ci_fix(f, ran)  # the same run id: its routing is recorded once
         if ran.get("infra"):  # another run for this head, up to the bound; each stop opens the next bounded batch
             tried = sum(r["head_sha"] == head and r["contract_hash"] == contract and CI_INFRA_ID in r["failing_ids"]
                         for r in rows)
@@ -1716,8 +1734,9 @@ class Belt:
         except ControllerError as exc:
             return self._refused("the CI fix lease", mid, exc)
         if not rep.get("dispatch_recorded"):
+            # the lease is part of the key: a take-over lease (#824) after a crash here is a second dispatch record
             self.ctl.record_dispatch_routing(fid, mid, routing, run_id=run_id, lease_id=rep["lease_id"],
-                                             idempotency_key=self._key("dispatch", run_id))
+                                             idempotency_key=self._key("dispatch", run_id, rep["lease_id"]))
             rep["dispatch_recorded"] = True
             self._save()
         task = {"run_id": run_id, "milestone_id": mid, "feature_id": fid, "lease_id": rep["lease_id"],
@@ -1920,6 +1939,30 @@ class Belt:
         return RunResult("merge_decision", merge_verdict=self.merge.decide(pr, f["head_sha"]))
 
 
+@contextlib.contextmanager
+def _only_run(state_dir: Path, feature_id: str) -> Iterator[None]:
+    """#820: one ``apipe run`` per feature and controller database. The lock is the kernel's: it ends with the
+    process that holds it, however that process ends, and is never taken over while it is held."""
+    try:
+        import fcntl
+    except ImportError:  # not Linux: the process supervisor is unavailable there, so no worker starts
+        yield
+        return
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / (_file_name(feature_id) + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BeltConfigError(
+                "run_in_progress",
+                f"another apipe run of feature {feature_id} is active; this one did nothing. Follow that run, or wait "
+                f"for it to end, then run apipe run again") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def run_cli(args: Any) -> int:
     """`apipe run`: adapter lookup, then preflight, then the controller database, then the belt."""
     import sys
@@ -1944,6 +1987,17 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                 "process_supervision_unavailable",
                 f"the belt starts workers and verification under a process supervisor, which is not available: "
                 f"{supervisor.capabilities().get('reason')}. It needs Linux with a child subreaper; no worker was started")
+        with _only_run(args.db.resolve().parent / "belt", args.feature):
+            return _run_locked(args, factory, supervisor)
+    except BeltConfigError as exc:
+        print(f"apipe run: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> int:
+    import sys
+
+    try:
         controller = Controller(args.db, process_supervisor=supervisor)
         feature = controller.get_feature(args.feature)
         recorded = str(feature.get("canonical_worktree") or "")

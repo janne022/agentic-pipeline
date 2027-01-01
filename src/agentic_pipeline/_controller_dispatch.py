@@ -1438,10 +1438,22 @@ class _DispatchMixin:
     ) -> dict[str, Any]:
         # Read before the write lock is taken: it runs git and reads the policy file.
         trusted = trusted_allowlist(self.root, DEFAULT_CODEX_ALLOWLIST)
+        # What the caller asked for: the decision it got (ids, times) is not part of a repeated call.
+        idem_payload = {
+            "op": "resolve_milestone_routing", "feature_id": feature_id, "milestone_id": milestone_id,
+            "risk_scores": risk_scores, "requested_tier": requested_tier, "requested_model": requested_model,
+            "requested_provider": requested_provider, "allowlist": allowlist, "user_override": user_override,
+            "surfaces": surfaces, "rationale": rationale,
+        }
         with self._connect() as conn:
             # One write transaction: stamps are taken under the lock, so they rise with seq (#860).
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if idempotency_key:  # inside the write transaction: a concurrent repeat waits, then reads (#820)
+                    cached = self._check_idempotency(conn, idempotency_key, idem_payload)
+                    if cached is not None:
+                        conn.execute("COMMIT")
+                        return cached
                 feat = self._require_feature_row(conn, feature_id)
                 eff_allowlist = narrow_allowlist(trusted, allowlist)
                 allowed_providers = eff_allowlist.get("allowed_providers", ["openai-codex", "codex"])
@@ -1558,9 +1570,9 @@ class _DispatchMixin:
                     contract_hash=feat["contract_sha256"],
                     evidence_ids=[],
                     idempotency_key=idempotency_key or f"model-route-{selection_id}",
-                    payload_for_idempotency={"selection": rec},
+                    payload_for_idempotency=idem_payload,
                     details={"selection_id": selection_id},
-                    result_snapshot={"resolved_model": model, "resolved_provider": provider},
+                    result_snapshot=rec,
                 )
                 conn.execute(
                     "UPDATE features SET revision = revision + 1, updated_at = ? WHERE feature_id = ?",
@@ -1583,9 +1595,15 @@ class _DispatchMixin:
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Journal the routing record of a dispatched run (the adapter's ``routing`` field)."""
+        key = idempotency_key or f"dispatch-route-{run_id}"
+        idem_payload = {"op": "record_dispatch_routing", "feature_id": feature_id, "milestone_id": milestone_id,
+                        "routing": routing, "run_id": run_id, "lease_id": lease_id}
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if self._check_idempotency(conn, key, idem_payload) is not None:
+                    conn.execute("COMMIT")
+                    return dict(routing)  # the payload matched, so this is the recorded record
                 feat = self._require_feature_row(conn, feature_id)
                 self._append_journal(
                     conn,
@@ -1600,8 +1618,8 @@ class _DispatchMixin:
                     source_head_sha=feat["head_sha"],
                     contract_hash=feat["contract_sha256"],
                     evidence_ids=[],
-                    idempotency_key=idempotency_key or f"dispatch-route-{run_id}",
-                    payload_for_idempotency={"routing": routing, "run_id": run_id},
+                    idempotency_key=key,
+                    payload_for_idempotency=idem_payload,
                     details={"routing": routing},
                     result_snapshot={
                         "resolved_provider": routing.get("resolved_provider"),
