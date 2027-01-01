@@ -24,8 +24,8 @@ from typing import Any
 import uuid
 
 from . import lease_clock, test_correction
-from ._controller_git import git_text
-from .acceptance_executor import digest, verify_artifacts, verify_frozen
+from ._controller_git import git_text, run_git
+from .acceptance_executor import digest, freeze, verify_artifacts, verify_frozen
 from .approval_signature import signers_path_for_freeze, touched_paths
 from .process_supervisor import prove_root_ended, read_boot_id
 from .process_supervisor import run_group_with_timeout as _run_group_with_timeout
@@ -413,20 +413,71 @@ class _VerificationMixin:
                 continue
         return paths
 
-    def verification_dirty_paths(self, feature_id: str) -> list[str]:
-        """The files for which a verification refuses the worktree as dirty, sorted; empty when clean or when git
-        cannot list them. Read only: nothing is removed."""
+    def verification_leftovers(self, feature_id: str) -> dict[str, Any]:
+        """What in the worktree can make a verification refuse before its command starts. Read only: nothing is
+        removed; what git or the file system cannot answer is left out.
+
+        ``head``: git HEAD, "" when unknown. ``files``: the dirty paths and the paths that differ from the frozen
+        harness, sorted, also git-ignored ones; a name that is not UTF-8 keeps its bytes as surrogates. Of those,
+        ``ignored`` are new git-ignored files and ``lost`` were in the approved harness without git tracking them.
+        ``receipts``: verification receipts of VERIFIED milestones that are missing or changed, with the content
+        each had (None when it cannot be told)."""
         with self._connect() as conn:
             feature = self._require_feature_row(conn, feature_id)
             owned = self._owned_receipt_paths(conn, feature)
+            verified = conn.execute(
+                "SELECT m.milestone_id, e.head_sha, e.artifacts_json FROM milestones m JOIN evidence_records e "
+                "ON e.evidence_id = m.verified_evidence_id AND e.feature_id = m.feature_id "
+                "AND e.milestone_id = m.milestone_id WHERE m.feature_id = ? AND m.state = 'VERIFIED'",
+                (feature_id,)).fetchall()
         worktree = Path(feature["canonical_worktree"])
+
+        def listed(*args: str, paths: set[str] | None = None) -> set[str]:
+            named = sorted(paths or ())  # in parts: a command can leave more names than one argument list holds
+            parts = [[]] if paths is None else [["--", *named[i:i + 500]] for i in range(0, len(named), 500)]
+            try:
+                out = b"".join(run_git(worktree, [*args, "-z", *part], config=("--literal-pathspecs",), check=True).stdout
+                               for part in parts)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return set()
+            return {os.fsdecode(item) for item in out.split(b"\0") if item}
+
         try:
-            listed = [git_text(worktree, [*args, "-z"]).split("\0") for args in (
-                ["diff", "--name-only"], ["diff", "--cached", "--name-only"],
-                ["ls-files", "--others", "--exclude-standard"])]
-        except (OSError, UnicodeError, subprocess.SubprocessError):
-            return []
-        return sorted({path for paths in listed for path in paths if path} - owned)
+            head = run_git(worktree, ["rev-parse", "HEAD"], check=True).stdout.decode("ascii").strip()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            head = ""
+        dirty = (listed("diff", "--name-only") | listed("diff", "--cached", "--name-only")
+                 | listed("ls-files", "--others", "--exclude-standard")) - owned
+        frozen: set[str] = set()
+        baseline: dict[str, Any] = {}
+        try:
+            baseline = json.loads(feature["harness_baseline_json"] or "{}")
+            if baseline and feature["harness_sha256"]:
+                current = freeze(worktree)
+                frozen = {key.removesuffix("#line") for key in set(baseline) | set(current)
+                          if baseline.get(key) != current.get(key)}
+        except (OSError, ValueError, RuntimeError):
+            pass
+        ignored, lost = set(), set()
+        if frozen:
+            ignored = listed("ls-files", "--others", "--ignored", "--exclude-standard", paths=frozen) - set(baseline)
+            lost = (frozen & set(baseline)) - listed("ls-files", paths=frozen)
+        receipts: dict[str, str | None] = {}
+        for row in verified:
+            try:
+                artifacts = json.loads(row["artifacts_json"])
+                for artifact in artifacts:
+                    try:
+                        verify_artifacts(worktree, [artifact])
+                    except (OSError, ValueError, KeyError, TypeError):
+                        content = json.dumps({"milestone_id": row["milestone_id"], "head_sha": row["head_sha"]},
+                                             sort_keys=True)
+                        receipts[str(artifact["path"])] = (
+                            content if digest(content.encode()) == artifact["sha256"] else None)
+            except (ValueError, KeyError, TypeError):
+                continue
+        return {"head": head, "files": sorted((dirty | frozen) - set(receipts)), "ignored": sorted(ignored),
+                "lost": sorted(lost), "receipts": receipts}
 
     def request_milestone_verification(
         self,

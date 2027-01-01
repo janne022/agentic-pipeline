@@ -83,9 +83,10 @@ oracle_correction      ``plan_retry`` says ``test_correction_required``, or an e
 A verification over its time limit (#841; the milestone's own, an earlier milestone's again, or the one after a
 repair or CI fix) is ended with its process group, records nothing and charges no budget. ``--verification-timeout``
 sets the limit (``Controller``'s default otherwise); the reservation lifetime is derived from it. No lease is held
-while a verification runs. The belt marks the milestone and head: while the mark is set, a verification refused as
-``dirty_worktree_cannot_verify`` is the same stop again (files the ended command left are the owner's to remove;
-the belt never deletes them). Any other result of that milestone's verification, or a new head, clears the mark.
+while a verification runs. The belt marks the milestone, head and contract. While the mark is set, a verification
+refused before its command starts because of a file left in the worktree (``LEFTOVER_REFUSALS``, or a plan that
+cannot be made) is the same stop again: it names the files, which are the owner's to remove or restore (the belt
+never deletes them), and carries the refusal code. A new head or contract, or a verification that ran, ends the mark.
 
 Waiting (exit 3) is not a stop: a worker still running after ``worker_wait_seconds`` or CI
 still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
@@ -172,6 +173,11 @@ CI_INFRA_TRIES = 2  # #756: fix runs of one failed head that may end in an infra
 REVIEW_TRIES = 3  # reviewer runs started on one head; a run a usage limit ended is given back
 RERUN_CLASSIFICATIONS = ("infrastructure", "flaky")  # failures of the repaired head that verifying again can clear
 MAX_VERIFICATION_TIMEOUT = 86400  # #841: the largest --verification-timeout, in seconds (a day)
+# #841: refusals before the verify command starts that a file a timed-out command left can cause
+LEFTOVER_REFUSALS = ("dirty_worktree_cannot_verify", "frozen_oracle_modified", "protected_set_weakened",
+                     "milestone_dependency_unsatisfied")
+# refusals of a verification whose command did run: its result, which ends the timeout mark
+COMMAND_RAN_CODES = ("verification_command_failed", "verification_source_changed", "artifact_verification_failed")
 
 
 def _milestones(feature: dict) -> list[dict]:
@@ -493,11 +499,21 @@ def quota_from_env(env: Any = None) -> dict[str, Any]:
     return out
 
 
+def _named(paths: list[str]) -> str:
+    """At most 10 of ``paths``; repr: a name cannot add a line, bytes that are not UTF-8 show escaped."""
+    more = f" and {len(paths) - 10} more" if len(paths) > 10 else ""
+    return ", ".join(map(repr, paths[:10])) + more
+
+
+def _escaped(path: str) -> str:
+    return path.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 class _VerificationTimedOut(Exception):
     """#841: the verify command of ``milestone_id`` ran over ``seconds``; nothing was recorded. ``refused``: this
-    run did not start it, the worktree that command left dirty was refused."""
+    run did not start it, a verification of the worktree that command left was refused with this code."""
 
-    def __init__(self, milestone_id: str, seconds: float, *, refused: bool = False) -> None:
+    def __init__(self, milestone_id: str, seconds: float, *, refused: str = "") -> None:
         super().__init__(milestone_id, seconds)
         self.milestone_id, self.seconds, self.refused = milestone_id, seconds, refused
 
@@ -586,7 +602,8 @@ class Belt:
     # -- one iteration -------------------------------------------------------
     def _step(self, f: dict) -> RunResult | None:
         marks = self.st.get("timed_out") or {}
-        self._clear_timed_out(*[mid for mid, mark in marks.items() if mark["head"] != f["head_sha"]])  # #841
+        self._clear_timed_out(*[mid for mid, mark in marks.items()  # #841
+                                if (mark["head"], mark.get("contract")) != (f["head_sha"], f.get("contract_sha256"))])
         state = f["feature_state"]
         pd = self.ctl.get_product_direction(self.fid)
         if pd.get("required") and pd.get("state") != "approved":
@@ -1323,23 +1340,58 @@ class Belt:
         else:
             needed = (f"make the verification command faster: {MAX_VERIFICATION_TIMEOUT} s is the largest "
                       f"--verification-timeout, so a higher limit cannot help")
-        dirty = self.ctl.verification_dirty_paths(self.fid)
-        if dirty or hit.refused:  # the pipeline never deletes them itself
-            names = ", ".join(map(repr, dirty[:10])) or "see git status"  # repr: a name cannot add a line
-            if len(dirty) > 10:
-                names += f" and {len(dirty) - 10} more"
-            needed = f"remove or stash these files in {self.project} before resuming: {names}. Then {needed}"
+        left = self.ctl.verification_leftovers(self.fid)
+        files, receipts = left["files"], left["receipts"]
+        if files or receipts or hit.refused:  # the pipeline never deletes them itself
+            todo = []
+            if files or not receipts:
+                todo.append(f"remove or stash these files in {self.project} before resuming: "
+                            f"{_named(files) or 'see git status'}")
+            if left["ignored"]:
+                todo.append(f"git stash does not remove git-ignored files; delete these: {_named(left['ignored'])}")
+            if left["lost"]:
+                todo.append(f"git does not track these and they were there when the contract was approved; restore "
+                            f"their content or approve the contract again: {_named(left['lost'])}")
+            for path, content in list(receipts.items())[:10]:
+                todo.append(f"restore the verification receipt {path!r} in {self.project}" + (
+                    f" with exactly this content and no newline: {content}" if content else ""))
+            needed = ". ".join(todo) + f". Then {needed}"
         what = (f"the verification of milestone {hit.milestone_id} ran longer than the limit of {limit} s "
                 f"(--verification-timeout) and was ended")
+        evidence = {"stop": "verification_timeout", "limit_seconds": hit.seconds,
+                    "dirty_paths": [_escaped(p) for p in files], "resume": resume}
         if hit.refused:
-            what += ", and the worktree is still dirty, so it was not run again"
-        return self._stop(
-            "owner_decision", hit.milestone_id, f"{what}; nothing was recorded or charged", needed,
-            {"stop": "verification_timeout", "limit_seconds": hit.seconds, "dirty_paths": dirty, "resume": resume})
+            what += f"; verifying again was refused ({hit.refused}), so it was not run again"
+            evidence["refusal"] = hit.refused
+        return self._stop("owner_decision", hit.milestone_id, f"{what}; nothing was recorded or charged", needed,
+                          evidence)
+
+    def _refused_for_leftovers(self, mid: str, code: str, *, possible: bool = True) -> None:
+        """#841: a verification of ``mid`` was refused with ``code`` before its command started. While ``mid`` is
+        marked as timed out on the head the worktree is at, and a file left there can be the cause (``possible``),
+        this is the timeout stop again. A commit (a new head) ends the mark; so does a refusal with nothing left."""
+        mark = (self.st.get("timed_out") or {}).get(mid)
+        if not mark:
+            return
+        left = self.ctl.verification_leftovers(self.fid)
+        if not left["head"] or left["head"] == mark["head"]:
+            present = bool(left["files"] or left["receipts"])
+            if possible and (present or code == "dirty_worktree_cannot_verify"):
+                raise _VerificationTimedOut(mid, mark["seconds"], refused=code)
+            if present:
+                return
+        self._clear_timed_out(mid)
+
+    def _strategy_to_verify(self, f: dict, m: dict) -> dict:
+        try:
+            return self._strategy(f, m)
+        except testing_contracts.ContractError as exc:  # a changed skill file is not a readable strategy
+            self._refused_for_leftovers(m["id"], exc.code)
+            raise
 
     def _execute(self, f: dict, m: dict, strategy: dict, plan: dict) -> dict | None:
         """Run one milestone's independent verification; the failure it reports, or None when it passed."""
-        failure, mark = None, (self.st.get("timed_out") or {}).get(m["id"])
+        failure = None
         try:
             res = self.ctl.run_independent_milestone_verification(
                 self.fid, m["id"], **plan, expected_revision=f["revision"],
@@ -1347,13 +1399,15 @@ class Belt:
         except subprocess.TimeoutExpired as exc:
             if exc.cmd != plan.get("command_argv"):
                 raise  # not the verify command: some other program the verification ran
-            self.st.setdefault("timed_out", {})[m["id"]] = {"head": f["head_sha"], "seconds": exc.timeout}
+            self.st.setdefault("timed_out", {})[m["id"]] = {
+                "head": f["head_sha"], "contract": f.get("contract_sha256"), "seconds": exc.timeout}
             self._save()
             raise _VerificationTimedOut(m["id"], exc.timeout) from None
         except ControllerError as exc:
-            if mark and exc.code == "dirty_worktree_cannot_verify":
-                raise _VerificationTimedOut(m["id"], mark["seconds"], refused=True) from None
-            self._clear_timed_out(m["id"])
+            if exc.code in COMMAND_RAN_CODES:
+                self._clear_timed_out(m["id"])
+            else:
+                self._refused_for_leftovers(m["id"], exc.code, possible=exc.code in LEFTOVER_REFUSALS)
             failure = {"failing_ids": [], "output": str(exc)}
             if f.get("qa_state") == "TARGETED_REVIEW" and exc.category in WAIT_CATEGORIES:
                 failure["infrastructure_error"] = True  # no worker could answer it: verify the repaired head again
@@ -1402,11 +1456,12 @@ class Belt:
         """Run the independent verification of every earlier milestone on the new head before ``m``. A failure
         names the milestone, its failing case ids and the new commit, and is filed as a failed attempt of ``m``."""
         for earlier in self._stale_earlier(f, m):
-            strategy = self._strategy(f, earlier)
+            strategy = self._strategy_to_verify(f, earlier)
             try:
                 plan = self.verifier.plan(f, earlier, strategy)
                 failure = self._execute(f, earlier, strategy, plan)
             except testing_contracts.ContractError as exc:
+                self._refused_for_leftovers(earlier["id"], exc.code)
                 self._clear_timed_out(earlier["id"])
                 plan, failure = {}, {"failing_ids": [], "output": f"verification refused: {exc}"}
             if failure is not None:
@@ -1453,10 +1508,11 @@ class Belt:
             if failed:  # m is not verified: the failure is its attempt, the loop plans the retry
                 return stopped
             m = next(x for x in _milestones(f) if x["id"] == mid)
-        strategy = self._strategy(f, m)
+        strategy = self._strategy_to_verify(f, m)
         try:
             plan = self.verifier.plan(f, m, strategy)
         except testing_contracts.ContractError as exc:  # #656: an unmappable case refuses before anything runs
+            self._refused_for_leftovers(mid, exc.code)
             self._clear_timed_out(mid)
             d = self.st.get("dispatch")
             if not d or d["milestone_id"] != mid or d.get("failure"):
@@ -1683,7 +1739,10 @@ class Belt:
             (self._file_infrastructure if ran.get("infra") else self._file_no_commit)(ran)
             ran["filed"] = True
             self._save()
-        if "VERIFYING" in states.values() and not self.at_head(self.project, f["head_sha"]):
+        # #841: at the head of a timed-out verification, the verification itself refuses what was left, naming it
+        if ("VERIFYING" in states.values() and not self.at_head(self.project, f["head_sha"])
+                and not (self.st.get("timed_out")
+                         and self.ctl.verification_leftovers(self.fid)["head"] == f["head_sha"])):
             return self._stop("owner_decision", ran["milestone_id"],
                               f"the worktree is off head {f['head_sha'][:12]} after the CI fix run (an unpushed commit, "
                               f"a changed file or another checkout); nothing was verified",

@@ -98,13 +98,19 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   on later runs. The worktree reservation of a verification lasts longer than
   the limit set.
 - **Files a timed-out verification left (#841).** The belt never deletes them.
-  When the worktree is dirty, the stop's `needed:` line names up to 10 of the
-  files: remove or stash them (`git stash -u`), then run the `resume:` line.
-  Resuming without that stops the same way, with no budget used and no worker.
-  This holds for the same milestone on the same head until its verification
-  gives another result. Without the belt's state file (`belt/<feature>.json`
-  beside the database), a dirty worktree is a failed attempt, as after any
-  other cause.
+  The stop's `needed:` line names up to 10 dirty files and files that differ
+  from the frozen harness, also git-ignored ones: remove or stash them, then run
+  the `resume:` line. `git stash -u` does not remove ignored files; the line
+  names those to delete. It also names a verification receipt of an earlier
+  milestone that is gone or changed, with the content to restore. `git stash -u`
+  also takes the receipts under `.apipe/artifacts/` where git does not ignore
+  them, so stash only the named files. While the same milestone, head and
+  contract stay, a verification that is refused because of what is left stops
+  the same way (the stop's first line carries the refusal code), with no budget
+  used and no worker. This ends when a verification runs, or with a new commit
+  or contract: a committed change of the harness is then handled as without a
+  timeout. Without the belt's state file (`belt/<feature>.json` beside the
+  database), such a refusal is a failed attempt, as after any other cause.
 - **How the CI wait works (#795).** The belt starts
   `gh event listen --follow` for the pull request (check suite completed, PR state
   changed, head changed) and reads CI once the listener has said it is attached.

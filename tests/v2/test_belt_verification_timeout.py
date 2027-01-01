@@ -14,7 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentic_pipeline import belt, cli
+from agentic_pipeline import belt, cli, testing_contracts
+from agentic_pipeline.controller import _git_source_is_current
 from test_belt_failed_ci import FIX, _fix_rig
 from test_belt_repair import _repair_rig
 from test_belt_reverify import ATTESTING, FID, _rig, _Stop
@@ -209,13 +210,17 @@ def test_the_limit_reaches_the_run(monkeypatch, argv, limit):
     assert got == [limit]
 
 
-def _leaving(tmp_path, monkeypatch, place: str, names=("leftover.txt",)):
-    """``apipe run`` over the place's rig: its slow verification creates ``names``, then outlasts the limit."""
+def _leaving(tmp_path, monkeypatch, place: str, names=("leftover.txt",), *, then: str = "", prepare=None):
+    """``apipe run`` over the place's rig: its slow verification creates ``names`` and runs ``then``, then
+    outlasts the limit."""
     rig, nth = PLACES[place][:2]
     args = ("DEFECTS_FOUND", "APPROVED") if rig is _repair_rig else ()
-    ctrl, run, repo = _run_cli_rig(tmp_path, monkeypatch, "pass", made_rig=rig(tmp_path, *args))
+    more = {} if prepare is None else {"prepare": prepare}
+    ctrl, run, repo = _run_cli_rig(tmp_path, monkeypatch, "pass", made_rig=rig(tmp_path, *args, **more))
     quick, seen = run.verifier.plan, []
-    slow = f"import time\nfor n in {list(names)!r}: open(n, 'w').close()\ntime.sleep(120)"
+    slow = (f"import os, time\nfor n in {list(names)!r}:\n"
+            "    os.makedirs(os.path.dirname(n) or '.', exist_ok=True)\n"
+            f"    open(n, 'w').close()\n{then}\ntime.sleep(120)")
 
     def plan(*a):
         seen.append(1)
@@ -295,10 +300,10 @@ def test_the_mark_is_cleared_by_any_other_result_or_a_new_head(tmp_path, later):
     ctrl.run_independent_milestone_verification = verify
     dirty = _refusal("dirty_worktree_cannot_verify")
     results += [subprocess.TimeoutExpired(["verify"], 1), dirty]
-    for refused in (False, True):
+    for refused in ("", "dirty_worktree_cannot_verify"):
         with pytest.raises(belt._VerificationTimedOut) as hit:
             run._execute(f, m, {}, plan)
-        assert hit.value.refused is refused
+        assert hit.value.refused == refused
 
     if later == "new_head":
         run.st["timed_out"]["M1"]["head"] = "0" * 40
@@ -331,3 +336,205 @@ def test_the_resume_command_keeps_the_wait_hours_and_json(tmp_path, monkeypatch,
     resume = shlex.split(json.loads(capsys.readouterr().out)["decision"]["evidence"]["resume"])
     assert resume == ["apipe", "run", "--feature", FID, "--db", str((tmp_path / "c.db").resolve()), *options,
                       "--verification-timeout", "2"]
+
+
+def _ignoring_pyc(repo):
+    (repo / ".gitignore").write_text("*.pyc\n")
+
+
+def _stop_of(capsys, milestone: str) -> str:
+    out = capsys.readouterr().out
+    assert f"STOP owner_decision: feature {FID} milestone {milestone}:" in out, out
+    return out
+
+
+def _run_again(tmp_path) -> int:
+    return _apipe_run(tmp_path, "--verification-timeout", "120")
+
+
+def _restore(repo, path: str) -> None:
+    subprocess.run(["git", "checkout", "-q", "HEAD", "--", path], cwd=repo, check=True)
+
+
+MODIFIED, DELETED = "skills/testing-unit/SKILL.md", "skills/testing-security/SKILL.md"
+# name of the case: the file the timed-out command touches, what it does to it, the refusal of the next run
+LEFT = {
+    "features": ("features/left.txt", "new", "frozen_oracle_modified"),
+    "skills": ("skills/left.txt", "new", "frozen_oracle_modified"),
+    "contracts": ("contracts/out.json", "new", "frozen_oracle_modified"),
+    "modified": (MODIFIED, "modified", "frozen_oracle_modified"),
+    "deleted": (DELETED, "deleted", "frozen_oracle_modified"),
+    "ignored": ("features/__pycache__/m.pyc", "ignored", "frozen_oracle_modified"),
+    "extension": (".apipe/steps/left.md", "new", "frozen_oracle_modified"),
+    "root_with_newline": ("left dir/new\nline.txt", "new", "dirty_worktree_cannot_verify"),
+}
+
+
+@pytest.mark.parametrize("place", ["milestone", "earlier_milestone", "targeted_after_repair"])
+@pytest.mark.parametrize("case", LEFT)
+def test_a_file_left_in_a_frozen_folder_stops_again_and_is_named(tmp_path, monkeypatch, capsys, place, case):
+    path, kind, code = LEFT[case]
+    milestone, _verified, workers = PLACES[place][2:]
+    names = [path] if kind in ("new", "ignored") else []
+    then = {"modified": f"open({path!r}, 'a').write('changed')", "deleted": f"os.remove({path!r})"}.get(kind, "")
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, place, names, then=then, prepare=_ignoring_pyc)
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    out = _stop_of(capsys, milestone)
+    assert repr(path) in out, out
+    assert ("git stash does not remove git-ignored files; delete these: " + repr(path) in out) is (kind == "ignored")
+    charged, started = _charged(ctrl), list(run.implementer.starts)
+
+    for _ in range(2):
+        assert _run_again(tmp_path) == 1
+        out = _stop_of(capsys, milestone)
+        assert f"refused ({code})" in out and repr(path) in out, out
+        assert _charged(ctrl) == charged and _rows(ctrl) == (0, 0) and run.implementer.starts == started
+
+    if kind in ("modified", "deleted"):
+        _restore(repo, path)
+    else:
+        (repo / path).unlink()
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+    assert run.implementer.starts == workers
+
+
+@pytest.mark.parametrize("place", ["milestone_after_ci_fix", "earlier_after_ci_fix"])
+def test_a_tracked_file_left_after_a_ci_fix_is_the_timeout_stop(tmp_path, monkeypatch, capsys, place):
+    milestone, _verified, workers = PLACES[place][2:]
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, place, [], then=f"open({MODIFIED!r}, 'a').write('x')")
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    _stop_of(capsys, milestone)
+    charged, started = _charged(ctrl), list(run.implementer.starts)
+    assert _run_again(tmp_path) == 1
+    assert "refused (frozen_oracle_modified)" in _stop_of(capsys, milestone)
+    assert _charged(ctrl) == charged and run.implementer.starts == started
+    _restore(repo, MODIFIED)
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+    assert run.implementer.starts == workers
+
+
+@pytest.mark.parametrize("folder", ["", "features/"])
+def test_a_name_that_is_not_utf8_is_named_escaped_without_a_traceback(tmp_path, monkeypatch, capsys, folder):
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, "milestone", [],
+                               then=f"open(os.fsencode({folder!r}) + b'bad\\xff', 'w').close()")
+    if folder:
+        (repo / "features").mkdir(exist_ok=True)  # git keeps no empty folder
+    assert _apipe_run(tmp_path, "--verification-timeout", "10", "--json") == 1
+    decision = json.loads(capsys.readouterr().out)["decision"]
+    assert f"'{folder}bad\\udcff'" in decision["needed"], decision
+    assert decision["evidence"]["dirty_paths"] == [f"{folder}bad\\udcff"]
+    charged, started = _charged(ctrl), list(run.implementer.starts)
+    assert _run_again(tmp_path) == 1
+    assert f"'{folder}bad\\udcff'" in _stop_of(capsys, "M1")
+    assert _charged(ctrl) == charged and run.implementer.starts == started
+    os.unlink(os.fsencode(repo) + b"/" + os.fsencode(folder) + b"bad\xff")
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+
+
+def test_a_deleted_receipt_of_an_earlier_milestone_stops_again_with_its_content(tmp_path, monkeypatch, capsys):
+    """M2's verification removes M1's receipt: the next run would refuse M2 for an unverified dependency."""
+    then = ("import glob, json, subprocess\n"
+            "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+            "for f in glob.glob('.apipe/artifacts/controller/M1-*.json'):\n"
+            "    if json.load(open(f))['head_sha'] == head:\n"  # the receipt of this head: the one that counts
+            "        os.rename(f, '../moved'); open('../name', 'w').write(f)")
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, "targeted_after_repair", [], then=then)
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    path, content = (tmp_path / "name").read_text(), (tmp_path / "moved").read_text()
+    out = _stop_of(capsys, "M2")
+    assert f"restore the verification receipt {path!r}" in out and content in out, out
+    charged, started = _charged(ctrl), list(run.implementer.starts)
+    assert _run_again(tmp_path) == 1
+    assert "refused (milestone_dependency_unsatisfied)" in _stop_of(capsys, "M2")
+    assert _charged(ctrl) == charged and run.implementer.starts == started
+    (repo / path).write_text(content)
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+
+
+@pytest.mark.parametrize("change", ["committed", "contract"])
+def test_a_commit_or_another_contract_ends_the_mark(tmp_path, monkeypatch, capsys, change):
+    """A committed change of the frozen harness is handled as without a timeout: a failed attempt."""
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, "milestone", [MODIFIED + ".new"])
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    capsys.readouterr()
+    state_file = tmp_path / "belt" / f"{FID}.json"
+    if change == "committed":
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "harness"], cwd=repo, check=True)
+    else:
+        state = json.loads(state_file.read_text())
+        state["timed_out"]["M1"]["contract"] = "0" * 64
+        state_file.write_text(json.dumps(state))
+    run.implementer.start = lambda *a: (_ for _ in ()).throw(_Stop())  # the retry would start a worker
+    with pytest.raises(_Stop):
+        _run_again(tmp_path)
+    (attempt,) = ctrl.failure_attempts(FID, "M1")
+    assert "frozen_oracle_modified" in str(attempt) or "frozen harness" in str(attempt), attempt
+    assert json.loads(state_file.read_text())["timed_out"] == {}
+    assert ctrl.get_feature(FID)["milestones"]["M1"]["state"] != "VERIFIED"
+
+
+@pytest.mark.parametrize("failing", ["_strategy", "plan"])
+def test_a_plan_that_a_left_file_breaks_is_the_timeout_stop(tmp_path, monkeypatch, capsys, failing):
+    ctrl, run, repo = _leaving(tmp_path, monkeypatch, "milestone")
+    assert _apipe_run(tmp_path, "--verification-timeout", "10") == 1
+    capsys.readouterr()
+    charged = _charged(ctrl)
+
+    def broken(real):
+        def call(*a, **k):
+            if (repo / "leftover.txt").exists():
+                raise testing_contracts.ContractError("UNMAPPABLE_CASE", "$.case_ids", "a test file", "x")
+            return real(*a, **k)
+        return call
+
+    if failing == "plan":
+        run.verifier.plan = broken(run.verifier.plan)
+    else:
+        monkeypatch.setattr(belt.Belt, "_strategy", broken(belt.Belt._strategy))
+    assert _run_again(tmp_path) == 1
+    assert "refused (UNMAPPABLE_CASE)" in _stop_of(capsys, "M1")
+    assert _charged(ctrl) == charged and run.implementer.starts == ["M1"]
+    (repo / "leftover.txt").unlink()
+    assert _run_again(tmp_path) == 0, capsys.readouterr()
+
+
+@pytest.mark.parametrize("code", belt.LEFTOVER_REFUSALS + ("verification_writer_active",))
+def test_which_refusals_are_the_timeout_stop_while_a_file_is_left(tmp_path, code):
+    """Another refusal is not caused by a file: it is filed as before, and the mark stays for the file."""
+    ctrl, run, repo = _rig(tmp_path)
+    run.fid, f = FID, ctrl.get_feature(FID)
+    mark = {"head": f["head_sha"], "contract": f["contract_sha256"], "seconds": 1}
+    run.st = {"timed_out": {"M1": dict(mark)}}
+    (repo / "left.txt").write_text("x")
+
+    def verify(*a, **k):
+        raise _refusal(code)
+
+    ctrl.run_independent_milestone_verification = verify
+    if code in belt.LEFTOVER_REFUSALS:
+        with pytest.raises(belt._VerificationTimedOut) as hit:
+            run._execute(f, {"id": "M1"}, {}, {"command_argv": ["verify"]})
+        assert hit.value.refused == code
+    else:
+        assert code in run._execute(f, {"id": "M1"}, {}, {"command_argv": ["verify"]})["output"]
+    assert run.st["timed_out"] == {"M1": mark}
+
+
+def test_more_files_than_one_git_call_takes_are_still_told_apart(tmp_path):
+    ctrl, _, repo = _rig(tmp_path, prepare=_ignoring_pyc)
+    names = [f"features/c{n:04}.pyc" for n in range(1203)]
+    (repo / "features").mkdir(exist_ok=True)
+    for name in names:
+        (repo / name).write_text("x")
+    left = ctrl.verification_leftovers(FID)
+    assert left["ignored"] == names and left["lost"] == []
+
+
+def test_a_name_that_is_not_utf8_is_dirty_for_every_caller_of_the_source_check(tmp_path):
+    ctrl, _, repo = _rig(tmp_path)
+    head = ctrl.get_feature(FID)["head_sha"]
+    assert _git_source_is_current(repo, head)
+    with open(os.fsencode(repo) + b"/bad\xff", "wb"):
+        pass
+    assert _git_source_is_current(repo, head) is False
