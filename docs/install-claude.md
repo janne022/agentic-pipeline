@@ -11,11 +11,11 @@ covers:
   - src/agentic_pipeline/folder_links.py
 file_hashes:
   - 11f734076066 src/agentic_pipeline/folder_links.py
-  - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
+  - 0598f86b472d src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
-  - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 1d23e1031001 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:019f3efa6a568b58f363c6a330f375ba37ebfb36f2561532189a8e1b211e2143
+  - 3abefba031a8 src/agentic_pipeline/guard_plugin.py
+  - df19c7fe06bb src/agentic_pipeline/install_claude.py
+fingerprint: sha256:440371fe53f3b89184badfe12d0365082b4c64cb03850095acb9c00465160482
 ---
 
 # Install the Claude Code mode on another repo
@@ -517,6 +517,71 @@ the hook prints `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
 the normal permission flow is unchanged, and a failure of the nudge never
 blocks. `PIPELINE_GUARD_DISABLE=1` turns both off. It is a nudge, not a
 boundary: `bash -c` or a script evades it.
+
+## Issue relationships written as text (#892)
+
+Rule G-I refuses `gh issue create` and `gh issue edit` (also with `--repo`/`-R`,
+and behind the wrappers G-P reads) when the body states a relationship as text,
+which GitHub does not show as one. The message names the line and the flags:
+`--parent`, `--blocked-by`, `--blocking` for a new issue; `--parent`,
+`--add-sub-issue`, `--add-blocked-by`, `--add-blocking` for an existing one.
+
+Refused, in any case, at the start of a line (after list markers, quote marks,
+heading marks or emphasis) or of a sentence: `part of`, `parent`, `blocked by`,
+`depends on`, `blocks`, `blocking`, `needs` or `sub-issue of`, followed directly
+(a colon may stand between) by an issue reference; a checklist item that is only
+a reference, also one appended to a variable (`steps="$steps- [ ] #$n"`); and a
+heading of one of those words over a list item that holds only references. A
+reference is `#12`, `owner/repo#12`, a GitHub issue URL, or a number filled in
+later: `#EPIC`, `#N`, `#<n>`, `#$n`, `#${n}`. Fenced code, inline code and text
+in double quotes are ignored. "found in #12", "fixed by #34", "see #5", a list
+item with text of its own, comments and pull requests are allowed.
+
+The body is read from:
+
+- `--body`/`-b`, also `--body "$(cat <<EOF ... EOF)"`, by its literal text;
+- a `--body-file`/`-F` that is a regular UTF-8 file of at most 256 KiB (a
+  relative path against the tool call's cwd and literal `cd`s in the command);
+- every literal heredoc in the same command, wherever it is written to, as long
+  as the command creates or edits an issue somewhere, also in a function, a loop
+  or `$(...)`. Not read: a heredoc of `gh pr`, `gh issue comment`/`close` or
+  `git commit`, on its stdin, in a `$(...)` argument or piped to it by `cat`.
+
+It is a help, not a security boundary: it runs after every other rule and, in
+the Claude Code hook, after the push gates of the same command, and an error of
+its own allows the call. Its cost is bounded, because a hook that runs out of
+time does not block. Beyond a limit the rest is allowed:
+
+- a line over 2000 characters is judged only by its beginning, and is never
+  taken for a heading or an item that is only a reference;
+- 256 KiB of text per command is judged (heredocs, body arguments and files
+  together);
+- each body path is read once, at most 16 files per command;
+- a command with more than 1000 `$(...)` and backticks, or more than 20 inside
+  each other, is not judged at all, and after `cd`s that build a path over 4096
+  characters relative body files are not read.
+
+Accepted gaps:
+
+- a body with shell expansion other than an issue number (`"$BODY"`, an unquoted
+  heredoc with `$EXTRA` or a backtick outside `$(cat <<EOF)`), a pipe from
+  anything but a heredoc or a `<` redirect into `--body-file -`, and
+  `--editor`, `--web`, `--recover`, `--template` or the prompts;
+- a `--body-file` that is missing, too large, or preceded in the same command
+  by anything that could have written it (a redirect, or a command other than
+  `cd`, `gh`, `echo`, `cat`, `grep` and a few more);
+- text the command builds otherwise: quoted strings given to `echo`, `printf`,
+  `sed` or a variable (except the checklist item above), a checklist item whose
+  assignment has another variable or text before it;
+- `bash -c`, scripts, aliases, `gh api` and other tools; a `case` pattern
+  without `(` inside `$(...)`;
+- a relationship in other words, a list under another heading, or a URL of a
+  pull request;
+- without a cwd (the Hermes plugin gets none), relative body files are not read.
+
+False refusals are possible: a heredoc in such a command is judged also when it
+goes elsewhere (notes, or a file that `gh pr create -F` reads later), and so is
+a function that is never called. Run the two in separate commands.
 
 ## The guard protects its own configuration
 
