@@ -108,3 +108,20 @@ def test_an_unreadable_run_store_starts_no_worker(tmp_path):
     implementer = _implementer(tmp_path, ended=True)
     implementer.store.path.write_text("not json", encoding="utf-8")
     assert implementer.would_launch("r2") is False
+
+
+@pytest.mark.parametrize("started_at, expected", [
+    ("base", "finished"),
+    ("head", "unfinished"),  # the commit was there before this worker started: an earlier attempt's
+    (None, "unfinished"),  # a record without the start commit proves no push
+], ids=["moved", "not-moved", "old-record"])
+def test_a_push_counts_only_when_it_moved_since_the_worker_started(tmp_path, started_at, expected):
+    base, head = "a" * 40, "b" * 40
+    at = {"base": base, "head": head, None: None}[started_at]
+    implementer = _implementer(tmp_path, ended=True, **({} if at is None else {"start_head": at}))
+    _stream(tmp_path, INIT)  # no result: only the push can say the worker finished
+    answers = {"status": "", "rev-parse HEAD": head, "merge-base": "", "--abbrev-ref": "main"}
+    implementer.run = lambda argv, cwd: (0, next(v for k, v in answers.items() if k in " ".join(argv)))
+    implementer._pushed = lambda branch, new: True
+    implementer._pr_for = lambda branch, new: (7, head)
+    assert implementer.leftover("r1", "lease-1", base, []) == expected

@@ -32,10 +32,19 @@ A worker that an earlier run left (#826)
 While it may live, later runs wait and start nothing. Once the controller proves it ended and no run used its result
 (``interrupted_worker``), the next run takes over: a terminal result in the worker's recorded stream, or a complete
 push (clean worktree, HEAD a new descendant of the recorded head that equals the remote branch and an open pull
-request), under the same run id and a take-over lease, with no second worker. Without either, one new worker starts
-that continues on what is in the worktree and is told what that is. A run record without a recorded stream is handled
+request; HEAD also moved since that worker started), under the same run id and a take-over lease, with no second
+worker. Without either, one new worker starts that continues on what is in the worktree and is told what that is. A
+run record without a recorded stream is handled
 as before. A dependent milestone is leased on a changed worktree only when its own ended worker was the latest there
 and HEAD descends from the recorded head; otherwise the run stops and names files and heads.
+
+A worker killed with its run, or a run killed after its lease and before its worker, is no failed attempt
+``FREE_KILLS`` times (per contract; repair and CI fix: per head; again after the owner resolved a failure). Each
+further one is a product failure of the milestone, a used try of the repair, or ends the CI fix of the head without
+a further worker. It is counted from the controller's journal (``_killed``), and every killed call is recorded for
+the quota ceilings. A worker that ended by itself (error, time limit, usage limit) is not one of these.
+
+Every printed command to run again keeps the options of the run (``resume_command``, ``RESUME_FLAGS``).
 
 A milestone dispatch is: schedule -> ``check_quota_ceilings`` -> ``resolve_strategy`` ->
 ``resolve_milestone_routing`` -> ``acquire_lease`` -> ``record_dispatch_routing`` ->
@@ -73,7 +82,8 @@ Failed CI (#756)
 ----------------
 Only a required check that concluded ``failure``, or that ended ``cancelled`` after a step of its own job failed
 (#792, ``failed_step`` of the CI receipt), is blamed on a worker. Each failed head is filed as a failed attempt
-of the last milestone and gets one worker run under ``acquire_lease(..., ci_fix=True)``. That run ends with
+of the last milestone and gets one worker run under ``acquire_lease(..., ci_fix=True)`` (a killed one is followed
+as under "A worker that an earlier run left"). That run ends with
 ``request_milestone_verification``, on the new head or the old one, so a new head is verified and goes through CI
 again. At most ``CI_FIX_RUNS`` runs per feature, fewer if the retry budget says so. A head that came out of the QA
 repair gets no worker: the targeted review accepts only the recorded repair.
@@ -987,7 +997,8 @@ class Belt:
 
         A run counts while nothing shows that its end was handled: no lease of it was released by a run (a
         checkpoint or a verification request), no attempt was filed for it, and its worker did not end in a usage
-        limit. Every counted call is recorded, so the quota ceilings see it."""
+        limit. A lease whose worker is not proven ended does not count yet. Every killed call is recorded, so the
+        quota ceilings see it."""
         look = getattr(self.ctl, "worker_leases", None)
         if look is None:
             return []
@@ -998,6 +1009,11 @@ class Belt:
         filed = {r.get("idempotency_key") for r in self.ctl.failure_attempts(self.fid)}
         notes = {e["details"].get("lease_id") for e in self._notes("usage_limit")}
         limit = getattr(self.implementer, "ended_by_limit", None)
+
+        def record(x: dict) -> None:
+            self.ctl.record_telemetry(self.fid, dedup_key=f"belt-killed:{self.fid}:{x['lease_id']}",
+                                      milestone_id=x["milestone_id"], model=self.harness, provider=self.harness)
+
         lost: set[str] = set()
         for run, leases in runs.items():
             if (_run_kind(self.fid, run) != kind or any(x["status"] == "RELEASED" for x in leases)
@@ -1005,9 +1021,10 @@ class Belt:
                 continue
             started = False
             for x in leases:
-                if x["status"] == "ACTIVE" or x["lease_id"] in notes or (started and not x["started"]):
-                    continue  # still held, ended by itself, or a take-over of the result
+                if not x["ended"] or x["lease_id"] in notes or (started and not x["started"]):
+                    continue  # may still live, ended by itself, or a take-over of the result
                 if x["started"] and limit is not None and limit(run):
+                    record(x)  # no run read its result, so nothing else recorded the call
                     self._note_limit(x["milestone_id"], x["lease_id"])
                     continue
                 started = started or x["started"]
@@ -1016,8 +1033,7 @@ class Belt:
                  and head in (None, x["head_sha"])]
         for x in found:
             if x["started"]:
-                self.ctl.record_telemetry(self.fid, dedup_key=f"belt-killed:{self.fid}:{x['lease_id']}",
-                                          milestone_id=x["milestone_id"], model=self.harness, provider=self.harness)
+                record(x)
         return found
 
     def _notes(self, note: str) -> list[dict]:
@@ -1042,6 +1058,7 @@ class Belt:
         for x in new:  # the ids of the open product failure keep its streak going
             ids = next((r["failing_ids"] for r in reversed(self.ctl.failure_attempts(self.fid, mid))
                         if r["classification"] == "product" and not r.get("budget_reset")), [])
+            ids = [i for i in ids if i != KILLED_ID]
             self.ctl.record_failed_attempt(
                 self.fid, mid, recorder="belt", idempotency_key=self._key("killed", x["lease_id"]),
                 failing_ids=[*ids, KILLED_ID],
@@ -1069,13 +1086,22 @@ class Belt:
             return
         last = leases[-1]
         run = _base_run(last["run_id"])
-        if any(x["status"] == "RELEASED" for x in leases if _base_run(x["run_id"]) == run):
+        gave_up = [e["details"] for e in self._notes("ci_fix_killed")
+                   if e.get("source_head_sha") == head and e.get("contract_hash") == contract]
+        if not gave_up and any(x["status"] == "RELEASED" for x in leases if _base_run(x["run_id"]) == run):
             return
         self.st["ci_fix"] = {**{k: said[k] for k in ("epoch", "pr", "tier", "checks", "excerpt", "names")},
                              "head": head, "contract": contract, "milestone_id": last["milestone_id"],
-                             "lease_id": last["lease_id"], "run_id": run}
+                             "lease_id": last["lease_id"], "run_id": run,
+                             **(self._gave_up(gave_up[-1]["count"]) if gave_up else {})}
         self.st.setdefault("pr_number", said["pr"])
         self._save()
+
+    @staticmethod
+    def _gave_up(kills: int) -> dict[str, Any]:
+        """The CI fix record's fields once no further worker starts for its head (#826)."""
+        return {"done": True, "killed": kills, "tests_run": [],
+                "output": f"the CI fix worker was killed with its run {kills} times"}
 
     def _journaled_lease(self, run_id: str) -> str | None:
         """The lease the controller recorded for this run's lease request, also when the run ended before saving it."""
@@ -2126,6 +2152,7 @@ class Belt:
             # before the lease: the run that goes on under it may have no worker yet, and then one is started
             if not rep.get("done") and (new is not None or self._would_launch(
                     left[0]["run_id"] if left is not None else rep["run_id"])):
+                self._killed("cifix", head=rep["head"])  # records the killed calls the ceilings have to see
                 stopped = self._quota_stop(m["id"])
                 if stopped is not None:
                     return stopped
@@ -2233,8 +2260,11 @@ class Belt:
             return self._refused("the CI fix lease", mid, exc)
         if give_up:  # #826: no further worker; the hand-over files the run as one without a new commit
             rep.pop("infra", None)
-            rep.update(done=True, killed=len(lost), tests_run=[],
-                       output=f"the CI fix worker was killed with its run {len(lost)} times")
+            rep.update(self._gave_up(len(lost)))
+            note = getattr(self.ctl, "record_worker_note", None)
+            if note is not None:  # the hand-over releases this run's lease: a lost state file must still know
+                note(fid, "ci_fix_killed", milestone_id=mid, idempotency_key=self._key("ci-fix-killed", run_id),
+                     details={"count": len(lost)})
             self._save()
             return self._hand_over_ci_fix(rep)
         if not rep.get("dispatch_recorded"):

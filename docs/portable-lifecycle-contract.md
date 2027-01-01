@@ -329,10 +329,10 @@ record, and with other content is refused (`idempotency_payload_conflict`). A de
 recorded by an earlier version carries another payload, so repeating its key is refused the
 same way. A lease request that the controller journaled for a run id cannot be repeated once
 that lease has ended. A milestone or repair dispatch whose lease was never saved therefore takes a
-new run id (a repair is charged no extra try for it). A CI fix whose lease was never saved keeps
+new run id (a repair is charged for it only as "Counting killed workers" below says). A CI fix whose lease was never saved keeps
 its run id only while that can succeed: the milestone holds that run's own lease, or no lease of it
 was journaled and its routing record repeats. Otherwise the ordinary retry of the milestone runs,
-then a new CI fix run, which is charged no extra attempt.
+then a new CI fix run, which is charged no extra attempt for that.
 
 Releasing a stranded hold (#735; changes the #168 owner decision "no release after a
 controller restart"). The controller database already records, per supervised root,
@@ -396,14 +396,45 @@ Take over or continue (#826). The rules are the same for a milestone, repair and
   not taken over.
 - Without such a result, a push counts as finished only when the worktree is clean (the controller's
   receipts aside), HEAD is a new descendant of the recorded head, HEAD equals the remote-tracking ref of
-  the branch, and an open pull request is at that HEAD.
+  the branch, and an open pull request is at that HEAD. HEAD must also differ from where this worker started,
+  which the run store records before the worker exists: a commit an earlier attempt pushed is not its work.
+  A run record without that start commit proves no push.
 - A taken-over result goes through the same checks as one from a live process, and verification is
   unchanged. The worker's own claim is still no evidence.
 - Otherwise one new worker starts, under a new run id. Its prompt says that it continues and names the
-  changed files and unrecorded commits, at most 20 of each, marked as data. A killed worker is charged
-  as before: a repair run counts as one of its tries.
+  changed files and unrecorded commits, at most 20 of each, marked as data. What the killed worker costs is
+  in "Counting killed workers" below.
 - A run record without a stream file (written before this rule) is handled as before: a milestone or
   repair gets a new worker, and a CI fix run waits for its run id.
+
+Counting killed workers (#826; owner decision of 23 December 2026). A worker killed together with its run
+is not a failed attempt, at most twice. The same holds for a run killed after it took a lease and before its
+worker started.
+
+- From the third on it counts: one product failure of the milestone (milestone and retry workers, failing id
+  `worker-killed`), one used try of a repair, and for a CI fix the stop for a run without a new commit, with
+  no further fix worker. A CI fix head therefore gets at most three workers that are killed.
+- The allowance is per contract, and for a repair and a CI fix also per head. It starts again after
+  `resolve_failure_decision` for the milestone (journal event `FAILURE_DECISION_RESOLVED`).
+- It is counted from the journal's lease events, so a lost `belt/<feature>.json` or a new run id does not
+  reset it. A lease counts once it is over and its worker, if one was started, is proven ended, no run
+  released a lease of that run (a checkpoint or a verification request), no attempt was filed for it and its
+  recorded stream does not end in a usage limit. A worker that ends by itself with an error, a timeout or a
+  usage limit is charged as it is when its run lives.
+- Every killed call is recorded as one call in the telemetry, without tokens or time, before the quota
+  ceilings are read. The ceilings apply to every successor.
+- A run cannot tell a worker that crashed without a result after its run was killed from one killed with it;
+  both count as killed.
+
+After a lost state file the successor of a CI fix gets the CI fix prompt again: the run journals the failing
+checks and the CI excerpt (`WORKER_NOTE_RECORDED`) before it takes the lease. A CI fix that an earlier
+version started has no such record, and its successor gets the milestone prompt.
+
+The command to run again (#826). Every `resume:` line, and the `resume` field of `--json`, is the
+`apipe run` command with the options of the run: `--db` (as a full path), `--harness`,
+`--worker-wait-hours`, `--ci-wait-hours`, `--verification-timeout`, `--json` and `--no-merge`, shell-quoted;
+an option at its default is left out. `--project` is left out because a run works in the feature's recorded
+worktree and refuses any other one.
 
 A dependent milestone on a changed worktree (#826). `schedule_next_milestone` and `acquire_lease` ask
 for a clean worktree on the recorded head. They also accept one whose latest worker lease was the same
@@ -413,8 +444,9 @@ recorded head does not move. In every other case the refusal is `stale_dependenc
 that someone else makes in the feature's worktree count as the ended worker's.
 
 A lease under which nothing was started (#824, #826). To take a run over, the belt takes the lease with
-`acquire_lease(..., takeover=True)` and starts no worker under it. The one exception is the new worker
-of a CI fix run that ended without a result, which is started under such a lease. `apipe run` takes its
+`acquire_lease(..., takeover=True)` and starts no worker under it. The exceptions are the workers of a CI fix
+whose earlier lease ended before a result was handed over: the successor of a worker that ended without a
+result, and the worker of a run that never launched. Both are started under such a lease. `apipe run` takes its
 other leases (milestone, repair, CI fix) with
 `supervised_starts=True` (#826) when its worker port starts every worker through
 `spawn_supervised_process`; `apipe controller acquire-lease` and other callers take ordinary
@@ -906,6 +938,7 @@ controller writes exactly these with a milestone id):
 milestone and is empty when none is ready), `MILESTONE_LEASE_ACQUIRED`,
 `MILESTONE_LEASE_EXPIRED`, `MILESTONE_CHECKPOINTED`,
 `RUN_EXITED_WITHOUT_TERMINAL`, `REQUEST_MILESTONE_VERIFICATION`,
+`WORKER_NOTE_RECORDED` (what a run records for a later one; changes no state), `FAILURE_DECISION_RESOLVED`,
 `MILESTONE_VERIFIED`, `BLOCKED_EXTERNAL`, `FINAL_QA_REFUSED` (final-QA
 admission refused because milestones are missing; the id is the next ready
 milestone, and empty when none is ready) and `MODEL_ROUTED` (a model selection

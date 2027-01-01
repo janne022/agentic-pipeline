@@ -5,6 +5,9 @@ controller's journal, and the printed command keeps the options of the run.
 """
 from __future__ import annotations
 
+import argparse
+import dataclasses
+import json
 import shlex
 import signal
 import sys
@@ -12,10 +15,11 @@ import time
 
 import pytest
 
-from agentic_pipeline import belt
-from test_belt_holds_and_proof import FIXED, PUSHED, _drivers, _end, _kill_run_while_the_worker_hangs, _leases
-from test_belt_supervised_run import FID, FIRST, Rig, _one_milestone
+from agentic_pipeline import belt, cli
+from test_belt_holds_and_proof import FIXED, PUSHED, _alive, _drivers, _end, _kill_run_while_the_worker_hangs, _leases
+from test_belt_supervised_run import FID, FIRST, Rig, _one_milestone, _wait_for
 from test_belt_take_over import KINDS, _lose_state, _ok, _over_the_ceiling, _prompt, _waits, rig  # noqa: F401
+from test_belt_verification_timeout import _rig as _fake_rig
 from test_controller import _controller
 
 pytestmark = [pytest.mark.real_spec_verification,
@@ -88,6 +92,19 @@ def test_a_killed_worker_is_free_twice_then_counts(rig, kind, kills, state):
     _successor_prompts_are_of_their_kind(r, kind)
 
 
+def test_a_state_lost_after_the_last_kill_of_a_ci_fix_starts_no_worker(rig):
+    draft = {"mode": "hang", "files": {"draft.txt": "half done\n"}}
+    r = _rig(rig, "ci_fix", draft, draft, draft, FIXED)
+    for _ in range(3):
+        _kill(r, "ci_fix")
+    calls = r.worker_calls
+    for _ in range(2):
+        done = r.run(**_drivers("ci_fix"))
+        assert done.returncode == 1 and "killed with its run 3 times" in done.stdout, done.stdout + done.stderr
+        assert "'draft.txt'" in done.stdout and r.worker_calls == calls
+        _lose_state(r)
+
+
 def test_five_kills_exhaust_a_milestone_and_the_owner_resolution_renews_the_allowance(rig):
     r = _rig(rig, "work", *[HANG] * 7, PUSHED)
     for _ in range(5):
@@ -125,19 +142,10 @@ def test_a_run_killed_before_its_worker_started_uses_the_same_allowance(rig, kin
 
 
 def test_a_repair_killed_before_its_worker_on_its_last_try_still_gets_a_successor(rig):
-    """F3: the first repair run ends without a commit, the second is killed before its worker starts."""
+    """F3: the first repair worker ends without a commit; the run is killed after leasing the second and last try."""
     r = _rig(rig, "repair", {"mode": "nocommit"}, FIXED)
-    # the run with the failed first try goes on to lease the second try, and dies before that worker
-    argv_kill = {"kill_at": {"kind": "repair", "point": "lease-saved"}}
-    import json
-
-    (r.scratch / "config.json").write_text(json.dumps(
-        {"dir": str(r.scratch), "reviews": ["REQUEST_CHANGES", "APPROVE"],
-         "calls": [PUSHED, {"mode": "nocommit"}, FIXED]}))
-    first = r.run(**argv_kill)
-    assert first.returncode == -signal.SIGKILL and r.worker_calls == 1, first.stdout + first.stderr
-    second = r.run(kill_at={"kind": "repair", "point": "lease-saved"})
-    assert second.returncode == -signal.SIGKILL, second.stdout + second.stderr
+    killed = r.run(kill_at={"kind": "repair", "point": "lease-saved", "skip": 1})
+    assert killed.returncode == -signal.SIGKILL and r.worker_calls == 2, killed.stdout + killed.stderr
     _ok(r.run())
     assert r.worker_calls == 3
 
@@ -170,9 +178,6 @@ def test_an_error_result_after_the_run_was_killed_is_taken_over_and_counts(rig):
 
 
 def _gone(pid: int) -> None:
-    from test_belt_holds_and_proof import _alive
-    from test_belt_supervised_run import _wait_for
-
     _wait_for(lambda: not _alive(pid), "the worker never ended")
 
 
@@ -283,3 +288,119 @@ def test_the_resume_line_of_a_waiting_and_a_stopped_run_keeps_every_option(rig, 
     stopped = r.run(args=OPTIONS)
     assert stopped.returncode == 1, stopped.stdout + stopped.stderr
     assert _resume(stopped.stdout) == wanted
+
+
+# -- where the allowance starts again ---------------------------------------------------------------
+def test_a_new_contract_starts_the_allowance_again(rig, monkeypatch):
+    r = _rig(rig, "work", HANG, HANG, HANG, HANG, PUSHED)
+    _kill(r, "work")
+    _kill(r, "work")
+    monkeypatch.setenv("APIPE_BELT_MAX_CALLS", "2")  # this run releases the hold and starts nothing
+    assert r.run().returncode == 1
+    monkeypatch.delenv("APIPE_BELT_MAX_CALLS")
+    ctrl = _controller().Controller(r.db)
+    contract = _one_milestone()
+    contract["requirements"][0]["description"] += ", revised"
+    ctrl.approve_contract(FID, contract=contract, approver="planner",
+                          expected_revision=ctrl.get_feature(FID)["revision"], idempotency_key="again")
+    ctrl.record_spec_verification(FID, verifier="spec-verifier", planner="planner",
+                                  contract_hash=ctrl.get_feature(FID)["contract_sha256"], verdict="ACCEPTED",
+                                  findings=["ok"])
+    _kill(r, "work")
+    _kill(r, "work")
+    _ok(r.run())
+    assert not _killed_attempts(r) and r.worker_calls == 5
+
+
+def test_the_repair_of_a_new_head_has_its_own_allowance(rig):
+    r = rig(_one_milestone(), [PUSHED, HANG, HANG, FIXED, HANG, HANG, FIXED],
+            reviews=["REQUEST_CHANGES", "REQUEST_CHANGES", "APPROVE"])
+    for _ in range(2):
+        _kill(r, "repair")
+    first = r.feature()["head_sha"]
+    for _ in range(2):  # the first of these runs repairs the first head, is reviewed and starts the second repair
+        _kill(r, "repair")
+    assert r.feature()["head_sha"] != first
+    _ok(r.run())
+    assert r.worker_calls == 7
+
+
+def test_a_worker_not_proven_ended_is_not_charged(rig):
+    r = _rig(rig, "work", HANG, HANG, PUSHED)
+    _kill(r, "work")
+    _kill(r, "work")
+    killed = r.run(kill_at={"kind": "work", "point": "intent"})
+    assert killed.returncode == -signal.SIGKILL, killed.stdout + killed.stderr
+    assert _controller().Controller(r.db).expire_leases(now_epoch=time.time() + 10**6)
+    done = r.run()
+    assert done.returncode == 3 and "worktree_writer_unverified" in done.stderr, done.stdout + done.stderr
+    assert "Operating worktree holds" in done.stderr
+    assert not _killed_attempts(r) and r.worker_calls == 2
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_ceiling_counts_the_killed_call_before_a_successor_starts(rig, monkeypatch, kind):
+    r = _rig(rig, kind, HANG, GOOD[kind])
+    _kill(r, kind)
+    calls = r.worker_calls
+    recorded = _controller().Controller(r.db).get_telemetry(FID)["totals"]["calls"]
+    monkeypatch.setenv("APIPE_BELT_MAX_CALLS", str(recorded + 1))  # only the killed call fills it
+    done = r.run(**_drivers(kind))
+    assert done.returncode == 1 and "Quota ceiling exceeded on calls" in done.stdout, done.stdout + done.stderr
+    assert r.worker_calls == calls
+    assert _controller().Controller(r.db).get_telemetry(FID)["totals"]["calls"] == recorded + 1
+
+
+# -- every option of `apipe run` ------------------------------------------------------------------------
+def _run_parser() -> argparse.ArgumentParser:
+    (sub,) = [a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    return sub.choices["run"]
+
+
+def _parsed(argv: list[str]) -> dict:
+    return vars(_run_parser().parse_args(argv))
+
+
+def _changed() -> dict[str, str | None]:
+    """A value other than the default for every kept option (None: a switch)."""
+    return {"db": "/tmp/a dir 'with\" quotes/c.db", "harness": "other", "worker_wait_hours": "6.5",
+            "ci_wait_hours": "0.5", "verification_timeout": "900", "as_json": None, "no_merge": None}
+
+
+def test_every_option_of_apipe_run_is_kept_or_left_out_with_a_reason():
+    options = {a.dest: a.option_strings[-1] for a in _run_parser()._actions if a.dest != "help"}
+    kept, left_out = belt.RESUME_FLAGS, belt.RESUME_LEFT_OUT
+    assert set(options) == {"feature"} | set(kept) | set(left_out), "a new option: keep it or say why not"
+    assert not set(kept) & set(left_out) and all(reason.strip() for reason in left_out.values())
+    assert {dest: options[dest] for dest in kept} == kept
+    assert set(_changed()) == set(kept), "give the new option a value in _changed"
+
+
+@pytest.mark.parametrize("explicit_defaults", [False, True])
+def test_the_resume_command_parses_back_to_the_options_of_the_run(explicit_defaults):
+    argv = ["--feature", "a feature"]
+    for dest, value in _changed().items():
+        argv += [belt.RESUME_FLAGS[dest], *([] if value is None else [value])]
+    if explicit_defaults:
+        argv = ["--feature", FID, "--worker-wait-hours", "4", "--ci-wait-hours", "4.0", "--harness", "claude"]
+    ran = _parsed(argv)
+    command = shlex.split(belt.resume_command(ran))
+    assert command[:2] == ["apipe", "run"]
+    assert _parsed(command[2:]) == ran
+
+
+def test_waiting_stopped_and_timed_out_results_print_the_same_options(tmp_path):
+    ctrl, run, _ = _fake_rig(tmp_path)
+    run.fid, run.st = FID, {}
+    ctrl._verification_timeout = 900
+    argv = ["--feature", FID]
+    for dest, value in _changed().items():
+        argv += [belt.RESUME_FLAGS[dest], *([] if value is None else [value])]
+    run.resume_options = _parsed(argv)
+    waiting = belt.RunResult("waiting", feature_id=FID, waiting_on="a worker", resume=run._resume())
+    stopped = dataclasses.replace(run._stop("owner_decision", None, "why", "what"), resume=run._resume())
+    timed_out = run._verification_timeout_stop(belt._VerificationTimedOut("M1", 900))
+    for result, limit in ((waiting, 900), (stopped, 900), (timed_out, 1800)):
+        said = shlex.split(result.to_dict()["resume"])
+        assert said == _resume("\n".join(result.render()))
+        assert _parsed(said[2:]) == {**run.resume_options, "verification_timeout": limit}

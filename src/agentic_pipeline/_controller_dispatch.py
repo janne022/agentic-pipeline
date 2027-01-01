@@ -309,22 +309,28 @@ class _DispatchMixin:
     def worker_leases(self, feature_id: str) -> list[dict[str, Any]]:
         """#826: every worker lease of the feature under its present contract, oldest first, as the journal shows it.
 
-        ``started`` is False where no process was ever started under the lease. A lease taken before the owner last
-        resolved a failure of its milestone is left out."""
+        ``started`` is False where no process was ever started under the lease. ``ended`` is True once the lease is
+        over and, where a worker was started under it, that worker is proven to have ended. A lease taken before the
+        owner last resolved a failure of its milestone is left out."""
         with self._connect() as conn:
             feature = self._require_feature_row(conn, feature_id)
             resolved = {r["milestone_id"]: r["seq"] for r in conn.execute(
                 "SELECT milestone_id, MAX(seq) AS seq FROM journal_events WHERE feature_id = ? "
                 "AND event_type = 'FAILURE_DECISION_RESOLVED' GROUP BY milestone_id", (feature_id,))}
             rows = conn.execute(
-                "SELECT e.seq, e.milestone_id, e.source_head_sha, l.lease_id, l.run_id, l.status FROM journal_events e "
-                "JOIN leases l ON l.lease_id = e.lease_id WHERE e.feature_id = ? AND e.contract_hash = ? "
-                "AND e.event_type = 'MILESTONE_LEASE_ACQUIRED' ORDER BY e.seq",  # g0:allow:secrets public journal event name
+                "SELECT seq, milestone_id, source_head_sha, lease_id FROM journal_events WHERE feature_id = ? "
+                "AND contract_hash = ? AND event_type = 'MILESTONE_LEASE_ACQUIRED' ORDER BY seq",  # g0:allow:secrets public journal event name
                 (feature_id, feature["contract_sha256"])).fetchall()
-            return [{"lease_id": r["lease_id"], "milestone_id": r["milestone_id"], "run_id": r["run_id"],
-                     "head_sha": r["source_head_sha"], "status": r["status"],
-                     "started": not self._nothing_started(conn, r["lease_id"])}
-                    for r in rows if r["seq"] > resolved.get(r["milestone_id"], 0)]
+            found = []
+            for r in rows:
+                if r["seq"] <= resolved.get(r["milestone_id"], 0):
+                    continue
+                lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (r["lease_id"],)).fetchone()
+                started = not self._nothing_started(conn, r["lease_id"])
+                found.append({"lease_id": r["lease_id"], "milestone_id": r["milestone_id"], "run_id": lease["run_id"],
+                              "head_sha": r["source_head_sha"], "status": lease["status"], "started": started,
+                              "ended": lease["status"] != "ACTIVE" and (not started or self._worker_ended(conn, lease))})
+            return found
 
     def record_worker_note(self, feature_id: str, note: str, *, milestone_id: str | None,
                            details: dict[str, Any], idempotency_key: str) -> None:

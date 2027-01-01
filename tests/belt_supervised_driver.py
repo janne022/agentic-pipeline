@@ -65,20 +65,24 @@ def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 
 
-# #826: {"kind": "work", "repair" or "ci_fix", "point": ...}: the run is killed at that point of that kind of lease
+# #826: {"kind": "work", "repair" or "ci_fix", "point": ...}: the run is killed at that point of that kind of lease;
+# with "skip": n, of the lease after the first n of that kind
 kill = cfg.get("kill_at")
 if kill:
     from agentic_pipeline import process_supervisor
     from agentic_pipeline.controller import Controller
 
     taken = []  # the lease of the wanted kind, once it was taken
+    skip = [kill.get("skip", 0)]
     acquire, dispatch = Controller.acquire_lease, Controller.record_dispatch_routing
     start, spawn = Controller.spawn_supervised_process, process_supervisor.ProcessSupervisor.spawn
 
     def acquire_lease(self, *a, **k):
         res = acquire(self, *a, **k)
         kind = "repair" if k.get("repair") else "ci_fix" if k.get("ci_fix") else "work"
-        if kind == kill["kind"]:
+        if kind == kill["kind"] and skip[0]:
+            skip[0] -= 1
+        elif kind == kill["kind"]:
             taken.append(res)
             if kill["point"] == "lease-unsaved":
                 die()
