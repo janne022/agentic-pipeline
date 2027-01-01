@@ -178,8 +178,8 @@ _OWNER_STATES = {
     "CONTRACT_APPROVED": "The contract is approved but the feature has not been made ready.",
     "PAUSED": "The feature is paused.",
     "BLOCKED_EXTERNAL": "The feature is blocked on something outside the pipeline.",
-    "QA_APPROVED": "Review is recorded as approved and no merge is recorded. Merge it yourself, or run apipe run "
-                   "again if release.auto_merge is on.",
+    "QA_APPROVED": "Review is recorded as approved and no merge is recorded. Merge it yourself and run apipe run "
+                   "again, which records it; with release.auto_merge on, apipe run merges it.",
     "MERGE_READY": "The feature is recorded as ready to merge. The merge is your decision.",
 }
 #: Events that repeat without moving the run on, so they never reset the stall clock.

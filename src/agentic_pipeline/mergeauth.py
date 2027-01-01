@@ -543,6 +543,22 @@ def merge_sha_after_rebase(
     return None
 
 
+def pr_merge_state(repo: str, number: int) -> dict:
+    """One read of PR ``number``, without polling (#855): ``state`` (OPEN, CLOSED or MERGED), ``merged``,
+    ``head_sha`` and ``merge_sha`` (None: GitHub names no merge commit). `SourceError` when it cannot be read."""
+    argv = ["gh", "pr", "view", str(number), "--repo", repo, "--json", "state,mergedAt,mergeCommit,headRefOid"]
+    try:
+        data = _load(_run_gh(argv))
+        state, merged_at, head = data["state"], data["mergedAt"], data["headRefOid"]
+        oid = (data["mergeCommit"] or {}).get("oid")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SourceError(f"PR #{number} could not be read: {type(exc).__name__}: {exc}") from exc
+    if state not in ("OPEN", "CLOSED", "MERGED") or not isinstance(head, str) or not head:
+        raise SourceError(f"PR #{number} reads as state {state!r} on head {head!r}")
+    return {"state": state, "merged": state == "MERGED" or merged_at is not None, "head_sha": head,
+            "merge_sha": oid if isinstance(oid, str) and oid else None}
+
+
 def unmerged_reads(
     repo: str,
     number: int,

@@ -19,6 +19,8 @@ Each iteration re-reads ``get_feature`` and picks the next action from the
     QA_READY                                              -> qa.review -> record_review_verdict
     MERGING (an unfinished merge)                         -> read the PR: merged -> verify_landing; else STOP
     LANDED_VERIFIED                                       -> done ("merged")
+    QA_APPROVED, PR merged by the owner (#855)            -> verify_landing -> done ("merged"); PR closed
+                                                             without a merge, or merged at another head: STOP
     QA_APPROVED                                           -> merge decision (read-only) -> done, or with
                                                              auto merge: submit_release -> verify_landing
     QA_DEFECTS                                            -> repair worker -> record_repair
@@ -47,6 +49,15 @@ outcome leaves ``MERGING``: no run submits it again, a later run only reads the 
 ``--no-merge`` ends one run with the decision. A run that ends with a verification timeout stop (#841, below)
 reaches neither the merge decision, nor the full suite, nor ``submit_release``; its ``resume:`` line keeps
 ``--no-merge``. An error of the merge step, a timeout of ``gh`` included, is never a verification timeout.
+
+A merge by hand (#855)
+----------------------
+At ``QA_APPROVED`` the belt first reads the feature's recorded pull request once, by number and without polling, also
+with automatic merge off or ``--no-merge``: recording merges nothing. Merged at the approved head: ``verify_landing``
+against the default branch of the controller's manifest (without one, the PR's base), and the run ends as ``merged``.
+Merged at another head, closed without a merge, an approval that no longer stands or a landing that is not verified
+is a stop that records nothing; the feature stays ``QA_APPROVED`` and a later run reads again. A PR that is open, or
+that cannot be read, goes on to the merge decision.
 
 Failed CI (#756)
 ----------------
@@ -87,7 +98,8 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
                        ``CI_READ_ERROR_LIMIT`` times in a row (#744), or ``gh`` answers without the pushed commit on a
                        PR of the branch (#792), or a verification that ran over its time limit (#841), or a merge that
-                       was refused or has no known outcome, or a landing that is not verified (#829)
+                       was refused or has no known outcome, or a landing that is not verified (#829), or a PR
+                       closed without a merge or merged at another head than the approved one (#855)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
@@ -691,7 +703,7 @@ class Belt:
         if gate is not None:
             return gate
         if state == "QA_APPROVED":
-            return self._merge_decision(f)
+            return self._merged_by_owner(f) or self._merge_decision(f)
         if state == "QA_READY":
             return self._review(f)
         # A passed CI receipt cannot move INTEGRATION_READY on while the controller knows no PR: request_final_qa registers it.
@@ -2227,8 +2239,8 @@ class Belt:
         return None
 
     def _release_running(self) -> RunResult:
-        return RunResult("waiting", waiting_on="another process is in submit_release or resolve-unmerged of this "
-                                               "feature; run apipe run again when it ended")
+        return RunResult("waiting", waiting_on="another process is in submit_release, resolve-unmerged or "
+                                               "verify-landing of this feature; run apipe run again when it ended")
 
     def _release_refused(self, pr: int, head: str, exc: ControllerError) -> RunResult:
         """The controller refused: this run merged nothing. Say its reason; merge-exec's own words are in the
@@ -2242,13 +2254,69 @@ class Belt:
         if not details:  # refused before the request: the release conditions that are not met
             unmet = self.ctl.evaluate_release(self.fid, expected_head_sha=head)["reasons"]
         why = "; ".join([str(details.get("refused") or exc), *unmet])
-        needed = (f"the owner checks PR #{pr} and merges it on GitHub; another run would be refused again"
+        needed = (f"the owner checks PR #{pr} and merges it on GitHub, then runs apipe run again, which records the "
+                  f"landing; until then another run would be refused again"
                   if (details.get("merge_exec") or {}).get("needs_owner")
                   else "remove the cause, then run apipe run again; it passes every check again")
         return self._stop("owner_decision", None,
                           f"the merge of PR #{pr} at {head[:12]} was refused and this run merged nothing: "
                           f"{exc.code}: {why}",
                           needed, {"code": exc.code, "category": exc.category})
+
+    def _merged_by_owner(self, f: dict) -> RunResult | None:
+        """#855: record a merge of the approved pull request that this feature did not submit. None: it is open, or
+        cannot be read, so the run goes on to the merge decision. Nothing here merges."""
+        pr, head, repo = f.get("pr_number"), f["head_sha"], str(f.get("repository") or "")
+        if not isinstance(pr, int):
+            return None
+        try:
+            seen = mergeauth.pr_merge_state(repo, pr)
+        except mergeauth.SourceError:
+            return None
+        if not seen["merged"]:
+            if seen["state"] != "CLOSED":
+                return None
+            return self._stop("owner_decision", None, f"PR #{pr} was closed without a merge",
+                              f"reopen PR #{pr} and run apipe run again, or cancel the feature",
+                              {"stop": "pr_closed", "pr_number": pr})
+        if seen["head_sha"] != head:
+            return self._stop(
+                "owner_decision", None,
+                f"PR #{pr} was merged at head {seen['head_sha']}, not at the approved head {head}; nothing is recorded",
+                f"check on GitHub what was added to {head} before the merge: it was not reviewed by this feature",
+                {"stop": "merged_at_another_head", "pr_number": pr, "merged_head_sha": seen["head_sha"],
+                 "head_sha": head})
+        landed = seen["merge_sha"]
+        if not landed:
+            return self._stop("owner_decision", None,
+                              f"PR #{pr} reads as merged, but GitHub names no merge commit; nothing is recorded",
+                              "run apipe run again; if this stays, check the pull request on GitHub",
+                              {"stop": "merge_commit_unknown", "pr_number": pr})
+        if release_running(self.ctl.db_path, self.fid):
+            return self._release_running()
+        base = self.auto_merge().target if self.auto_merge is not None else ""
+        try:
+            base = base or mergeauth.pr_base_branch(repo, pr)
+            recorded = self.ctl.verify_landing(self.fid, landing_sha=landed, target_branch=base,
+                                               idempotency_key=self._key("landing", head, landed))
+        except (ControllerError, mergeauth.SourceError) as exc:
+            if getattr(exc, "code", "") == "release_in_progress":
+                return self._release_running()
+            why = exc.__cause__ or (f"{exc.code}: {exc.required_action}" if isinstance(exc, ControllerError) else exc)
+            return self._stop(
+                "owner_decision", None,
+                f"PR #{pr} was merged by hand as {landed}, but its landing is not recorded: {why}",
+                f"if GitHub could not be read, run apipe run again. Otherwise check that PR #{pr} was merged into "
+                f"{base or 'the default branch'} and that each of its files on {landed} equals the reviewed head "
+                f"{head} (another pull request of the same merge batch that changed one of them makes this fail each "
+                f"time; the feature then stays QA_APPROVED). By hand: apipe controller --db {self.ctl.db_path} "
+                f"verify-landing --feature {self.fid} --landing-sha {landed} --target-branch {base or '<base>'} "
+                f"--idempotency-key <new-key>",
+                {"stop": "landing_not_recorded", "pr_number": pr, "landing_sha": landed, "head_sha": head})
+        who = recorded.get("merged_by")
+        return dataclasses.replace(self._merged(f, landed), notes=(
+            f"the owner merged PR #{pr} (GitHub names {who or 'no one'} as who merged); this run merged nothing and "
+            f"recorded the landing",))
 
     def _landing(self, f: dict) -> RunResult:
         """A ``MERGING`` feature: find the merge commit and verify the landing. Nothing here merges."""
@@ -2282,6 +2350,8 @@ class Belt:
             self.ctl.verify_landing(self.fid, landing_sha=landed, target_branch=base,
                                     idempotency_key=self._key("landing", head, landed))
         except (ControllerError, mergeauth.SourceError) as exc:
+            if getattr(exc, "code", "") == "release_in_progress":
+                return self._release_running()
             return self._stop(
                 "owner_decision", None,
                 f"PR #{pr} is merged as {landed}, but its landing is not verified: {exc.__cause__ or exc}",
@@ -2398,11 +2468,16 @@ def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> in
 
         def merging() -> AutoMerge:
             root = getattr(controller, "root", None)
-            if getattr(args, "no_merge", False):
-                return AutoMerge(False, "--no-merge")
+            no_merge = getattr(args, "no_merge", False)
             if root is None:
-                return AutoMerge(False, "")  # no root, so no setting to read or to report
-            return auto_merge_policy(Path(root), str(feature.get("repository") or ""), recorded)
+                return AutoMerge(False, "--no-merge" if no_merge else "")  # no root, so no setting to read or report
+            try:
+                policy = auto_merge_policy(Path(root), str(feature.get("repository") or ""), recorded)
+            except ControllerError:
+                if not no_merge:
+                    raise
+                return AutoMerge(False, "--no-merge")  # an unreadable setting does not block a run that merges nothing
+            return AutoMerge(False, "--no-merge", target=policy.target) if no_merge else policy
 
         try:
             said = merging()
