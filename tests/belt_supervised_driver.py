@@ -17,8 +17,10 @@ from pathlib import Path
 cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 worktree = Path(cfg["worktree"])
 
+import merge_guard  # noqa: E402
 from agentic_pipeline import belt, belt_claude, mergedecide  # noqa: E402
 
+merge_guard.install()  # this process has no conftest
 if cfg.get("supervisor_unavailable"):
     from agentic_pipeline import process_supervisor
 
@@ -78,5 +80,5 @@ def factory(project, state_dir=None, **kw):
 
 belt.ADAPTERS["claude"] = factory
 args = argparse.Namespace(harness="claude", project=None, db=Path(cfg["db"]), feature=cfg["feature"],
-                          as_json=False, **cfg.get("args", {}))
+                          as_json=False, **{"no_merge": True, **cfg.get("args", {})})  # no real merge
 sys.exit(belt.run_cli(args))

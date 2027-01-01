@@ -90,3 +90,29 @@ class TestOtherSections:
         )
         with pytest.raises(ManifestError):
             load_validate(p)
+
+
+class TestReleaseOwnerPaths:
+    """``release.owner_paths`` (#829)."""
+
+    DEFAULTS = ["CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", ".claude/skills/", ".claude/commands/", "skills/"]
+
+    def load(self, tmp_path, release):
+        return load_validate(write(tmp_path, ".apipe/pipeline.yaml", "version: 1\n" + release))
+
+    @pytest.mark.parametrize("release", ["", "release:\n  enabled: true\n  auto_merge: true\n"])
+    def test_without_the_key_it_is_the_agent_instructions(self, tmp_path, release):
+        assert self.load(tmp_path, release).release_owner_paths == self.DEFAULTS
+
+    @pytest.mark.parametrize("value", [[], ["docs/", "NOTES.md", "src/policy.py", ".env", "a..b/c"]])
+    def test_an_own_list_replaces_the_default(self, tmp_path, value):
+        assert self.load(tmp_path, f"release: {{ owner_paths: {value} }}\n").release_owner_paths == value
+
+    @pytest.mark.parametrize("value", [
+        "null", "CLAUDE.md", "{a: b}", "true", "[1]", "[null]", "[[a]]", "['']", "[' a']", "['a ']",
+        "['/etc/a']", "['/']", "['C:/a']", "['c:a']", r"['a\b']", "['..']", "['a/../b']", "['../a']", "['.']",
+        "['./a']", "['a/./b']", "['a//b']", "['a//']", "['*.md']", "['skills/**']",
+    ])
+    def test_a_spelling_that_could_protect_nothing_is_a_config_error(self, tmp_path, value):
+        with pytest.raises(ManifestError, match="release.owner_paths"):
+            self.load(tmp_path, f"release:\n  owner_paths: {value}\n")

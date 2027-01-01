@@ -21,7 +21,7 @@ qa           ``qa-judge`` (read-only) on the exact head. Only ``VERDICT: APPROVE
              a code fence that disagrees with that approval also makes it ``DEFECTS_FOUND``. The approving
              lines must also be outside fences as Markdown pairs them.
 ci           ``ci_verdict.verdict``.
-merge        ``mergedecide.decide``, read-only; the belt never merges.
+merge        ``mergedecide.decide``, read-only; a merge is the controller's ``submit_release`` (#829).
 verifier     ``plan`` returns the arguments of ``run_independent_milestone_verification`` from
              the strategy's first check. Platform support is the controller's call.
 """

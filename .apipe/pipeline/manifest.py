@@ -27,6 +27,10 @@ class ManifestError(Exception):
         super().__init__("; ".join(errors))
 
 
+#: ``release.owner_paths`` without the key (#829): what later agent sessions load as their instructions.
+DEFAULT_OWNER_PATHS = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", ".claude/skills/", ".claude/commands/", "skills/")
+
+
 def _err(errors: list[str], msg: str) -> None:
     errors.append(msg)
 
@@ -379,6 +383,9 @@ class Manifest:
     features: list[FeatureDecl] = field(default_factory=list)
     gate_source: GateSource = field(default_factory=GateSource)
     release_enabled: bool = False
+    release_auto_merge: bool = False
+    release_owner_paths: list[str] = field(default_factory=lambda: list(DEFAULT_OWNER_PATHS))
+    release_full_suite: str = ""  # a workflow file name in .github/workflows/; empty: no such wait
     approvals_allowed_signers: str | None = None
     approvals_require_signature: list[str] = field(default_factory=list)
     conventions: Conventions = field(default_factory=Conventions)
@@ -411,6 +418,23 @@ def load_validate(path: Path) -> Manifest:
 # Sections `apipe ext validate` checks. This module is vendored into CI with
 # only pyyaml, so it cannot import the loader: it warns and points at it.
 UNWIRED_SECTIONS = ("flow", "ports", "extensions")
+
+
+def _validate_owner_paths(value: Any, errors: list[str]) -> list[str]:
+    """``release.owner_paths``: ``folder/`` from the root, a bare file name, or one exact path. No globs.
+
+    A spelling that could never match a path of a diff is an error, not an entry that protects nothing."""
+    if not isinstance(value, list):
+        _err(errors, "release.owner_paths: must be a list of strings")
+        return []
+    for i, entry in enumerate(value):
+        if not isinstance(entry, str) or not entry or entry != entry.strip():
+            _err(errors, f"release.owner_paths[{i}]: must be a non-empty string without surrounding blanks")
+        elif (entry.startswith("/") or "\\" in entry or "*" in entry or re.match(r"[A-Za-z]:", entry)
+              or any(part in ("", ".", "..") for part in entry.removesuffix("/").split("/"))):
+            _err(errors, f"release.owner_paths[{i}]: must be a path from the repository's root with '/' and "
+                         f"without '..', '.' or '*', not {entry!r}")
+    return list(value)
 
 
 def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
@@ -570,21 +594,40 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
     gate_source = _validate_gate_source(raw.get("gate_source"), "gate_source" in raw, errors)
 
     # release: block (#277). Off unless the repo says `release: {enabled: true}`;
-    # submit_release merges through merge-exec only then. Strictly a bool.
-    release_enabled = False
+    # submit_release merges through merge-exec only then. `auto_merge` (#829) lets
+    # `apipe run` call it itself and needs `enabled: true`. Both strictly a bool.
+    # `owner_paths` is what such a run leaves to the owner to merge; `full_suite`
+    # names the workflow that has to pass on the head first.
+    release = {"enabled": False, "auto_merge": False}
+    owner_paths = list(DEFAULT_OWNER_PATHS)
+    full_suite = ""
     if raw.get("release") is not None:
         block = raw["release"]
         if not isinstance(block, dict):
             _err(errors, "release: must be a mapping")
         else:
             for key in block:
-                if key != "enabled":
-                    _err(errors, f"release.{key}: unknown key (allowed: enabled)")
-            if "enabled" in block:
-                if not isinstance(block["enabled"], bool):
-                    _err(errors, "release.enabled: must be a boolean")
+                if key not in release and key not in ("owner_paths", "full_suite"):
+                    _err(errors, f"release.{key}: unknown key (allowed: enabled, auto_merge, owner_paths, full_suite)")
+            if "owner_paths" in block:
+                owner_paths = _validate_owner_paths(block["owner_paths"], errors)
+            for key in release:
+                if key in block:
+                    if not isinstance(block[key], bool):
+                        _err(errors, f"release.{key}: must be a boolean")
+                    else:
+                        release[key] = block[key]
+            if release["auto_merge"] and not release["enabled"]:
+                _err(errors, "release.auto_merge: needs release.enabled: true")
+            if "full_suite" in block:
+                value = block["full_suite"]
+                if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]*[A-Za-z0-9_-]\.ya?ml", value):
+                    _err(errors, "release.full_suite: must be the file name of a workflow in .github/workflows/ "
+                                 f"(*.yml or *.yaml, no path), not {value!r}")
+                elif not release["auto_merge"]:
+                    _err(errors, "release.full_suite: needs release.auto_merge: true")
                 else:
-                    release_enabled = block["enabled"]
+                    full_suite = value
 
     # approvals: block (#279). Opt-in SSH-signed approvals; empty require_signature keeps names unauthenticated.
     approvals_signers, approvals_required = _validate_approvals(raw.get("approvals"), errors)
@@ -626,7 +669,10 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         vendored=vendored,
         features=features,
         gate_source=gate_source,
-        release_enabled=release_enabled,
+        release_enabled=release["enabled"],
+        release_auto_merge=release["auto_merge"],
+        release_owner_paths=owner_paths,
+        release_full_suite=full_suite,
         approvals_allowed_signers=approvals_signers,
         approvals_require_signature=approvals_required,
         conventions=conventions,

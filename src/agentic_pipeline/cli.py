@@ -472,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--check", action="store_true",
                          help="exit 1 when any requirement is not verified")
 
-    p_run = sub.add_parser("run", help="drive one feature from intake to a merge decision (the belt)")
+    p_run = sub.add_parser("run", help="drive one feature from intake to a merge decision, or to a verified merge (the belt)")
     p_run.add_argument("--feature", required=True)
     p_run.add_argument("--harness", default="claude")
     p_run.add_argument("--db", type=Path, default=Path(".apipe/artifacts/pipeline-v2/controller.db"))
@@ -489,6 +489,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="time limit of one verification run, a whole number of seconds up to 86400 "
                             "(default: 300)")
     p_run.add_argument("--json", action="store_true", dest="as_json")
+    p_run.add_argument("--no-merge", action="store_true",
+                       help="end with the merge decision although release.auto_merge is on")
 
     p_find = sub.add_parser(
         "findings",

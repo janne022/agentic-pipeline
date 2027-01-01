@@ -371,6 +371,18 @@ def test_a_pr_that_changes_what_ci_runs_is_judged_by_local_runs(project, monkeyp
     assert "every gate runs locally" in condition.evidence and rel in condition.evidence
 
 
+@pytest.mark.parametrize("rel", [".claude/hooks/check.py", ".claude/agents/a.md", ".claude/settings.json",
+                                 ".claude/settings.local.json", ".mcp.json"])
+def test_a_path_added_to_the_enforcement_list_means_more_local_runs_never_fewer(project, monkeypatch, rel):
+    """#829 widened ``_is_enforcement_path``, which ``cievidence.split`` also reads: such a diff gets no CI
+    evidence, so every gate runs locally."""
+    project.commit(rel, "changed\n")
+    GitHub(monkeypatch, project)
+    condition = _d(_decide(project))
+    assert project.started() == ["e2e", "unit"], condition.evidence
+    assert "(ci run" not in condition.evidence and rel in condition.evidence
+
+
 def test_a_workflow_that_a_pr_renames_away_is_a_change(project, monkeypatch):
     _git(project.root, "mv", WORKFLOW, "pipeline.yml.old")
     _git(project.root, "commit", "-qm", "rename")

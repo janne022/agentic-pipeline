@@ -1,4 +1,4 @@
-"""`apipe run`: the belt that drives one feature from intake to a merge decision (issue #275).
+"""`apipe run`: the belt that drives one feature from intake to a merge decision or a landed merge (#275, #829).
 
 The belt is a thin, restartable loop over the public ``Controller`` API. It owns
 no workflow state of its own beyond a small write-ahead file; the controller's
@@ -17,7 +17,10 @@ Each iteration re-reads ``get_feature`` and picks the next action from the
     INTEGRATION_READY (or CI_WAIT, CI not admitted)       -> observe_ci
     CI admitted (ci_state SUCCESS)                        -> request_final_qa, then review
     QA_READY                                              -> qa.review -> record_review_verdict
-    QA_APPROVED                                           -> merge decision (read-only) -> done
+    MERGING (an unfinished merge)                         -> read the PR: merged -> verify_landing; else STOP
+    LANDED_VERIFIED                                       -> done ("merged")
+    QA_APPROVED                                           -> merge decision (read-only) -> done, or with
+                                                             auto merge: submit_release -> verify_landing
     QA_DEFECTS                                            -> repair worker -> record_repair
     qa_state TARGETED_REVIEW                              -> re-verify every milestone, CI, targeted review
     otherwise                                             -> schedule, quota, route, lease, work
@@ -29,7 +32,21 @@ verification; worker failure checkpoints (which releases the lease) and records 
 failed attempt with the worker's flags. ``plan_retry`` then decides retry or stop.
 Pending CI is a wait, not a schedule (decision ``deterministic-ci-waits``): failed CI
 returns the work to the implementer, passed CI requests the independent reviewer, and
-GitHub stays the merge authority. The belt never merges or releases.
+GitHub stays the merge authority.
+
+Auto merge (#829)
+-----------------
+The belt has no merge command of its own. With ``release.auto_merge`` (``controller.auto_merge_policy``,
+read at the start of the run and again before the merge) and a ``mergeable`` decision it calls
+``Controller.submit_release`` with the reviewed head and base pinned, then ``verify_landing``. A refusal stops the
+run and merges nothing. With ``release.full_suite`` the newest dispatched run of that workflow on the head has to
+have succeeded as well (read here and again inside merge-exec): where there is none the belt dispatches it once on
+the PR's branch and ends; it does not wait, and it never starts a failed one again. The key names the head and the number of its attempts the journal shows as not merged
+(refused, or ``resolve-unmerged``), so it stays the same until one of those is recorded. A merge without a known
+outcome leaves ``MERGING``: no run submits it again, a later run only reads the PR and verifies the landing.
+``--no-merge`` ends one run with the decision. A run that ends with a verification timeout stop (#841, below)
+reaches neither the merge decision, nor the full suite, nor ``submit_release``; its ``resume:`` line keeps
+``--no-merge``. An error of the merge step, a timeout of ``gh`` included, is never a verification timeout.
 
 Failed CI (#756)
 ----------------
@@ -69,7 +86,8 @@ owner_decision         feature PAUSED/BLOCKED_EXTERNAL/DRAFT/CONTRACT_APPROVED/C
                        the QA repair, a worktree left off the head by a CI fix run, a worker's or repair worker's lease that is
                        no longer active (#742), a reviewer run that did not complete, or CI that cannot be read
                        ``CI_READ_ERROR_LIMIT`` times in a row (#744), or ``gh`` answers without the pushed commit on a
-                       PR of the branch (#792), or a verification that ran over its time limit (#841)
+                       PR of the branch (#792), or a verification that ran over its time limit (#841), or a merge that
+                       was refused or has no known outcome, or a landing that is not verified (#829)
 spec_ambiguity         ``plan_retry`` says ``decision_required`` for a spec-ambiguity failure
 budget_exhausted       ``plan_retry`` says ``budget_exhausted``, or a quota ceiling is exceeded, or a no-budget failure
                        repeats with no change (#684), or the harness reports a usage limit (#684), or the
@@ -91,7 +109,8 @@ never deletes them), and carries the refusal code. A new head or contract, or a 
 Waiting (exit 3) is not a stop: a worker still running after ``worker_wait_seconds`` or CI
 still pending after ``ci_wait_seconds`` of elapsed (monotonic) time (``apipe run`` sets them from
 ``--worker-wait-hours`` and ``--ci-wait-hours``, 4 hours each by default). A CI wait reads on the pull
-request's GitHub events, or after a timeout (``ci_events``, #795). Exit codes: 0 merge decision, 1 stop, 3 waiting or a
+request's GitHub events, or after a timeout (``ci_events``, #795). Exit codes: 0 merge decision or merged, 1 stop,
+3 waiting or a
 worktree hold, 2 configuration error (``BeltConfigError``, including ``gh_unsuitable``, #744, and
 ``claude_unsuitable``, #781).
 
@@ -136,11 +155,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import agent_render, ci_events, testing_contracts, verify_sequence
+from . import agent_render, ci_events, mergeauth, testing_contracts, verify_sequence
 from .belt_git import git_review_base, git_review_diff, git_untracked
 from .belt_prompt import ReviewPromptTooLarge, review_prompt, worker_prompt
 from .claude_adapter import MIN_CLAUDE_VERSION
-from .controller import MAX_REPAIRS, Controller, ControllerError, demanding_roots
+from .controller import (MAX_REPAIRS, AutoMerge, Controller, ControllerError, auto_merge_policy,
+                         demanding_roots, release_running)
+from .mergedecide import MERGEABLE
 from .mergeprovenance import ControllerReview
 
 STOP_REASONS = ("spec_ambiguity", "budget_exhausted", "oracle_correction", "product_direction", "owner_decision")
@@ -366,16 +387,17 @@ class Decision:
 
 @dataclass(frozen=True)
 class RunResult:
-    outcome: str  # "merge_decision" | "decision" | "waiting"
+    outcome: str  # "merge_decision" | "merged" | "decision" | "waiting"
     decision: Decision | None = None
     merge_verdict: dict[str, Any] | None = None
     notes: tuple[str, ...] = ()
     feature_id: str = ""
     waiting_on: str = ""
+    landing: dict[str, Any] | None = None  # outcome "merged": pr, head_sha, landing_sha
 
     @property
     def exit_code(self) -> int:
-        return {"merge_decision": 0, "decision": 1, "waiting": 3}[self.outcome]
+        return {"merge_decision": 0, "merged": 0, "decision": 1, "waiting": 3}[self.outcome]
 
     def render(self) -> list[str]:
         out = [f"note: {n}" for n in self.notes]
@@ -384,6 +406,9 @@ class RunResult:
             where = f" milestone {d.milestone_id}" if d.milestone_id else ""
             out += [f"STOP {d.reason}: feature {d.feature_id}{where}: {d.evidence.get('summary', '')}",
                     f"needed: {d.needed}", f"resume: {d.evidence.get('resume') or f'apipe run --feature {d.feature_id}'}"]
+        elif self.landing is not None:
+            v = self.landing
+            out.append(f"merged: PR #{v['pr']} at {v['head_sha']} landed as {v['landing_sha']}; landing verified")
         elif self.merge_verdict is not None:
             v = self.merge_verdict
             out.append(f"merge decision: {v.get('decision')} (PR #{v.get('pr')} at {v.get('head_sha')})")
@@ -395,7 +420,7 @@ class RunResult:
     def to_dict(self) -> dict[str, Any]:
         return {"outcome": self.outcome, "exit_code": self.exit_code, "notes": list(self.notes),
                 "decision": dataclasses.asdict(self.decision) if self.decision else None,
-                "merge_verdict": self.merge_verdict, "waiting_on": self.waiting_on}
+                "merge_verdict": self.merge_verdict, "waiting_on": self.waiting_on, "landing": self.landing}
 
 
 def check_preflight(preflight: Callable[[str, Path], dict], harness: str, project: Path) -> tuple[str, ...]:
@@ -531,7 +556,10 @@ class Belt:
                  descends: Callable[[Path, str, str], bool] | None = None,
                  at_head: Callable[[Path, str], bool] | None = None,
                  review_base: Callable[[str, str], str | None] | None = None,
-                 hold_note: str = "", quota: dict[str, Any] | None = None, resume_flags: str = "") -> None:
+                 hold_note: str = "", quota: dict[str, Any] | None = None,
+                 auto_merge: Callable[[], AutoMerge] | None = None, resume_flags: str = "") -> None:
+        self.auto_merge = auto_merge  # #829: None never merges
+        self._auto_at_start = AutoMerge(False, "")
         self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
         self.resume_flags = resume_flags  # the options a printed resume command repeats (#841)
         self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
@@ -563,6 +591,8 @@ class Belt:
         self.fid = feature_id
         self.st = self._load()
         self._empty_schedule = None
+        # a setting switched on while the run works (a worker can write files) does not count for this run
+        self._auto_at_start = AutoMerge(False, "") if self.auto_merge is None else self.auto_merge()
         steps = 0
         while True:
             feature = self.ctl.get_feature(feature_id)
@@ -575,7 +605,7 @@ class Belt:
             except _VerificationTimedOut as timed_out:
                 out = self._verification_timeout_stop(timed_out)
             if out is not None:
-                return dataclasses.replace(out, notes=notes, feature_id=feature_id)
+                return dataclasses.replace(out, notes=(*notes, *out.notes), feature_id=feature_id)
 
     # -- write-ahead state --------------------------------------------------
     def _path(self) -> Path:
@@ -605,6 +635,10 @@ class Belt:
         self._clear_timed_out(*[mid for mid, mark in marks.items()  # #841
                                 if (mark["head"], mark.get("contract")) != (f["head_sha"], f.get("contract_sha256"))])
         state = f["feature_state"]
+        if state == "LANDED_VERIFIED" and f.get("landing_verified"):
+            return self._merged(f, f["landing_sha"])
+        if state == "MERGING" and (self._auto_at_start.on or self._merge_request() is not None):
+            return self._landing(f)
         pd = self.ctl.get_product_direction(self.fid)
         if pd.get("required") and pd.get("state") != "approved":
             return self._stop("product_direction", None, f"product direction is {pd.get('state')}",
@@ -2043,7 +2077,174 @@ class Belt:
         pr = self._pr()
         if pr is None:
             return self._no_pr()
-        return RunResult("merge_decision", merge_verdict=self.merge.decide(pr, f["head_sha"]))
+        head = f["head_sha"]
+        verdict = self.merge.decide(pr, head)
+        decided = RunResult("merge_decision", merge_verdict=verdict)
+        if not self._auto_at_start.on:
+            return decided
+        if verdict.get("decision") != MERGEABLE:
+            unmet = "; ".join(f"{c.get('name')}: {c.get('evidence')}"
+                              for c in verdict.get("conditions") or [] if not c.get("met"))
+            return self._unmerged(decided, f"the decision is {verdict.get('decision')}: {unmet}")
+        policy = self.auto_merge()  # read again: switched off or pointed elsewhere since the start, nothing merges
+        if not policy.on or policy.base != self._auto_at_start.base:
+            return self._unmerged(decided, "release.auto_merge or the default branch changed during the run")
+        if policy.full_suite != self._auto_at_start.full_suite:
+            return self._unmerged(decided, "release.full_suite changed during the run")
+        if int(pr) != f.get("pr_number"):
+            return self._stop("owner_decision", None,
+                              f"the decision is about PR #{pr}, the controller's PR is #{f.get('pr_number')}; "
+                              f"this run merged nothing", "find out which pull request belongs to the feature")
+        # entries of the start too: a list shortened while the run works does not count for this run
+        owner_paths = tuple(dict.fromkeys(self._auto_at_start.owner_paths + policy.owner_paths))
+        suite: dict[str, str] = {}  # merge-exec reads the same evidence again before it merges
+        if policy.full_suite:
+            waits = self._full_suite(str(f.get("repository") or ""), int(pr), head, policy.full_suite)
+            if waits:
+                return self._unmerged(decided, waits)
+            suite["full_suite"] = policy.full_suite
+        try:
+            self.ctl.submit_release(self.fid, expected_head_sha=head, expected_revision=f["revision"],
+                                    idempotency_key=self._release_key(head), expected_base=policy.base,
+                                    owner_paths=owner_paths, **suite)
+        except ControllerError as exc:
+            if exc.code == "release_in_progress":
+                return self._release_running()
+            if exc.code != "release_merge_unresolved":
+                return self._release_refused(int(pr), head, exc)
+        return self._landing(self.ctl.get_feature(self.fid))
+
+    # -- auto merge (#829) ------------------------------------------------------
+    def _unmerged(self, decided: RunResult, why: str) -> RunResult:
+        """A run that was to merge ends with the decision: say so, why, and how to go on."""
+        return dataclasses.replace(decided, notes=(
+            f"this run merged nothing: {why}. Run the same command again (apipe run --feature {self.fid}) when CI "
+            f"has finished, after removing any other cause; this run does not wait for it",))
+
+    def _full_suite(self, repo: str, pr: int, head: str, workflow: str) -> str:
+        """Why nothing is merged yet, or "" after the full suite succeeded on ``head``. Starts it where GitHub
+        shows no run."""
+        seen = mergeauth.full_suite_evidence(repo, workflow, head)
+        if seen.state == mergeauth.SUITE_SUCCESS:
+            return ""
+        if seen.state == mergeauth.SUITE_RUNNING:
+            return f"the full suite ({workflow}) is not finished: {seen.detail}"
+        if seen.state == mergeauth.SUITE_FAILED:
+            return (f"the full suite ({workflow}) did not succeed: {seen.detail}. It is not started again for this "
+                    f"head; the owner reruns it with: gh run rerun {seen.run_id} --repo {repo}")
+        if seen.state != mergeauth.SUITE_NONE:
+            return f"the result of the full suite ({workflow}) is unreadable: {seen.detail}"
+        by_hand = f"gh workflow run {workflow} --repo {repo} --ref <the PR's branch> -f head_sha={head}"
+        if self.st.get("full_suite") == [head, workflow]:  # a new run is not listed at once
+            return (f"the full suite ({workflow}) was already started for head {head[:12]} and GitHub lists no run "
+                    f"of it yet; this run does not start it again. If none appears, start it by hand: {by_hand}")
+        try:
+            branch = mergeauth.pr_branch_at(repo, pr, head)
+        except (mergeauth.SourceError, OSError, ValueError) as exc:
+            return f"the full suite ({workflow}) was not started: {exc}"
+        self.st["full_suite"] = [head, workflow]  # before the call: a belt killed during it does not repeat it
+        self._save()
+        try:
+            mergeauth.dispatch_workflow(repo, workflow, branch, head)
+        except mergeauth.DispatchUnknown as exc:
+            return (f"whether the full suite ({workflow}) was started is not known: {exc}. This run does not start "
+                    f"it again; if no run appears, start it by hand: {by_hand}")
+        except mergeauth.SourceError as exc:
+            del self.st["full_suite"]
+            self._save()
+            return (f"the full suite ({workflow}) could not be started: {exc}. GitHub needs the workflow file on "
+                    f"the default branch and on {branch}")
+        return f"started the full suite ({workflow}) on {branch} at {head[:12]}; no result yet"
+
+    def _merged(self, f: dict, landing_sha: str) -> RunResult:
+        return RunResult("merged", landing={"pr": f.get("pr_number"), "head_sha": f["head_sha"],
+                                            "landing_sha": landing_sha})
+
+    def _events(self, event_type: str) -> list[dict]:
+        return [e for e in self.ctl.list_events(self.fid) if e["event_type"] == event_type]
+
+    def _release_key(self, head: str) -> str:
+        """One key per head until the journal shows that its attempt did not merge."""
+        ours = self._key("release", head, "")
+        requests = {e["idempotency_key"] for e in self._events("RELEASE_MERGE_REQUESTED")  # g0:allow:secrets #277 public event enum
+                    if e["idempotency_key"].startswith(ours)}
+        closed = {e["idempotency_key"].removesuffix(":refused")
+                  for e in self._events("RELEASE_MERGE_REFUSED")}  # g0:allow:secrets #277 public event enum
+        closed |= {e["details"].get("request_key")
+                   for e in self._events("RELEASE_UNMERGED_RESOLVED")}  # g0:allow:secrets #789 public event enum
+        return ours + str(len(requests & closed))
+
+    def _merge_request(self) -> dict | None:
+        """The feature's latest merge request, if the belt made it."""
+        requests = self._events("RELEASE_MERGE_REQUESTED")  # g0:allow:secrets #277 public event enum
+        if requests and requests[-1]["idempotency_key"].startswith(self._key("release", "")):
+            return requests[-1]
+        return None
+
+    def _release_running(self) -> RunResult:
+        return RunResult("waiting", waiting_on="another process is in submit_release or resolve-unmerged of this "
+                                               "feature; run apipe run again when it ended")
+
+    def _release_refused(self, pr: int, head: str, exc: ControllerError) -> RunResult:
+        """The controller refused: this run merged nothing. Say its reason; merge-exec's own words are in the
+        journal."""
+        ours = self._key("release", head, "")
+        refused = [e["details"] for e in self._events("RELEASE_MERGE_REFUSED")  # g0:allow:secrets #277 public event enum
+                   if e["idempotency_key"].startswith(ours)]
+        details = refused[-1] if refused and exc.code == refused[-1].get("code") else {}
+        unmet = [f"{c['name']}: {c['evidence']}" for c in (details.get("merge_exec") or {}).get("conditions") or []
+                 if not c.get("met")]
+        if not details:  # refused before the request: the release conditions that are not met
+            unmet = self.ctl.evaluate_release(self.fid, expected_head_sha=head)["reasons"]
+        why = "; ".join([str(details.get("refused") or exc), *unmet])
+        needed = (f"the owner checks PR #{pr} and merges it on GitHub; another run would be refused again"
+                  if (details.get("merge_exec") or {}).get("needs_owner")
+                  else "remove the cause, then run apipe run again; it passes every check again")
+        return self._stop("owner_decision", None,
+                          f"the merge of PR #{pr} at {head[:12]} was refused and this run merged nothing: "
+                          f"{exc.code}: {why}",
+                          needed, {"code": exc.code, "category": exc.category})
+
+    def _landing(self, f: dict) -> RunResult:
+        """A ``MERGING`` feature: find the merge commit and verify the landing. Nothing here merges."""
+        if release_running(self.ctl.db_path, self.fid):
+            return self._release_running()
+        pr, head, repo = f.get("pr_number"), f["head_sha"], str(f.get("repository") or "")
+        requests = self._events("RELEASE_MERGE_REQUESTED")  # g0:allow:secrets #277 public event enum
+        done = [e for e in self._events("RELEASE_MERGED")  # g0:allow:secrets #277 public event enum
+                if requests and e["idempotency_key"] == requests[-1]["idempotency_key"] + ":merged"]
+        landed = done[-1]["details"].get("land_sha") if done else None
+        why = f"GitHub does not show PR #{pr} as merged"
+        if not landed:
+            try:
+                landed = mergeauth.merge_sha_after_rebase(repo, pr, head, enough_unmerged=2)
+            except mergeauth.SourceError as exc:
+                why = f"PR #{pr} could not be read ({exc})"
+        controller = f"apipe controller --db {self.ctl.db_path}"
+        if not landed:
+            return self._stop(
+                "owner_decision", None,
+                f"the merge of PR #{pr} at {head[:12]} was requested and its outcome is not known: {why}. It is not "
+                f"merged again",
+                f"check PR #{pr} on GitHub; if it did not merge and is neither queued nor armed for auto-merge, "
+                f"run: {controller} resolve-unmerged --feature "
+                f"{self.fid} --expected-revision {f['revision']} --approver <owner-name> --idempotency-key <new-key>; "
+                f"if it merges later, run apipe run again")
+        try:
+            # the base the request pinned; a request made by hand pinned none
+            base = (requests[-1]["details"].get("expected_base") if requests else None) or \
+                (self.auto_merge().base if self.auto_merge is not None else "") or mergeauth.pr_base_branch(repo, pr)
+            self.ctl.verify_landing(self.fid, landing_sha=landed, target_branch=base,
+                                    idempotency_key=self._key("landing", head, landed))
+        except (ControllerError, mergeauth.SourceError) as exc:
+            return self._stop(
+                "owner_decision", None,
+                f"PR #{pr} is merged as {landed}, but its landing is not verified: {exc.__cause__ or exc}",
+                f"do not merge again. If GitHub could not be read, run apipe run again, or: {controller} "
+                f"verify-landing --feature {self.fid} --landing-sha {landed} --target-branch <base> "
+                f"--idempotency-key <new-key>. If the merged files differ from the reviewed head, this is refused "
+                f"each time: the owner checks the commit on {repo}, and the feature stays MERGING")
+        return self._merged(f, landed)
 
 
 def run_cli(args: Any) -> int:
@@ -2112,11 +2313,32 @@ def _run_supervised(args: Any, factory: Callable[..., Ports], supervisor: Any) -
                 resume_flags += f" {option} {hours}"
         if args.as_json:
             resume_flags += " --json"
+        if getattr(args, "no_merge", False):
+            resume_flags += " --no-merge"
+
+        def merging() -> AutoMerge:
+            root = getattr(controller, "root", None)
+            if getattr(args, "no_merge", False):
+                return AutoMerge(False, "--no-merge")
+            if root is None:
+                return AutoMerge(False, "")  # no root, so no setting to read or to report
+            return auto_merge_policy(Path(root), str(feature.get("repository") or ""), recorded)
+
+        try:
+            said = merging()
+        except ControllerError as exc:  # before any worker: the owner meant to set something
+            raise BeltConfigError(exc.code, exc.required_action) from exc
+        if said.on:
+            print(f"apipe run: this run merges an approved, mergeable pull request into {said.base}: {said.why}",
+                  file=sys.stderr)
+        elif said.why:
+            print(f"apipe run: this run does not merge: {said.why}", file=sys.stderr)
         belt = Belt(controller, ports.implementer, ports.verifier, ports.ci, ports.qa, ports.merge,
                     harness=args.harness, project=project, state_dir=state_dir, review_base=getattr(ports, "review_base", None),
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
                     ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
-                    hold_note=HOLD_LIMIT, quota=quota_from_env(), resume_flags=resume_flags)
+                    hold_note=HOLD_LIMIT, quota=quota_from_env(), auto_merge=merging,
+                    resume_flags=resume_flags)
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)
