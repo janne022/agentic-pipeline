@@ -32,6 +32,48 @@ if cfg.get("stop_at_defects"):  # #817: the first run of live run 4 ended after 
 if cfg.get("kill_before_hand_over"):  # #824: the CI fix worker is done, its result is not handed over
     belt.Belt._hand_over_ci_fix = lambda self, rep: os.kill(os.getpid(), signal.SIGKILL)
 
+def die() -> None:
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+# #826: {"kind": "work", "repair" or "ci_fix", "point": ...}: the run is killed at that point of that kind of lease
+kill = cfg.get("kill_at")
+if kill:
+    from agentic_pipeline import process_supervisor
+    from agentic_pipeline.controller import Controller
+
+    taken = []  # the lease of the wanted kind, once it was taken
+    acquire, dispatch = Controller.acquire_lease, Controller.record_dispatch_routing
+    start, spawn = Controller.spawn_supervised_process, process_supervisor.ProcessSupervisor.spawn
+
+    def acquire_lease(self, *a, **k):
+        res = acquire(self, *a, **k)
+        kind = "repair" if k.get("repair") else "ci_fix" if k.get("ci_fix") else "work"
+        if kind == kill["kind"]:
+            taken.append(res)
+            if kill["point"] == "lease-unsaved":
+                die()
+        return res
+
+    def record_dispatch_routing(self, *a, **k):
+        if taken and kill["point"] == "lease-saved":
+            die()
+        return dispatch(self, *a, **k)
+
+    def spawn_supervised_process(self, *a, **k):
+        if taken and kill["point"] == "launching":  # the run store says "launching"; no start intent exists yet
+            die()
+        return start(self, *a, **k)
+
+    def supervisor_spawn(self, *a, **k):
+        if taken and kill["point"] == "intent":  # the start intent is committed; no process exists yet
+            die()
+        return spawn(self, *a, **k)
+
+    Controller.acquire_lease, Controller.record_dispatch_routing = acquire_lease, record_dispatch_routing
+    Controller.spawn_supervised_process = spawn_supervised_process
+    process_supervisor.ProcessSupervisor.spawn = supervisor_spawn
+
 belt.POLL_SECONDS = 0.05
 mergeauth.pr_merge_state = lambda repo, number: {  # #855: the belt's read at QA_APPROVED: the PR is open
     "state": "OPEN", "merged": False, "head_sha": head(), "merge_sha": None}

@@ -865,7 +865,8 @@ class Belt:
         """The write-ahead record of this dispatch; the run id exists before the lease does."""
         d, active = self.st.get("dispatch"), m.get("active_lease_id")
         if (d and d["milestone_id"] == m["id"] and not d.get("failure")
-                and (d.get("lease_id") == active or (active and d.get("lease_id") is None))):
+                and (d.get("lease_id") == active or (active and d.get("lease_id") is None))
+                and (active or d.get("lease_id") or not self._journaled_lease(d["run_id"]))):  # #826: ended, unsaved
             if active and d.get("lease_id") is None:
                 d["lease_id"] = active
                 self._save()
@@ -874,6 +875,23 @@ class Belt:
         self.st["dispatch"] = d = {"milestone_id": m["id"], "run_id": run_id, "lease_id": active}
         self._save()
         return d
+
+    def _journaled_lease(self, run_id: str) -> str | None:
+        """The lease the controller recorded for this run's lease request, also when the run ended before saving it."""
+        key = self._key("lease", run_id)
+        return next((e.get("lease_id") for e in self.ctl.list_events(self.fid) if e.get("idempotency_key") == key), None)
+
+    def _supervised_starts(self) -> bool:
+        """#826: true only for a worker port that starts every worker through ``spawn_supervised_process``."""
+        return getattr(self.implementer, "supervised", False) is True
+
+    def _worker_wait(self, why: str, lease_id: str) -> RunResult:
+        if self.hold_note:  # a supervised worker: name the lease that holds the worktree (#826)
+            if lease_id not in why:
+                why = f"{why}; lease {lease_id} holds the worktree"
+            if self.hold_note not in why:
+                why = f"{why}; {self.hold_note}"
+        return RunResult("waiting", waiting_on=why)
 
     def _strategy(self, f: dict, m: dict) -> dict:
         invariants = [i for i in (f.get("contract") or {}).get("invariants", []) if m["id"] in i.get("milestone_ids", [])]
@@ -925,7 +943,8 @@ class Belt:
             lease = self.ctl.acquire_lease(
                 fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id,
                 ttl_seconds=self.lease_ttl_seconds,
-                expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("lease", run_id))
+                expected_revision=self.ctl.get_feature(fid)["revision"], idempotency_key=self._key("lease", run_id),
+                supervised_starts=self._supervised_starts())
             d["lease_id"] = lease["lease"]["lease_id"]
             self._save()
         if not d.get("dispatch_recorded"):
@@ -940,10 +959,7 @@ class Belt:
         self._save()
         obs = self._poll_worker(d["worker_run"])
         if obs is None:
-            why = self._worker_note or f"worker run {run_id} for {mid} is still running"
-            if self.hold_note and self.hold_note not in why:
-                why = f"{why}; {self.hold_note}"
-            return RunResult("waiting", waiting_on=why)
+            return self._worker_wait(self._worker_note or f"worker run {run_id} for {mid} is still running", d["lease_id"])
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         if obs.get("pr_number") is not None:
             self.st["pr_number"] = int(obs["pr_number"])
@@ -1124,6 +1140,9 @@ class Belt:
             rep.update(run_id=f"belt-{self.fid}-repair-r{f['revision']}", tries=rep["tries"] + 1, lease_id=None,
                        milestone_id=None, routing=None, dispatch_recorded=False)
             self._save()
+        elif leased is None and self._journaled_lease(rep["run_id"]):  # #826: ended before it was saved; nothing ran
+            rep.update(run_id=f"belt-{self.fid}-repair-r{f['revision']}", routing=None, dispatch_recorded=False)
+            self._save()
         return self._run_repair(f, rep, leased, defects, refs)
 
     def _run_repair(self, f: dict, rep: dict, leased: dict | None, defects: list, refs: list[str]) -> RunResult | None:
@@ -1164,7 +1183,7 @@ class Belt:
                 lease = self.ctl.acquire_lease(
                     fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id, ttl_seconds=self.lease_ttl_seconds,
                     expected_revision=self.ctl.get_feature(fid)["revision"],
-                    idempotency_key=self._key("lease", run_id), repair=True)
+                    idempotency_key=self._key("lease", run_id), repair=True, supervised_starts=self._supervised_starts())
                 rep.update(lease_id=lease["lease"]["lease_id"], milestone_id=mid)
                 self._save()
         except ControllerError as exc:
@@ -1180,10 +1199,7 @@ class Belt:
         run = self.implementer.start(task, role, context, {"surfaces": surfaces})
         obs = self._poll_worker(run)
         if obs is None:
-            why = self._worker_note or f"repair worker run {run_id} is still running"
-            if self.hold_note and self.hold_note not in why:
-                why = f"{why}; {self.hold_note}"
-            return RunResult("waiting", waiting_on=why)
+            return self._worker_wait(self._worker_note or f"repair worker run {run_id} is still running", rep["lease_id"])
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         if obs.get("harness_limit"):
             limit = str(obs["harness_limit"])
@@ -1237,7 +1253,7 @@ class Belt:
                 f"{exc.code}: the repair lease of {mid} is no longer active (expired or fenced); run {rep['run_id']} "
                 f"{saved}",
                 "run apipe run again: it releases the hold once it can prove the repair worker ended (#735). apipe controller "
-                "expire-leases does not release it; if no worker process was recorded for the lease, no command "
+                "expire-leases does not release it; if a worker start is recorded without its process, no command "
                 "does: after checking that no worker runs on this worktree, continue in a new worktree outside it, "
                 "on a new branch, as a new feature",
                 {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
@@ -1924,7 +1940,7 @@ class Belt:
                 lease = self.ctl.acquire_lease(
                     fid, mid, worker_id=f"belt-{self.harness}", run_id=run_id, ttl_seconds=self.lease_ttl_seconds,
                     expected_revision=self.ctl.get_feature(fid)["revision"],
-                    idempotency_key=self._key("lease", run_id), ci_fix=True)
+                    idempotency_key=self._key("lease", run_id), ci_fix=True, supervised_starts=self._supervised_starts())
                 rep["lease_id"] = lease["lease"]["lease_id"]
             else:
                 rep["lease_id"] = m["active_lease_id"]
@@ -1943,10 +1959,7 @@ class Belt:
         run = self.implementer.start(task, role, context, {"surfaces": surfaces})
         obs = self._poll_worker(run)
         if obs is None:
-            why = self._worker_note or f"CI fix worker run {run_id} is still running"
-            if self.hold_note and self.hold_note not in why:
-                why = f"{why}; {self.hold_note}"
-            return RunResult("waiting", waiting_on=why)
+            return self._worker_wait(self._worker_note or f"CI fix worker run {run_id} is still running", rep["lease_id"])
         self._record_usage(obs.get("usage"), f"worker:{run_id}", mid)
         new = obs.get("head_sha")
         if obs.get("pushed_head") and new != head and self.descends(self.project, head, new):
@@ -1981,9 +1994,10 @@ class Belt:
                 f"{exc.code}: the CI fix lease of {mid} is no longer active (expired or fenced); run {rep['run_id']} "
                 f"{saved}",
                 "run apipe run again: it releases the hold once it can prove the worker ended (#735). apipe controller "
-                "expire-leases proves no worker ended. For a lease taken over without a worker, apipe run releases it "
-                "once the run that took it has ended; for any other lease with no recorded worker process no command "
-                "does: after checking that no worker runs on this worktree, continue in a new worktree outside it, "
+                "expire-leases proves no worker ended. For a lease taken over without a worker, or one apipe run took and "
+                "started nothing under, apipe run releases it once the run that took it has ended; for any other lease "
+                "with no recorded worker process no command does: after checking that no worker runs on this "
+                "worktree, continue in a new worktree outside it, "
                 "on a new branch, as a new feature",
                 {"code": exc.code, "lease_id": rep["lease_id"], "run_id": rep["run_id"]})
         self._handed_over(rep)
@@ -2440,7 +2454,7 @@ def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> in
         for rel in controller.release_stranded_worker_holds(args.feature, actor="belt"):  # #735: only on proof
             ended = ", ".join("pid %s (%s)" % (w["pid"], w["how"]) for w in rel["workers"])
             why = (f"recorded worker {ended} ended" if ended else
-                   "it was taken over without a worker and the run that held it ended")
+                   "no worker was started under it and the run that held it ended")
             print(f"apipe run: released the worktree hold of lease {rel['lease_id']}: {why}", file=sys.stderr)
         for note in getattr(controller, "stranded_hold_notes", []):
             print(f"apipe run: {note}", file=sys.stderr)
@@ -2452,6 +2466,7 @@ def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> in
         worker_hours = getattr(args, "worker_wait_hours", DEFAULT_WAIT_HOURS)
         ci_hours = getattr(args, "ci_wait_hours", DEFAULT_WAIT_HOURS)
         ports = factory(project, state_dir=state_dir, spawn=supervised_spawn(controller),
+                        nothing_started=getattr(controller, "lease_nothing_started", None),  # #826
                         worker_wait_seconds=float(worker_hours) * 3600,
                         review_source=ControllerReview(args.db.resolve(), args.feature,
                                                        root=getattr(controller, "root", None)))  # #794
