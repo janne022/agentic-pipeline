@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -681,6 +682,10 @@ def test_previous_hook_command_is_the_old_text():
     assert "APIPE_HOME not set to a agentic-pipeline checkout; blocking" in command
     assert command != install_claude.hook_command("checkout")
     assert command.endswith(guard_hook.FAIL_CLOSED_TAIL)
+    # The whole text: it also uses `_HOME_TEST`, and an edit there would silently stop
+    # older installs from being recognised.
+    digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
+    assert digest == "eb283ea1312afb86856a957927bf54c202010274ff00886f92a64af8cdfcf80c"  # g0:allow:secrets checksum of a frozen hook command #876
 
 
 def test_doctor_reports_the_previous_hook_command_as_older_and_install_updates_it(target, capsys):
