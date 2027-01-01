@@ -90,7 +90,7 @@ def test_install_into_empty_repo_writes_everything(target, capsys):
     assert (target / ".apipe" / "pipeline" / "run_gate.py").is_file()
     assert (target / ".apipe" / "pipeline.yaml.proposed").is_file()
     assert not (target / ".apipe" / "pipeline.yaml").exists()
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()  # Claude Code reads AGENTS.md itself
     md = (target / "AGENTS.md").read_text()
     assert install_claude.rules_block() in md
     assert install_claude.BLOCK_BEGIN in md and install_claude.BLOCK_END in md
@@ -254,12 +254,12 @@ def test_clean_install_doctor_has_no_agents_or_claude_findings(target, capsys):
 def test_claude_md_holding_only_old_block_migrates_without_force(target, capsys):
     (target / "CLAUDE.md").write_text(install_claude.rules_block())
     assert install(target) == 0
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()
     assert install_claude.rules_block() in (target / "AGENTS.md").read_text()
     capsys.readouterr()
     assert install(target) == 0
     out = capsys.readouterr().out
-    assert "unchanged AGENTS.md" in out and "unchanged CLAUDE.md" in out
+    assert "unchanged AGENTS.md" in out and "CLAUDE.md" not in out
 
 
 def test_claude_md_with_user_text_conflicts_then_force_moves_it(target, capsys):
@@ -271,7 +271,7 @@ def test_claude_md_with_user_text_conflicts_then_force_moves_it(target, capsys):
     assert not (target / ".claude").exists()
     assert (target / "AGENTS.md").read_text() == "existing\n"
     assert install(target, "--force") == 0
-    assert (target / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n"
+    assert not (target / "CLAUDE.md").exists()
     text = (target / "AGENTS.md").read_text()
     assert text.startswith("existing\n\n# Mine\n\nkeep this\n\n" + install_claude.BLOCK_BEGIN)
     assert text.count(install_claude.BLOCK_BEGIN) == 1
@@ -283,7 +283,7 @@ def test_doctor_flags_claude_md_with_extra_text(target, capsys):
     commit_manifest(target)
     (target / "CLAUDE.md").write_text("@AGENTS.md\nextra\n")
     assert doctor(target) == 1
-    assert "CLAUDE.md is not exactly @AGENTS.md" in capsys.readouterr().out
+    assert "CLAUDE.md: Claude Code reads AGENTS.md itself" in capsys.readouterr().out
 
 
 def test_unreadable_files_exit_2(target, capsys):

@@ -399,7 +399,7 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 - `.github/CODEOWNERS` makes the owner a required reviewer of changes to
   `.apipe/pipeline.yaml`, because its `vendored:` list decides which
   directories the diff gates skip.
-- [`AGENTS.md`](AGENTS.md) (imported by `CLAUDE.md`) says how work moves here: one branch per change, PR
+- [`AGENTS.md`](AGENTS.md) (Claude Code 2.1.277 or newer reads it directly) says how work moves here: one branch per change, PR
   body sections, running a gate locally, independent review.
 
 ### Claude Code mode on another repo
@@ -408,7 +408,10 @@ are not rendered, because a Claude Code session has no `kanban_*` tools.
 target repository: the guard hook in `.claude/settings.json` (run from this
 checkout, no copy), `.mcp.json` entries for `apipe` and `apipe-dev`, the agent
 roles, the gate ladder, a proposed manifest and a marked rules block in
-`AGENTS.md` (root `CLAUDE.md` becomes `@AGENTS.md`). It refuses to overwrite differing content without `--force`, and
+`AGENTS.md`. It creates no `CLAUDE.md` and migrates an existing one into
+`AGENTS.md` (the only linked `CLAUDE.md` it migrates is a root one leading to
+`AGENTS.md`), so the target needs Claude Code 2.1.277 or later (2.1.281 for some
+sessions, such as Bedrock or telemetry disabled). It refuses to overwrite differing content without `--force`, and
 `--dry-run` prints the plan. `apipe install doctor --harness claude --repo
 <target>` checks it (exit 0 clean, 1 findings, 2 unreadable). See
 [docs/install-claude.md](docs/install-claude.md).
@@ -1562,3 +1565,4 @@ controller, the OpenCode adapter and the local board are experimental; the
 - [Pipeline 2.0](docs/pipeline-v2/) — the controller design and operator runbook.
 - [Design workflow](docs/design-workflow.md), [OpenCode integration](docs/opencode-integration.md),
   [portable harness delegation](docs/portable-harness-delegation.md).
+- [Rust guide](docs/rust-guide.md) — rules for the desktop app's Rust code.

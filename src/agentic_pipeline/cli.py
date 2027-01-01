@@ -740,8 +740,12 @@ def _docs_agents(repo: Path, args) -> int:
             return 1
         for rel, state in results:
             print(f"{state}: {rel}")
+        if note := agentdocs.private_note(repo):
+            print(f"warning: {note}", file=sys.stderr)
         return 0
     problems = agentdocs.check(repo, services, decisions, vendored)
+    if note := agentdocs.private_note(repo):
+        print(f"note: {note}")
     if problems:
         for p in problems:
             print(p)
