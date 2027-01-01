@@ -331,8 +331,9 @@ same way. A lease request that the controller journaled for a run id cannot be r
 that lease has ended. A milestone or repair dispatch whose lease was never saved therefore takes a
 new run id (a repair is charged for it only as "Counting killed workers" below says). A CI fix whose lease was never saved keeps
 its run id only while that can succeed: the milestone holds that run's own lease, or no lease of it
-was journaled and its routing record repeats. Otherwise the ordinary retry of the milestone runs,
-then a new CI fix run, which is charged no extra attempt for that.
+was journaled and its routing record repeats. A journaled lease that ended and started nothing (`apipe run`
+takes its leases for supervised starts) is taken over by the same CI fix (#826). Otherwise the ordinary retry
+of the milestone runs, then a new CI fix run, which is charged no extra attempt for that.
 
 Releasing a stranded hold (#735; changes the #168 owner decision "no release after a
 controller restart"). The controller database already records, per supervised root,

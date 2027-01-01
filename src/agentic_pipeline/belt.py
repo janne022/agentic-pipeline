@@ -2136,8 +2136,16 @@ class Belt:
                 x["lease_id"] == active and (x["run_id"] == rep["run_id"] or x["run_id"].startswith(fix))
                 for x in f.get("active_leases") or ())
             return (rep, m) if ours else None
-        taken = rep["lease_id"] or (m["state"] == "CHECKPOINTED" and self._journaled_lease(rep["run_id"]))
-        return (rep, m) if taken and m["state"] == "CHECKPOINTED" else None  # the lease ran out
+        if m["state"] != "CHECKPOINTED":
+            return None
+        return (rep, m) if rep["lease_id"] or self._unsaved_unused(rep["run_id"]) else None  # the lease ran out
+
+    def _unsaved_unused(self, run_id: str) -> bool:
+        """#826: True when this run's journaled lease, which the run never saved, started nothing: the CI fix goes on
+        with its own worker and prompt instead of an ordinary retry of the milestone."""
+        ask = getattr(self.ctl, "lease_nothing_started", None)
+        lease = None if ask is None else self._journaled_lease(run_id)
+        return lease is not None and ask(lease)
 
     def _resume_ci_fix(self, f: dict, rep: dict, m: dict) -> RunResult | None:
         if m["state"] not in _WORKING_STATES:
