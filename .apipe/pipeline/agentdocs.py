@@ -364,6 +364,121 @@ def _has_import_outside_fences(text: str) -> bool:
     return False
 
 
+# --- files that hide AGENTS.md ----------------------------------------------
+
+# Without a root CLAUDE.md, either of these stops Claude Code from reading AGENTS.md.
+PRIVATE_MD = "CLAUDE.local.md"
+HIDES_AGENTS_MD = (".claude/CLAUDE.md", PRIVATE_MD)
+
+_SPAN = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+_AT_PATH = re.compile(r"(?<!\S)@((?:\\ |\S)+)")
+
+
+class UnreadableError(ValueError):
+    """A file that has to be looked at cannot be read as UTF-8 text."""
+
+
+def fenced_lines(lines: list[str]) -> list[bool]:
+    """For each line, whether it opens, closes or stands in a code fence."""
+    out: list[bool] = []
+    fence = ""
+    for line in lines:
+        m = _FENCE.match(line.lstrip(" \t>-*+"))
+        if fence:
+            if m and m[1].startswith(fence) and not m[2].strip():
+                fence = ""
+            out.append(True)
+        else:
+            fence = m[1] if m else ""
+            out.append(bool(m))
+    return out
+
+
+def _prose(text: str, keep_indented: bool = False) -> str:
+    """`text` without what Claude Code takes no import from: code fences and spans,
+    comments. Every line indented by four counts as code, which errs towards "not
+    imported"; `keep_indented` errs the other way."""
+    raw = text.lstrip("\ufeff").splitlines()
+    lines = ["" if code or not keep_indented and line.startswith(("    ", "\t")) else line
+             for line, code in zip(raw, fenced_lines(raw), strict=True)]
+    # "x", not a blank: what follows a span directly is no import
+    return _COMMENT.sub(" ", _SPAN.sub("x", "\n".join(lines)))
+
+
+def _resolved(path: Path) -> Path:
+    """`..` taken out of the text of the path first, then links followed."""
+    parts: list[str] = []
+    for part in path.absolute().parts:
+        if part == ".." and len(parts) > 1:
+            parts.pop()
+        else:
+            parts.append(part)
+    return Path(*parts).resolve()
+
+
+def _imports_agents_md(root: Path, path: Path, text: str) -> bool:
+    want = _resolved(root / "AGENTS.md")
+    for token in _AT_PATH.findall(_prose(text)):
+        token = token.replace("\\ ", " ")
+        names = [token]
+        bare = token.rstrip(".,;:!?")  # a sentence may end after the path
+        try:
+            if bare != token and not (path.parent / token).exists():
+                names.append(bare)
+            for name in names:
+                at = Path(name).expanduser() if name.startswith("~/") else Path(name)
+                if _resolved(path.parent / at) == want:
+                    return True
+        except (OSError, ValueError, RuntimeError):  # not a path: no import
+            continue
+    return False
+
+
+def relative_imports(text: str) -> list[str]:
+    """The `@path`s of `text` that are looked up from the folder of the file holding it,
+    so that they mean something else once the text is in a file of another folder."""
+    out: list[str] = []
+    for token in _AT_PATH.findall(_prose(text, keep_indented=True)):
+        name = token.replace("\\ ", " ").rstrip(".,;:!?")
+        if name and not re.match(r"~|/|[A-Za-z]:", name) and name not in out:
+            out.append(name)
+    return out
+
+
+def hiding_agents_md(root: Path) -> list[str]:
+    """The names among HIDES_AGENTS_MD under `root` that exist and do not import the
+    root AGENTS.md. Raises UnreadableError. Imports through further files are not
+    followed, and directories above `root` are not looked at."""
+    out: list[str] = []
+    for name in HIDES_AGENTS_MD:
+        path = root / name
+        try:
+            text = _read(path)
+            if text is None or _resolved(path) == _resolved(root / "AGENTS.md"):
+                continue
+        except (OSError, UnicodeDecodeError, RuntimeError) as exc:
+            raise UnreadableError(f"cannot read {path}: {exc}") from exc
+        if not _imports_agents_md(root, path, text):
+            out.append(name)
+    return out
+
+
+def private_note(root: Path) -> str | None:
+    """What to tell one developer whose private file keeps Claude Code from reading
+    AGENTS.md; never a problem of the repository."""
+    root = Path(root)
+    if (root / "CLAUDE.md").exists():
+        return None
+    try:
+        if PRIVATE_MD not in hiding_agents_md(root):
+            return None
+    except UnreadableError:  # `check` and `write` report it
+        return None
+    return (f"{PRIVATE_MD} hides AGENTS.md from Claude Code in this checkout; add "
+            f"`{IMPORT_LINE}` to it")
+
+
 def targets(services: list[str], vendored: list[str] = ()) -> list[str]:
     """Repo root plus services, minus excluded and vendored directories."""
     out: set[str] = set()
@@ -403,8 +518,9 @@ def _build(root, rel, decisions, graph, with_graph, force):
     for fr in (agents_rel, claude_rel):
         if not _inside(root, root / fr):
             problems.append(f"{fr}: resolves outside the repository")
-    # A service directory gets AGENTS.md only: Claude Code loads it natively
-    # when the folder has no CLAUDE.md. Only the repo root keeps a CLAUDE.md.
+    # AGENTS.md only: Claude Code loads it natively when there is no CLAUDE.md, so
+    # none is created. An existing root one gets the import; without it, a file of
+    # HIDES_AGENTS_MD that keeps AGENTS.md from being read is a problem.
     if problems:
         return files, problems
     old = _read(root / agents_rel)
@@ -421,9 +537,15 @@ def _build(root, rel, decisions, graph, with_graph, force):
         return files, problems
     old = _read(root / claude_rel)
     if old is None:
-        files.append((claude_rel, IMPORT_LINE + "\n", None))
+        try:
+            for name in hiding_agents_md(root):
+                if name != PRIVATE_MD:  # private: `private_note` only
+                    problems.append(f"{name}: hides AGENTS.md from Claude Code; add "
+                                    "`@../AGENTS.md` to it")
+        except UnreadableError as exc:
+            problems.append(str(exc))
         return files, problems
-    if (old is not None and IMPORT_BEGIN not in old and IMPORT_END not in old
+    if (IMPORT_BEGIN not in old and IMPORT_END not in old
             and _has_import_outside_fences(old)):
         text, probs = old, []
     else:

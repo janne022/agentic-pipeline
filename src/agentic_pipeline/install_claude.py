@@ -7,15 +7,20 @@ runs the station checkout's virtualenv named by $APIPE_HOME, `release` runs
 the `apipe-guard` console script next to the running interpreter), `apipe`/`apipe-dev` entries
 in `.mcp.json`, the agent roles (`agent_render`), the vendored gate ladder, a
 proposed manifest and the CI workflow (`init`, `citemplate`), the first-party skills
-(FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`; root `CLAUDE.md` is exactly `@AGENTS.md`.
+(FIRST_PARTY_SKILLS), and a marked rules block in `AGENTS.md`. Claude Code reads
+that file itself, so the installer never creates a `CLAUDE.md` and migrates an existing one.
 
 Nothing differing is overwritten without `--force`, and a skill of the user's not even with it:
 `.apipe/station.json` records a hash of each skill file written, and only a missing file or one
 still matching the shipped text or that hash is written. JSON files are merged key
-by key; the AGENTS.md block is replaced only between its markers. Other
-content in an existing `CLAUDE.md` moves into AGENTS.md only with `--force`
-(an old rules block alone migrates without it). The manifest
-is never written: `init` proposes `.apipe/pipeline.yaml.proposed` for review.
+by key; the AGENTS.md block is replaced only between its markers. A `CLAUDE.md`
+that only imports AGENTS.md or holds the old rules block is removed; other content
+of it, and of a `.claude/CLAUDE.md` that does not import AGENTS.md, moves into
+AGENTS.md only with `--force`, and the file is removed after AGENTS.md is written.
+The only link migrated is a root `CLAUDE.md` leading to AGENTS.md; any other link, linked
+`.claude` or second name of one of these files stops the install before anything changes.
+`CLAUDE.local.md` is private: never read into AGENTS.md, edited or removed. The
+manifest is never written: `init` proposes `.apipe/pipeline.yaml.proposed` for review.
 """
 
 from __future__ import annotations
@@ -37,7 +42,9 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from . import agent_render, agent_roles, assets, guard_hook, testing_contracts
-from .agentdocs import PROBLEM_DIFFERS, PROBLEM_UNBALANCED, apply_managed_block, find_block
+from .agentdocs import (IMPORT_BEGIN, IMPORT_END, PROBLEM_DIFFERS, PROBLEM_UNBALANCED,
+                        UnreadableError, apply_managed_block, find_block, hiding_agents_md,
+                        fenced_lines, relative_imports)
 from .agent_render import RenderError, atomic_write
 from .folder_links import is_link, leading_outside
 
@@ -51,7 +58,10 @@ MAIN_AGENT = "planner"
 MCP_SERVERS = {"apipe": "apipe-mcp", "apipe-dev": "apipe-dev-mcp"}
 BLOCK_BEGIN = "<!-- apipe:claude-rules begin (managed by `apipe install claude`) -->"
 BLOCK_END = "<!-- apipe:claude-rules end -->"
-CLAUDE_MD = "@AGENTS.md\n"
+# The files Claude Code would read instead of AGENTS.md: the two shared ones, which an
+# install migrates, and the private one, which it only reads to warn.
+SHARED_MD = ("CLAUDE.md", ".claude/CLAUDE.md")
+PRIVATE_MD = "CLAUDE.local.md"
 HOME_VAR = "APIPE_HOME"
 GUARD_SOURCE = "src/agentic_pipeline/guard_hook.py"
 GUARD_PLUGIN_SOURCE = "src/agentic_pipeline/guard_plugin.py"
@@ -963,42 +973,257 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     return text[:start] + rules_block().replace("\n", _eol(text, start)) + text[stop:], []
 
 
-def _norm_md(text: str) -> str:
-    return text.replace("\r\n", "\n").strip()
-
-
 def _strip_block(text: str) -> str:
     """`text` without its managed rules block (unchanged when there is none)."""
     span = find_rules(text)[0]
     return text if span is None else text[:span[0]] + text[span[1]:]
 
 
-def plan_docs(agents: str | None, claude: str | None, force: bool
-              ) -> tuple[str, str, list[str]]:
-    """(AGENTS.md text, CLAUDE.md text, conflicts): the rules block lives in AGENTS.md
-    and CLAUDE.md is exactly `@AGENTS.md`. Foreign CLAUDE.md content moves into
-    AGENTS.md (before the managed block) only with force."""
-    agents_new, conflicts = apply_block(agents, force)
-    if claude is None:
-        return agents_new, CLAUDE_MD, conflicts
-    if _norm_md(claude) == _norm_md(CLAUDE_MD):
-        return agents_new, claude, conflicts
-    if problem := find_rules(claude)[1]:  # nothing to move safely
-        return agents_new, claude, conflicts + [f"CLAUDE.md: {problem}; fix by hand"]
-    lines = _strip_block(claude).replace("\r\n", "\n").split("\n")
-    residual = "\n".join(ln for ln in lines if ln.strip() != "@AGENTS.md").strip()
-    if not residual:
-        return agents_new, CLAUDE_MD, conflicts
-    if not force:
-        return agents_new, claude, conflicts + ["CLAUDE.md: holds content; --force moves it "
-                                                "into AGENTS.md"]
-    span = find_rules(agents_new)[0]
-    idx = len(agents_new) if span is None else span[0]
-    before, rest = agents_new[:idx], agents_new[idx:]
-    eol = _eol(agents_new, idx)
+def _hiding(target: Path) -> list[str]:
+    try:
+        return hiding_agents_md(target)
+    except UnreadableError as exc:
+        raise InstallError(str(exc)) from exc
+
+
+@dataclass(frozen=True)
+class Removal:
+    """A shared CLAUDE.md to remove once AGENTS.md is written, as it was when planned."""
+
+    rel: str
+    link: str | None  # where the name points, when it is a link
+    data: bytes | None  # None: only a link to AGENTS.md goes
+    note: str
+
+
+@dataclass
+class DocsPlan:
+    agents: str
+    removals: list[Removal] = field(default_factory=list)
+    conflicts: list[str] = field(default_factory=list)
+    #: CLAUDE.local.md keeps Claude Code from reading AGENTS.md
+    private_hides: bool = False
+
+
+def _link_of(path: Path) -> str | None:
+    return os.readlink(path) if os.path.islink(path) else None
+
+
+def _links_to_claude_md(path: Path) -> bool:
+    """Some step of the links from `path` has the name of a CLAUDE.md."""
+    seen: set[Path] = set()
+    while path not in seen and os.path.islink(path):
+        seen.add(path)
+        path = path.parent / os.readlink(path)
+        if path.name.lower() in ("claude.md", "claude.local.md"):
+            return True
+    return False
+
+
+def _refuse_outside(target: Path, rel: str) -> None:
+    inside = Path(os.path.realpath(target))
+    for name in ("AGENTS.md", rel):
+        if not Path(os.path.realpath(target / name)).is_relative_to(inside):
+            raise InstallError(f"{target / name} resolves outside the repository, so {rel} is "
+                               "not migrated; nothing was written or removed")
+
+
+def _same_file(path: Path, other: Path) -> bool:
+    """One file on disk (device and inode), through links: so hard links too."""
+    try:
+        return os.path.samefile(path, other)
+    except OSError:
+        return False
+
+
+def _leads_through(path: Path, entry: Path) -> bool:
+    """A step of the links from `path` is the directory entry `entry`."""
+    try:
+        want = os.lstat(entry)
+    except OSError:
+        return False
+    for _ in range(40):  # more steps than the system follows: a loop
+        if not os.path.islink(path):
+            return False
+        path = Path(os.path.realpath(path.parent)) / os.readlink(path)
+        try:
+            if os.path.samestat(os.lstat(path), want):
+                return True
+        except OSError:
+            return False
+    return False
+
+
+def _link_to_agents_md(target: Path) -> bool:
+    """The root CLAUDE.md is a link that leads to the root AGENTS.md, a regular file: the
+    one linked CLAUDE.md that is migrated."""
+    path, agents = target / SHARED_MD[0], target / "AGENTS.md"
+    return (os.path.islink(path) and not os.path.islink(agents) and os.path.isfile(agents)
+            and os.path.realpath(path) == os.path.realpath(agents))
+
+
+def _refuse_linked(target: Path, needed: list[str]) -> None:
+    """Refuse to migrate `needed` when a link or a second name makes it unclear what a move
+    or a removal would lose or expose. Only reads; raises InstallError."""
+    def refuse(what: str, by_hand: str) -> None:
+        raise InstallError(f"{target / what}, so {' and '.join(needed)} is not migrated; "
+                           f"nothing was written or removed. By hand: {by_hand}, then run "
+                           "the install again")
+
+    agents = target / "AGENTS.md"
+
+    def move(rel: str) -> str:
+        return f"move the text of {rel} that is for everyone into AGENTS.md"
+
+    found = [rel for rel in SHARED_MD if os.path.lexists(target / rel) and not (
+        _link_to_agents_md(target) if rel == SHARED_MD[0]
+        # Claude Code reads AGENTS.md through it
+        else os.path.realpath(target / rel) == os.path.realpath(agents))]
+    # links first: their advice names the link, which is the thing to delete
+    for rel in found:
+        path, folder = target / rel, os.path.dirname(rel)
+        if os.path.islink(path):
+            refuse(f"{rel} is a link to {os.readlink(path)} ({os.path.realpath(path)})",
+                   f"{move(rel)} and delete the link {rel}")
+        if folder and is_link(os.lstat(target / folder)):
+            refuse(f"{rel} is reached through the link {folder}, which leads to "
+                   f"{os.path.realpath(target / folder)}",
+                   f"{move(rel)} and delete {rel} there, or replace the link {folder} "
+                   "with a folder")
+    for rel in (*SHARED_MD, PRIVATE_MD):
+        for gone in needed:
+            if rel not in needed and _leads_through(target / rel, target / gone):
+                refuse(f"{rel} is a link to {os.readlink(target / rel)}, which leads through "
+                       f"{gone}", f"delete the link {rel} or make it a file of its own")
+    for rel in found:
+        for other in (*SHARED_MD, PRIVATE_MD, "AGENTS.md"):
+            if other == rel or not _same_file(target / rel, target / other):
+                continue
+            link = os.path.islink(target / other) and other != "AGENTS.md"
+            if link and rel not in needed:  # a link to a file that stays loses nothing
+                continue
+            refuse(f"{rel} is the same file as {other} ({os.path.realpath(target / other)})",
+                   f"delete the link {other} or make it a file of its own" if link else
+                   f"{move(rel)} and delete {rel}, leaving {other} as it is")
+
+
+def _own_text(text: str, root_file: bool) -> str:
+    """What `text` says beyond the rules block, the markers of `apipe docs agents` and, in
+    the root CLAUDE.md, the import of AGENTS.md. Lines in a code fence are all kept."""
+    drop = {IMPORT_BEGIN, IMPORT_END}
+    if root_file:
+        drop |= {"@AGENTS.md", "@./AGENTS.md"}
+    lines = _strip_block(text).split("\n")
+    return "\n".join(ln for ln, code in zip(lines, fenced_lines(lines), strict=True)
+                     if code or ln.strip() not in drop).strip()
+
+
+def _insert(agents: str, texts: list[str]) -> str:
+    """`agents` with each of `texts` that it does not hold yet, before the managed block."""
+    have = "\n\n" + agents.replace("\r\n", "\n").lstrip("\ufeff").strip() + "\n\n"
+    new: list[str] = []
+    for text in texts:  # one an earlier, interrupted install moved is not moved again
+        if text and text not in new and f"\n\n{text}\n\n" not in have:
+            new.append(text)
+    if not new:
+        return agents
+    span = find_rules(agents)[0]
+    idx = len(agents) if span is None else span[0]
+    before, rest = agents[:idx], agents[idx:]
+    eol = _eol(agents, idx)
     head = before.rstrip("\r\n") + eol * 2 if before.strip() else ""
     tail = eol * 2 + rest if rest else eol
-    return head + residual.replace("\n", eol) + tail, CLAUDE_MD, conflicts
+    return head + "\n\n".join(new).replace("\n", eol) + tail
+
+
+def plan_docs(target: Path, agents: str | None, force: bool) -> DocsPlan:
+    """The AGENTS.md text (the rules block and what moves into it) and the shared CLAUDE.md
+    files to remove. Reads only. Content moves only with force."""
+    agents_new, conflicts = apply_block(agents, force)
+    if _links_to_claude_md(target / "AGENTS.md"):
+        raise InstallError(f"{target / 'AGENTS.md'} is a link to a CLAUDE.md; make it a file of "
+                           "its own. Nothing was written or removed")
+    hiding = _hiding(target)
+    plan = DocsPlan(agents_new, conflicts=conflicts, private_hides=PRIVATE_MD in hiding)
+    moved: list[str] = []
+    root_md, nested_md = SHARED_MD
+    needed = [root_md] if os.path.lexists(target / root_md) else []
+    if nested_md in hiding and (os.path.realpath(target / nested_md)
+                                != os.path.realpath(target / "AGENTS.md")):
+        needed.append(nested_md)
+    if needed:
+        _refuse_linked(target, needed)
+    for rel in needed:
+        path, root_file = target / rel, rel == root_md
+        _refuse_outside(target, rel)
+        link = _link_of(path)
+        if root_file and _link_to_agents_md(target):
+            plan.removals.append(Removal(rel, link, None, "a link to AGENTS.md, which is "
+                                         "not touched"))
+            continue
+        text = _read_raw(path)
+        if text is None:
+            raise InstallError(f"cannot read {path}: a link that leads nowhere")
+        flat = text.replace("\r\n", "\n").lstrip("\ufeff")
+        if problem := find_rules(flat)[1]:  # nothing to move safely
+            plan.conflicts.append(f"{rel}: {problem}; fix by hand")
+            continue
+        body = _own_text(flat, root_file)
+        if not root_file and (names := relative_imports(_strip_block(flat))):
+            plan.conflicts.append(
+                f"{rel}: its relative imports ({', '.join('@' + n for n in names)}) would "
+                "resolve differently in AGENTS.md, so --force does not move it; add "
+                "@../AGENTS.md to it, or move the text yourself (a plain mention that is no "
+                "import can be put in backticks); fix by hand")
+            continue
+        if not force and (body or not root_file):
+            plan.conflicts.append(
+                f"{rel}: holds content; --force moves it into AGENTS.md" if root_file else
+                f"{rel}: does not import AGENTS.md, so Claude Code would not read that; "
+                "--force moves it into AGENTS.md")
+            continue
+        moved.append(body)
+        plan.removals.append(Removal(
+            rel, link, path.read_bytes(),
+            "its content moved into AGENTS.md" if body else
+            "migrated to AGENTS.md, which Claude Code reads itself"))
+    plan.agents = _insert(agents_new, moved)
+    if plan.agents != agents_new and find_rules(plan.agents)[0] is None:
+        plan.conflicts.append("AGENTS.md: the moved text would hide the rules block; fix by hand")
+    return plan
+
+
+def _as_planned(target: Path, agents: str, removal: Removal) -> bool:
+    """AGENTS.md is what was planned, and the file to remove still is what was read."""
+    path = target / removal.rel
+    try:
+        return ((target / "AGENTS.md").read_bytes() == agents.encode("utf-8")
+                and _link_of(path) == removal.link
+                and (removal.data is None or path.read_bytes() == removal.data))
+    except OSError:
+        return False
+
+
+def _remove_migrated(target: Path, plan: DocsPlan, writes: _Writes, dry_run: bool) -> int:
+    """Remove what `plan` migrated; 1 when a file is kept because it, or AGENTS.md, is not
+    what was planned."""
+    status = 0
+    for removal in plan.removals:
+        rel = removal.rel
+        if dry_run:
+            print(f"would remove {rel} ({removal.note})")
+            continue
+        if not os.path.lexists(target / rel):
+            continue
+        if not _as_planned(target, plan.agents, removal):
+            print(f"warning: kept {rel}: it or AGENTS.md changed while the installer ran; run "
+                  "the install again", file=sys.stderr)
+            status = 1
+            continue
+        with writes.removing(rel):
+            (target / rel).unlink()
+        print(f"removed {rel} ({removal.note})")
+    return status
 
 
 def _native(text: str) -> bytes:
@@ -1060,6 +1285,15 @@ class _Writes:
 
     done: list[str] = field(default_factory=list)
     now: str | None = None
+    removed: list[str] = field(default_factory=list)
+    removing_now: str | None = None
+
+    @contextmanager
+    def removing(self, rel: str) -> Iterator[None]:
+        self.removing_now = rel
+        yield
+        self.removed.append(rel)
+        self.removing_now = None
 
     @contextmanager
     def __call__(self, rel: str) -> Iterator[None]:
@@ -1077,12 +1311,16 @@ def install(target: Path, *, force: bool = False, dry_run: bool = False,
                         design=design, graph=graph)
     except OSError as exc:  # what the preflight cannot see: a lock, an ACL, a full disk
         where = exc.filename or (writes.now and target.resolve() / writes.now) or target
-        if not writes.done and writes.now is None:
+        if not writes.done and writes.now is None and writes.removing_now is None:
             state = "nothing was written"
         else:
             state = f"already written: {', '.join(writes.done) or 'no whole file'}"
             if writes.now is not None:
                 state += f"; {writes.now} may be incomplete"
+            if writes.removed:
+                state += f"; removed: {', '.join(writes.removed)}"
+            if writes.removing_now is not None:
+                state += f"; {writes.removing_now} was not removed"
         print(f"apipe install: {where}: {exc.strerror or exc}; {state}. Fix that and run the "
               "install again.", file=sys.stderr)
         return 2
@@ -1123,8 +1361,8 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         settings, c1 = merge_settings(_read_json(settings_path), force, mode)
         mcp, c2 = merge_mcp(_read_json(mcp_path), force, mode)
         agents_before = _read_raw(target / "AGENTS.md")
-        md_before = _read_text(target / "CLAUDE.md")
-        agents_md, claude_md, c3 = plan_docs(agents_before, md_before, force)
+        docs = plan_docs(target, agents_before, force)
+        agents_md, c3 = docs.agents, docs.conflicts
         roles = agent_render.validate("claude", target)
         sfiles = skill_files(root)
         from . import station_update as su
@@ -1196,7 +1434,6 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         (".claude/settings.json", settings_before != settings or not settings_path.exists()),
         (".mcp.json", mcp_before != mcp or not mcp_path.exists()),
         ("AGENTS.md", agents_before != agents_md),
-        ("CLAUDE.md", md_before != claude_md),
         (".apipe/pipeline.yaml", vendored_new is not None),
         (".gitattributes", attrs_new != attrs_raw),
         (".gitignore", gitignore_update(target) is not None),
@@ -1207,6 +1444,7 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
          workflow is None and proposal_would_write(target, force=force)),
         (".apipe/station.json", not record_is_current(skill_record(set()))),
     ) if changes]
+    planned += [r.rel for r in docs.removals]
     planned += [f"{AGENTS_DIR}/{n.split(':')[0]}.md"
                 for k in ("missing", "misconfigured", "removed") for n in roles[k]]
     planned += dmissing + ddiffering
@@ -1242,16 +1480,14 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         if not dry_run:
             with writes(path.relative_to(target).as_posix()):
                 atomic_write(path, _native(_dump(data)))
-    for before_md, new_md, label, name in (
-            (agents_before, agents_md, "AGENTS.md rules block", "AGENTS.md"),
-            (md_before, claude_md, "CLAUDE.md (@AGENTS.md)", "CLAUDE.md")):
-        if before_md == new_md:
-            print(f"unchanged {label}")
-        else:
-            print(f"{verb} {label}")
-            if not dry_run:
-                with writes(name):
-                    atomic_write(target / name, new_md.encode("utf-8"))
+    if agents_before == agents_md:
+        print("unchanged AGENTS.md rules block")
+    else:
+        print(f"{verb} AGENTS.md rules block")
+        if not dry_run:
+            with writes("AGENTS.md"):
+                atomic_write(target / "AGENTS.md", agents_md.encode("utf-8"))
+    status = _remove_migrated(target, docs, writes, dry_run)  # only after AGENTS.md is written
     changed_roles = len(roles["missing"]) + len(roles["misconfigured"]) + len(roles["removed"])
     if changed_roles:
         print(f"{verb} .claude/agents ({changed_roles} roles)")
@@ -1393,7 +1629,11 @@ def _install(target: Path, writes: _Writes, *, force: bool, dry_run: bool, root:
         _graph_step(target, dry_run)
     else:
         print("skipped graph snapshot (--no-graph)")
-    return 0
+    if docs.private_hides:
+        print(f"warning: {PRIVATE_MD} does not import AGENTS.md, so Claude Code does not read "
+              f"AGENTS.md in this checkout; add a line `@AGENTS.md` to {PRIVATE_MD} (it is "
+              "yours: the installer does not edit it)", file=sys.stderr)
+    return status
 
 
 def _graph_step(target: Path, dry_run: bool) -> None:
@@ -1593,6 +1833,16 @@ def _role_mcp_findings(target: Path, servers: dict) -> tuple[list[str], list[str
     return out, notes
 
 
+def _not_migratable(target: Path) -> str:
+    """Why `apipe install claude --force` would not migrate the CLAUDE.md files; "" when
+    it would."""
+    try:
+        plan = plan_docs(target, _read_raw(target / "AGENTS.md"), True)
+    except InstallError as exc:
+        return str(exc)
+    return "; ".join(c for c in plan.conflicts if c.endswith("fix by hand"))
+
+
 def doctor(target: Path, *, root: Path | None = None) -> int:
     """Exit 0 clean, 1 findings, 2 unreadable."""
     target = target.resolve()
@@ -1607,7 +1857,8 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         local_settings = _read_json(target / ".claude" / "settings.local.json")
         mcp = _read_json(target / ".mcp.json")
         agents_md = _read_text(target / "AGENTS.md")
-        claude_md = _read_text(target / "CLAUDE.md")
+        _read_text(target / "CLAUDE.md")  # unreadable: exit 2
+        hiding = _hiding(target)
         roles = agent_render.validate("claude", target)
     except (InstallError, RenderError) as exc:
         print(f"apipe install doctor: {exc}", file=sys.stderr)
@@ -1730,8 +1981,18 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append("AGENTS.md rules block missing")
     elif agents_md[span[0]:span[1]] != rules_block():
         findings.append("AGENTS.md rules block differs from this version")
-    if claude_md is None or _norm_md(claude_md) != _norm_md(CLAUDE_MD):
-        findings.append("CLAUDE.md is not exactly @AGENTS.md")
+    by_hand = _not_migratable(target)
+    if os.path.lexists(target / "CLAUDE.md"):
+        findings.append("CLAUDE.md: Claude Code reads AGENTS.md itself; " + (
+            f"the installer does not migrate it: {by_hand}" if by_hand else
+            f"run `apipe install claude --repo {target}` to migrate it"))
+    remedy = {
+        ".claude/CLAUDE.md": "add `@../AGENTS.md` to it, or " + (
+            f"migrate by hand: {by_hand}" if by_hand else
+            f"run `apipe install claude --force --repo {target}` to move it into AGENTS.md"),
+        PRIVATE_MD: "add `@AGENTS.md` to it",
+    }
+    findings += [f"{name}: hides AGENTS.md; {remedy[name]}" for name in hiding]
     skill_findings, skill_notes = _skill_findings(target, root)
     findings += skill_findings
     gate_notes += skill_notes

@@ -404,8 +404,8 @@ def test_untrustworthy_markers_stop_the_install(target, capsys, name, text, says
 
 
 @pytest.mark.parametrize("fails,done,not_done", [
-    ("CLAUDE.md", [".claude/settings.json", ".mcp.json", "AGENTS.md"], ".apipe/station.json"),
-    ("run_gate.py", ["AGENTS.md", "CLAUDE.md", ".claude/agents/"], ".apipe/station.json"),
+    ("AGENTS.md", [".claude/settings.json", ".mcp.json"], ".apipe/station.json"),
+    ("run_gate.py", ["AGENTS.md", ".claude/agents/"], ".apipe/station.json"),
 ], ids=["a-single-file", "in-the-gate-ladder"])
 def test_a_write_that_fails_halfway_names_the_path_and_what_was_written(
         target, capsys, monkeypatch, fails, done, not_done):
