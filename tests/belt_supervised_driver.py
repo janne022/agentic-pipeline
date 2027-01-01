@@ -32,6 +32,17 @@ if cfg.get("stop_at_defects"):  # #817: the first run of live run 4 ended after 
 if cfg.get("kill_before_hand_over"):  # #824: the CI fix worker is done, its result is not handed over
     belt.Belt._hand_over_ci_fix = lambda self, rep: os.kill(os.getpid(), signal.SIGKILL)
 
+if cfg.get("stop_before_m2"):  # #826: the run ends once M1 is verified, before M2 is leased
+    schedule = belt.Belt._schedule
+
+    def stop_once_m1_is_verified(self, f):
+        if f["milestones"]["M1"]["state"] == "VERIFIED":
+            return self._stop("owner_decision", None, "stopped before M2", "run again")
+        return schedule(self, f)
+
+    belt.Belt._schedule = stop_once_m1_is_verified
+
+
 def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 

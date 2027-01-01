@@ -46,7 +46,7 @@ from .mergeprovenance import ControllerReview
 from .belt import ADAPTERS, HOLD_LIMIT, PROMPT_LIMIT_BYTES, Ports
 from .belt_prompt import review_prompt
 from .claude_adapter import (DEFAULT_TIMEOUT_SECONDS, MAX_REPORT_CHARS, REVIEWER_ROLE, ClaudeAdapter,
-                             ClaudeAdapterError, RoleTransport)
+                             ClaudeAdapterError, RoleTransport, read_recorded_stream)
 
 Runner = Callable[[Sequence[str], Path], "tuple[int, str]"]
 
@@ -335,13 +335,18 @@ class ClaudeImplementer:
     a different boot id on the same host proves the process ended), and otherwise the belt gets a
     typed wait that asks the owner to look for an orphan process. ``observe`` looks at such a wait
     again each time, so a reboot or a dead pid is noticed without a new ``start``.
+
+    A supervised worker's stream file is recorded before the worker starts (#826). Once the controller shows that
+    worker as ended (``ended``), a later process takes the run over: the terminal result in the complete stream, or a
+    push that is complete (``leftover``), goes through the same checks as a result that arrived from a live process.
     """
 
     def __init__(self, adapter: ClaudeAdapter, project: Path, run: Runner, *, sleep: Callable[[float], None],
                  clock: Callable[[], float], exit_wait: float = EXIT_WAIT_SECONDS, store: RunStore,
                  alive: Callable[[int], bool] = pid_alive, supervised: bool = False,
                  boot_id: Callable[[], str | None] = read_boot_id,
-                 nothing_started: Callable[[str], bool] | None = None) -> None:
+                 nothing_started: Callable[[str], bool] | None = None,
+                 ended: Callable[[str], bool] | None = None) -> None:
         self.adapter, self.project, self.run = adapter, Path(project), run
         self.sleep, self.clock, self.exit_wait = sleep, clock, exit_wait
         self.store, self.alive, self.boot_id = store, alive, boot_id
@@ -349,6 +354,8 @@ class ClaudeImplementer:
         # verify that it ended, so a run an earlier belt process started is never resumed or relaunched here.
         self.supervised = supervised
         self.nothing_started = nothing_started  # the controller's record of a lease (#826)
+        self.ended = ended  # the controller's proof that the worker of a lease ended (#826)
+        self._pushes: dict[str, dict[str, Any]] = {}  # run id -> the result read from a complete push
 
     def start(self, task: dict, role: str, context: str, ownership: dict) -> dict:
         run_id = task["run_id"]
@@ -382,9 +389,19 @@ class ClaudeImplementer:
             return self._wait_record(run_id, f"run {run_id} is claimed by another belt process "
                                              f"(claim {self.store.claim_path(run_id)}, no record yet)"
                                              f"{self._clear_hint(run_id)}")
+        launching = {"run_id": run_id, "launching": True, "pid": None, "host": host, "boot_id": boot,
+                     "lease_id": owner["lease_id"]}
+        stream: dict[str, Any] = {}
+        if self.supervised:  # #826: what a later run needs to take the result over, before the worker exists
+            def on_stream(session_id: str, path: str) -> None:
+                stream.update(session_id=session_id, stream=path, role=role, feature_id=task.get("feature_id"),
+                              milestone_id=task.get("milestone_id"), project_dir=str(self.adapter.project_dir),
+                              started_at=time.time())
+                self.store.put(run_id, {**launching, **stream})
+
+            owner["on_stream"] = on_stream
         try:  # write-ahead: a record must exist before claude can, or a crash would allow a relaunch
-            self.store.put(run_id, {"run_id": run_id, "launching": True, "pid": None, "host": host,
-                                    "boot_id": boot, "lease_id": owner["lease_id"]})
+            self.store.put(run_id, launching)
         except Exception as exc:  # noqa: BLE001 - any failure means nothing was launched
             try:
                 if self.store.get(run_id) is None:
@@ -410,6 +427,8 @@ class ClaudeImplementer:
         stored["pid"] = self.adapter.process_id(record)
         stored["host"] = host
         stored["boot_id"] = boot
+        if stream:
+            stored["stream"] = stream["stream"]
         stored["context"] = context[-CONTEXT_CAP:]  # kept in the run store so a later observe can resume with it
         try:
             self.store.put(run_id, stored)
@@ -441,6 +460,16 @@ class ClaudeImplementer:
         if self.adapter.knows(run_id):  # same process: the adapter holds the live record
             return public
         if self.supervised:
+            public.pop("launching", None)
+            if run_id in self._pushes:
+                return {**public, "terminal": self._pushes[run_id]}
+            events = self._recorded_result(stored) if self._has_ended(stored) else None
+            if events is not None:
+                try:
+                    self.adapter.take_over(stored, events)
+                except ClaudeAdapterError as exc:
+                    return {**public, **self._wait_record(run_id, f"run {run_id} could not be taken over ({exc})")}
+                return {**public, "taken_over": True}
             return {**public, **self._wait_record(run_id, f"run {run_id} was started by an earlier belt process")}
         pid = stored.get("pid")
         if stored.get("launching") or not stored.get("session_id"):
@@ -467,6 +496,63 @@ class ClaudeImplementer:
             self.store.put(run_id, {**stored, "pid": self.adapter.process_id(run_id), "resumed": True,
                                     "boot_id": now})
         return public
+
+    def leftover(self, run_id: str, lease_id: str, head: str, receipts: Sequence[str]) -> str | None:
+        """#826: what is left of the run an earlier process started under ``lease_id``.
+
+        ``"finished"``: its result can be taken over by starting the same run id. ``"unfinished"``: its worker
+        provably ended without one. None: nothing is known (no stream recorded, or the end is not proven), so the
+        run is handled as before."""
+        try:
+            stored = self.store.get(run_id)
+        except ClaudeAdapterError:
+            return None
+        if not stored or stored.get("lease_id") != lease_id or not self._has_ended(stored):
+            return None
+        if stored.get("terminal") or self._recorded_result(stored) is not None:
+            return "finished"
+        pushed = self._complete_push(head, receipts)
+        if pushed is None:
+            return "unfinished"
+        self._pushes[run_id] = pushed
+        return "finished"
+
+    def _has_ended(self, stored: Mapping[str, Any]) -> bool:
+        return bool(self.supervised and self.ended and stored.get("stream") and stored.get("session_id")
+                    and stored.get("lease_id") and self.ended(stored["lease_id"]))
+
+    def _recorded_result(self, stored: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+        """The stream's events when it holds this session's complete run with a result that says something about the
+        work: a usage limit does not, so such a run is not taken over."""
+        events = read_recorded_stream(Path(stored["stream"]), stored["session_id"])
+        if events is None or self.adapter._harness_limit(events[-1]):
+            return None
+        return events
+
+    def _complete_push(self, head: str, receipts: Sequence[str]) -> dict[str, Any] | None:
+        """A push without a result counts as finished only with a clean worktree, a HEAD that is a new descendant of
+        ``head`` and equals the remote branch, and an open pull request at that HEAD; else None."""
+        code, status = self.run(["git", "status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],
+                                self.project)
+        own = {f"?? {path}" for path in receipts}
+        if code != 0 or any(entry and entry not in own for entry in status.split("\0")):
+            return None
+        code, new = self.run(["git", "rev-parse", "HEAD"], self.project)
+        new = new.strip().lower()
+        if code != 0 or not _SHA_RE.fullmatch(new) or new == head:
+            return None
+        if self.run(["git", "merge-base", "--is-ancestor", head, new], self.project)[0] != 0:
+            return None
+        code, branch = self.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], self.project)
+        branch = branch.strip()
+        if code != 0 or not branch or branch == "HEAD" or not self._pushed(branch, new):
+            return None
+        found = self._pr_for(branch, new)
+        if not (isinstance(found, tuple) and found[1] == new):
+            return None
+        return {"state": "completed", "head_sha": new, "pr_number": found[0],
+                "output": "the worker pushed and ended without a result; taken over from git and the pull request",
+                "changed_paths": [], "tests_run": [], "failing_ids": [], "infrastructure_error": False}
 
     def observe(self, run: Mapping[str, Any]) -> dict[str, Any]:
         if run.get("start_error"):
@@ -525,17 +611,18 @@ class ClaudeImplementer:
             if obs.get("native_status") is None:  # no final result event was read: not evidence of "no change" (#684)
                 failed["no_result"] = True
             return failed
-        return self._completed(run, obs)
+        return self._completed(run, obs, ended=bool(run.get("taken_over")))
 
-    def _completed(self, run: Mapping[str, Any], obs: dict[str, Any]) -> dict[str, Any]:
-        """The adapter may report terminal before the process exits (#136/#643): wait, bounded, then read git."""
+    def _completed(self, run: Mapping[str, Any], obs: dict[str, Any], *, ended: bool = False) -> dict[str, Any]:
+        """The adapter may report terminal before the process exits (#136/#643): wait, bounded, then read git.
+        ``ended`` (#826): the process is proven to have ended, so there is no exit status to wait for."""
         deadline = self.clock() + self.exit_wait
-        while obs.get("exit_status") is None and self.clock() < deadline:
+        while not ended and obs.get("exit_status") is None and self.clock() < deadline:
             self.sleep(EXIT_POLL_SECONDS)
             obs = self.adapter.observe(run)
             if obs.get("state") != "completed":
                 return _failed(f"claude run changed to {obs.get('state')} while waiting for exit", infrastructure=True)
-        if obs.get("exit_status") is None:
+        if not ended and obs.get("exit_status") is None:
             return _failed(f"claude reported completion but the process did not exit within {self.exit_wait:g}s; "
                            f"git state was not read", infrastructure=True)
         output = self.adapter.build_receipt(run, outcome="completed", observed=obs).get("output_excerpt") or ""
@@ -855,7 +942,8 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
                  exit_wait: float = EXIT_WAIT_SECONDS, adapter: ClaudeAdapter | None = None,
                  state_dir: Path | None = None, spawn: Callable[..., Any] | None = None,
                  worker_wait_seconds: float = 0.0, review_source: ControllerReview | None = None,
-                 nothing_started: Callable[[str], bool] | None = None) -> Ports:
+                 nothing_started: Callable[[str], bool] | None = None,
+                 worker_ended: Callable[[str], bool] | None = None) -> Ports:
     """``spawn`` is the belt's supervised-launch capability (``belt.Spawn``). A write role is started through it,
     under its lease. Without it the default transport refuses to start a write role: nothing unsupervised runs.
     A reviewer holds no lease, so it starts as a plain child of the belt. ``worker_wait_seconds`` is how long the
@@ -873,7 +961,7 @@ def claude_ports(project: Path, *, transport_factory: Callable[[], Any] | None =
     store = RunStore(state_root)
     return Ports(implementer=ClaudeImplementer(adapter, project, run, sleep=sleep, clock=clock, exit_wait=exit_wait,
                                                store=store, supervised=supervised,
-                                               nothing_started=nothing_started),
+                                               nothing_started=nothing_started, ended=worker_ended),
                  verifier=ClaudeVerifier(project), ci=ClaudeCI(ci_observe), qa=ClaudeQA(adapter, sleep=sleep),
                  merge=ClaudeMerge(project, run, merge_decide, repo=repo, sleep=sleep, review_source=review_source),
                  review_base=github_review_base(project, run, sleep))
