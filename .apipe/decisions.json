@@ -50,6 +50,7 @@
     "user-extensions": {
       "decided_at": "2026-11-21",
       "enforced_by": [
+        "test:tests/v2/test_belt_auto_merge.py::test_setting_off_runs_no_merge_command",
         "test:tests/test_extensions.py::test_unknown_flow_key_is_refused",
         "test:tests/test_extension_enforcement.py::test_unreadable_manifest_fails_closed"
       ],

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -254,6 +255,94 @@ def actions_runs_for_sha(repo: str, head_sha: str) -> list[dict]:
     """Workflow runs for a head SHA — all pages from the Actions API."""
     endpoint = f"repos/{repo}/actions/runs?head_sha={head_sha}&per_page=100"
     return _rows_from_pages(_gh_api_pages(endpoint), "workflow_runs", endpoint)
+
+
+# -- the full suite (#829) -------------------------------------------------------
+
+SUITE_SUCCESS = "success"
+SUITE_RUNNING = "running"
+SUITE_FAILED = "failed"
+SUITE_NONE = "none"
+SUITE_UNREADABLE = "unreadable"
+_UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
+
+
+class DispatchUnknown(SourceError):
+    """A workflow dispatch ended without showing whether GitHub took it."""
+
+
+@dataclass(frozen=True)
+class SuiteEvidence:
+    """What GitHub shows about the full suite on one head."""
+
+    state: str  # one of SUITE_*
+    detail: str = ""
+    run_id: int | None = None
+
+
+def full_suite_evidence(repo: str, workflow: str, head: str) -> SuiteEvidence:
+    """The newest run of ``.github/workflows/<workflow>`` that was dispatched on ``head``, read live.
+
+    Only ``SUITE_SUCCESS`` lets a merge go on. Anything that cannot be read or does not have the expected
+    shape is ``SUITE_UNREADABLE``."""
+    path = f".github/workflows/{workflow}"
+    try:
+        runs = actions_runs_for_sha(repo, head)
+        for run in runs:
+            if run.get("head_sha") != head or not all(isinstance(run.get(key), str) for key in ("path", "event")):
+                raise SourceError(f"a malformed or stale workflow run for {head[:12]}")
+        mine = [run for run in runs if run["path"] == path and run["event"] == "workflow_dispatch"]
+        if not mine:
+            return SuiteEvidence(SUITE_NONE, f"no dispatched run of {workflow} at {head[:12]}")
+        for run in mine:
+            if not (_positive_id(run.get("run_number")) and isinstance(run.get("status"), str)
+                    and isinstance(run.get("html_url"), str) and run["html_url"]):
+                raise SourceError(f"a malformed run {run['id']} of {workflow}")
+        newest = max(mine, key=lambda run: (run["run_number"], run["id"]))
+        if newest["id"] != max(run["id"] for run in mine):
+            raise SourceError(f"the runs of {workflow} do not show which one is the newest")
+        status, conclusion = newest["status"], newest.get("conclusion")
+        where = f"run {newest['id']} ({newest['html_url']})"
+        if status in _UNFINISHED:
+            return SuiteEvidence(SUITE_RUNNING, f"{where} is {status}", newest["id"])
+        if status != "completed" or not isinstance(conclusion, str) or not conclusion:
+            raise SourceError(f"{where} has status {status!r} and conclusion {conclusion!r}")
+        state = SUITE_SUCCESS if conclusion == "success" else SUITE_FAILED
+        return SuiteEvidence(state, f"{where} ended {conclusion}", newest["id"])
+    except (SourceError, OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
+        return SuiteEvidence(SUITE_UNREADABLE, f"{type(exc).__name__}: {exc}")
+
+
+def pr_branch_at(repo: str, number: int, head: str) -> str:
+    """The branch of PR ``number``, only if it is a branch of ``repo`` itself that reads as ``head``."""
+    data = gh_api(f"repos/{repo}/pulls/{number}")
+    ref = data.get("head") if isinstance(data, dict) else None
+    owner = ref.get("repo") if isinstance(ref, dict) else None
+    name = owner.get("full_name") if isinstance(owner, dict) else None
+    if not isinstance(name, str) or name.casefold() != repo.casefold():
+        raise SourceError(f"the branch of PR #{number} does not read as a branch of {repo}")
+    branch = ref.get("ref")
+    if ref.get("sha") != head or not isinstance(branch, str) or not branch:
+        raise SourceError(f"PR #{number} does not read as a branch at {head[:12]}")
+    return branch
+
+
+def dispatch_workflow(repo: str, workflow: str, branch: str, head: str) -> None:
+    """Start ``workflow`` on ``branch`` with ``head_sha``; never retried here.
+
+    ``SourceError``: GitHub turned it down. ``DispatchUnknown``: it may or may not have started."""
+    argv = ["gh", "api", "--method", "POST", f"repos/{repo}/actions/workflows/{workflow}/dispatches",
+            "-f", f"ref={branch}", "-f", f"inputs[head_sha]={head}"]
+    try:
+        proc = gh_run.run(argv)
+    except subprocess.TimeoutExpired as exc:
+        raise DispatchUnknown(gh_run.timeout_message(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise DispatchUnknown(f"{type(exc).__name__}: {exc}") from exc
+    if proc.returncode == 0:
+        return
+    why = (proc.stderr or "").strip() or f"gh exited {proc.returncode}"
+    raise (DispatchUnknown if proc.returncode < 0 else SourceError)(why)
 
 
 def _no_classic_rules(repo: str) -> bool:

@@ -360,8 +360,9 @@ def test_repair_requires_current_recorded_defect_and_fences_replay(tmp_path):
 def test_cli_submit_release_reports_release_disabled_without_a_provider(tmp_path, capsys, monkeypatch):
     from agentic_pipeline.cli import main
     ctrl = controller_with_feature(tmp_path)
-    argv = ["controller", "--db", str(ctrl.db_path), "submit-release", "--feature", "feature",
-            "--expected-head-sha", HEAD]
+    # --repo: a root without a release: block. This repository's own manifest has release on (#829).
+    argv = ["controller", "--db", str(ctrl.db_path), "--repo", str(tmp_path), "submit-release",
+            "--feature", "feature", "--expected-head-sha", HEAD]
     # Ineligible work is refused for eligibility.
     assert main(argv + ["--idempotency-key", "rel-1"]) == 1
     assert "release_not_eligible" in capsys.readouterr().err
