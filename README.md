@@ -1562,3 +1562,4 @@ controller, the OpenCode adapter and the local board are experimental; the
 - [Pipeline 2.0](docs/pipeline-v2/) — the controller design and operator runbook.
 - [Design workflow](docs/design-workflow.md), [OpenCode integration](docs/opencode-integration.md),
   [portable harness delegation](docs/portable-harness-delegation.md).
+- [Rust guide](docs/rust-guide.md) — rules for the desktop app's Rust code.
