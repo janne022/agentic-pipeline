@@ -41,6 +41,8 @@ EVENT_STATIONS: dict[str, str] = {
     "MILESTONE_SCHEDULED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MILESTONE_LEASE_ACQUIRED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "MILESTONE_LEASE_EXPIRED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "WORKER_NOTE_RECORDED": "worker",  # g0:allow:secrets #826 public event enum, not a credential
+    "FAILURE_DECISION_RESOLVED": "worker",  # g0:allow:secrets #826 public event enum, not a credential
     "MILESTONE_CHECKPOINTED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "RUN_EXITED_WITHOUT_TERMINAL": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "REPAIR_RECORDED": "worker",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential

@@ -178,7 +178,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator, Mapping, Protocol
 
 from . import agent_render, ci_events, mergeauth, testing_contracts, verify_sequence
 from .belt_git import git_leftovers, git_review_base, git_review_diff, git_untracked
@@ -213,6 +213,8 @@ _TO_RETRY_GATE = ("FAILED_RETRYABLE", "BLOCKED_EXTERNAL", "CHECKPOINTED")
 _WORKING_STATES = ("LEASED", "RUNNING")  # the controller's acquire_lease sets RUNNING; a fake may keep LEASED
 _UNFILED_FAILURE_STATES = (*_WORKING_STATES, "VERIFYING") + _TO_RETRY_GATE
 CONTINUE_LIST_LIMIT = 20  # #826: files and commits named to a worker that continues
+FREE_KILLS = 2  # #826: workers killed with their run that cost no attempt, per contract (repair, CI fix: per head)
+KILLED_ID = "worker-killed"  # in the failing ids of the attempt a further kill costs a milestone
 REPAIR_TRIES = 2  # #684: a repair worker that ends without a pushed new head is started once more, then stop
 CI_FIX_RUNS = 2  # #756: CI fix worker runs per feature (one per failed head)
 CI_CHECK_ID = "required-ci"  # in every CI failure's ids, so different check names stay one product streak
@@ -254,6 +256,32 @@ def _defect_refs(defects: list) -> list[str]:
         if ref and ref not in refs:
             refs.append(ref)
     return refs
+
+
+def _base_run(run_id: str) -> str:
+    """The worker run of a lease's run id: a take-over lease adds ``-recover-r<revision>`` to it (#826)."""
+    return re.sub(r"-recover-r\d+$", "", run_id)
+
+
+# #826: the options of `apipe run` a printed command repeats, by parser destination, and the ones it leaves out.
+RESUME_FLAGS = {"db": "--db", "harness": "--harness", "worker_wait_hours": "--worker-wait-hours",
+                "ci_wait_hours": "--ci-wait-hours", "verification_timeout": "--verification-timeout",
+                "as_json": "--json", "no_merge": "--no-merge"}
+RESUME_LEFT_OUT = {
+    "project": "optional: a run works in the feature's recorded worktree and refuses any other one",
+}
+
+
+def resume_command(options: Mapping[str, Any]) -> str:
+    """The shell command that runs ``options["feature"]`` again with the options of this run."""
+    defaults = {"harness": "claude", "worker_wait_hours": DEFAULT_WAIT_HOURS, "ci_wait_hours": DEFAULT_WAIT_HOURS}
+    parts = ["apipe", "run", "--feature", str(options["feature"])]
+    for dest, flag in RESUME_FLAGS.items():
+        value = options.get(dest)
+        if value is None or value is False or value == defaults.get(dest):
+            continue
+        parts += [flag] if value is True else [flag, str(value)]
+    return shlex.join(parts)
 
 
 def _run_kind(feature_id: str, run_id: str) -> str:
@@ -428,6 +456,12 @@ class RunResult:
     feature_id: str = ""
     waiting_on: str = ""
     landing: dict[str, Any] | None = None  # outcome "merged": pr, head_sha, landing_sha
+    resume: str = ""  # the command that runs this feature again with the same options (#826)
+
+    @property
+    def resume_line(self) -> str:
+        stop = self.decision.evidence.get("resume") if self.decision else None  # a stop may change an option
+        return stop or self.resume or resume_command({"feature": self.feature_id or self.decision.feature_id})
 
     @property
     def exit_code(self) -> int:
@@ -439,7 +473,7 @@ class RunResult:
             d = self.decision
             where = f" milestone {d.milestone_id}" if d.milestone_id else ""
             out += [f"STOP {d.reason}: feature {d.feature_id}{where}: {d.evidence.get('summary', '')}",
-                    f"needed: {d.needed}", f"resume: {d.evidence.get('resume') or f'apipe run --feature {d.feature_id}'}"]
+                    f"needed: {d.needed}", f"resume: {self.resume_line}"]
         elif self.landing is not None:
             v = self.landing
             out.append(f"merged: PR #{v['pr']} at {v['head_sha']} landed as {v['landing_sha']}; landing verified")
@@ -448,11 +482,12 @@ class RunResult:
             out.append(f"merge decision: {v.get('decision')} (PR #{v.get('pr')} at {v.get('head_sha')})")
             out += [f"  condition: {c}" for c in v.get("conditions") or []]
         else:
-            out += [f"WAITING: {self.waiting_on}", f"resume: apipe run --feature {self.feature_id}"]
+            out += [f"WAITING: {self.waiting_on}", f"resume: {self.resume_line}"]
         return out
 
     def to_dict(self) -> dict[str, Any]:
-        return {"outcome": self.outcome, "exit_code": self.exit_code, "notes": list(self.notes),
+        again = {"resume": self.resume_line} if self.outcome in ("decision", "waiting") else {}
+        return {"outcome": self.outcome, "exit_code": self.exit_code, "notes": list(self.notes), **again,
                 "decision": dataclasses.asdict(self.decision) if self.decision else None,
                 "merge_verdict": self.merge_verdict, "waiting_on": self.waiting_on, "landing": self.landing}
 
@@ -595,11 +630,12 @@ class Belt:
                  at_head: Callable[[Path, str], bool] | None = None,
                  review_base: Callable[[str, str], str | None] | None = None,
                  hold_note: str = "", quota: dict[str, Any] | None = None,
-                 auto_merge: Callable[[], AutoMerge] | None = None, resume_flags: str = "") -> None:
+                 auto_merge: Callable[[], AutoMerge] | None = None,
+                 resume_options: Mapping[str, Any] | None = None) -> None:
         self.auto_merge = auto_merge  # #829: None never merges
         self._auto_at_start = AutoMerge(False, "")
         self.quota = dict(DEFAULT_QUOTA if quota is None else quota)
-        self.resume_flags = resume_flags  # the options a printed resume command repeats (#841)
+        self.resume_options = dict(resume_options or {})  # what a printed resume command repeats (#826, #841)
         self.hold_note = hold_note # said whenever the belt exits while a supervised worker may still run
         self.ctl = controller
         self.implementer, self.verifier, self.ci, self.qa, self.merge = implementer, verifier, ci, qa, merge
@@ -615,6 +651,9 @@ class Belt:
         self.fid = ""
         self.st: dict[str, Any] = {}
         self._worker_note: str | None = None
+
+    def _resume(self, **changed: Any) -> str:
+        return resume_command({**self.resume_options, "feature": self.fid, **changed})
 
     @property
     def lease_ttl_seconds(self) -> int:
@@ -652,9 +691,12 @@ class Belt:
                     out = RunResult("waiting", waiting_on=(  # #820: another one holds the worktree: no failure, no attempt
                     f"{exc.code}: {exc.required_action}. Run apipe run again then; the reservation of a run that was "
                     f"killed lapses at its time limit or at a reboot, and a verifier it left running holds the "
-                    f"worktree until its process ends or a reboot"))
+                    f"worktree until its process ends or a reboot"
+                    + (f". A lease that expired but whose writer is not proven ended stays: {HOLD_LIMIT}"
+                       if exc.code == "verification_writer_active" else "")))
             if out is not None:
-                return dataclasses.replace(out, notes=(*notes, *out.notes), feature_id=feature_id)
+                return dataclasses.replace(out, notes=(*notes, *out.notes), feature_id=feature_id,
+                                           resume=self._resume())
 
     # -- write-ahead state --------------------------------------------------
     def _path(self) -> Path:
@@ -706,6 +748,7 @@ class Belt:
         if fresh:
             seen.extend(fresh)
             self._save()
+        self._recall_ci_fix(f)  # #826: a lost state file
         fix = self._open_ci_fix(f)  # #756: before the ordinary dispatch, which would start a second worker
         if fix is not None:
             return self._resume_ci_fix(f, *fix)
@@ -937,6 +980,103 @@ class Belt:
         self._save()
         return new
 
+    # -- workers killed with their run (#826) -------------------------------------
+    def _killed(self, kind: str, *, milestone_id: str | None = None, head: str | None = None) -> list[dict]:
+        """The leases under which a ``kind`` worker, or its start, was lost because its run ended, oldest first:
+        read from the controller's journal, so that neither a lost state file nor a new run id resets the count.
+
+        A run counts while nothing shows that its end was handled: no lease of it was released by a run (a
+        checkpoint or a verification request), no attempt was filed for it, and its worker did not end in a usage
+        limit. Every counted call is recorded, so the quota ceilings see it."""
+        look = getattr(self.ctl, "worker_leases", None)
+        if look is None:
+            return []
+        taken = look(self.fid)
+        runs: dict[str, list[dict]] = {}
+        for lease in taken:
+            runs.setdefault(_base_run(lease["run_id"]), []).append(lease)
+        filed = {r.get("idempotency_key") for r in self.ctl.failure_attempts(self.fid)}
+        notes = {e["details"].get("lease_id") for e in self._notes("usage_limit")}
+        limit = getattr(self.implementer, "ended_by_limit", None)
+        lost: set[str] = set()
+        for run, leases in runs.items():
+            if (_run_kind(self.fid, run) != kind or any(x["status"] == "RELEASED" for x in leases)
+                    or filed & {self._key(op, run) for op in ("fail", "ci-fix-no-commit", "ci-fix-infra")}):
+                continue
+            started = False
+            for x in leases:
+                if x["status"] == "ACTIVE" or x["lease_id"] in notes or (started and not x["started"]):
+                    continue  # still held, ended by itself, or a take-over of the result
+                if x["started"] and limit is not None and limit(run):
+                    self._note_limit(x["milestone_id"], x["lease_id"])
+                    continue
+                started = started or x["started"]
+                lost.add(x["lease_id"])
+        found = [x for x in taken if x["lease_id"] in lost and milestone_id in (None, x["milestone_id"])
+                 and head in (None, x["head_sha"])]
+        for x in found:
+            if x["started"]:
+                self.ctl.record_telemetry(self.fid, dedup_key=f"belt-killed:{self.fid}:{x['lease_id']}",
+                                          milestone_id=x["milestone_id"], model=self.harness, provider=self.harness)
+        return found
+
+    def _notes(self, note: str) -> list[dict]:
+        return [e for e in self.ctl.list_events(self.fid) if e.get("event_type") == "WORKER_NOTE_RECORDED"
+                and e["details"].get("note") == note]
+
+    def _note_limit(self, mid: str, lease_id: str) -> None:
+        """A worker that a usage limit ended was not killed with its run, also when its lease stays unreleased."""
+        note = getattr(self.ctl, "record_worker_note", None)
+        if note is not None:
+            note(self.fid, "usage_limit", milestone_id=mid, details={"lease_id": lease_id},
+                 idempotency_key=self._key("limit", lease_id))
+
+    def _charge_killed(self, mid: str) -> bool:
+        """File a failed attempt of ``mid`` for every kill beyond ``FREE_KILLS``; True when one was filed now."""
+        lost = self._killed("work", milestone_id=mid)[FREE_KILLS:]
+        if not lost:
+            return False
+        rows = self.ctl.failure_attempts(self.fid, mid)
+        filed = {r.get("idempotency_key") for r in rows}
+        new = [x for x in lost if self._key("killed", x["lease_id"]) not in filed]
+        for x in new:  # the ids of the open product failure keep its streak going
+            ids = next((r["failing_ids"] for r in reversed(self.ctl.failure_attempts(self.fid, mid))
+                        if r["classification"] == "product" and not r.get("budget_reset")), [])
+            self.ctl.record_failed_attempt(
+                self.fid, mid, recorder="belt", idempotency_key=self._key("killed", x["lease_id"]),
+                failing_ids=[*ids, KILLED_ID],
+                output=f"the worker of run {_base_run(x['run_id'])} was killed with its run; the first {FREE_KILLS} "
+                       f"such kills cost nothing, each further one is a failed attempt")
+        return bool(new)
+
+    def _recall_ci_fix(self, f: dict) -> None:
+        """Rebuild the record of an unfinished CI fix of this head from the journal when the state file lost it."""
+        head, contract = f["head_sha"], f.get("contract_sha256")
+        rep = self.st.get("ci_fix") or {}
+        if (rep.get("head"), rep.get("contract")) == (head, contract) or not hasattr(self.ctl, "worker_leases"):
+            return
+        notes = [e for e in self._notes("ci_fix")
+                 if e.get("source_head_sha") == head and e.get("contract_hash") == contract]
+        if not notes:
+            return
+        said = notes[-1]["details"]
+        rows, epoch = self._ci_rows()
+        if said["epoch"] != epoch or any(r["head_sha"] == head and CI_NO_COMMIT_ID in r["failing_ids"] for r in rows):
+            return
+        leases = [x for x in self.ctl.worker_leases(self.fid)
+                  if x["head_sha"] == head and _run_kind(self.fid, _base_run(x["run_id"])) == "cifix"]
+        if not leases:
+            return
+        last = leases[-1]
+        run = _base_run(last["run_id"])
+        if any(x["status"] == "RELEASED" for x in leases if _base_run(x["run_id"]) == run):
+            return
+        self.st["ci_fix"] = {**{k: said[k] for k in ("epoch", "pr", "tier", "checks", "excerpt", "names")},
+                             "head": head, "contract": contract, "milestone_id": last["milestone_id"],
+                             "lease_id": last["lease_id"], "run_id": run}
+        self.st.setdefault("pr_number", said["pr"])
+        self._save()
+
     def _journaled_lease(self, run_id: str) -> str | None:
         """The lease the controller recorded for this run's lease request, also when the run ended before saving it."""
         key = self._key("lease", run_id)
@@ -982,7 +1122,9 @@ class Belt:
         run_id = d["run_id"]
         leased = m["state"] in _WORKING_STATES
         takeover = bool(d.get("takeover"))  # #826: no worker starts, so no quota is asked for
-        if not leased and not takeover:
+        if not leased and not takeover and self._charge_killed(mid):
+            return None  # the retry plan decides what the attempts on record allow
+        if not takeover and (not leased or self._would_launch(run_id)):  # #826: a held lease with no worker yet
             stopped = self._quota_stop(mid)
             if stopped is not None:
                 return stopped
@@ -1050,6 +1192,7 @@ class Belt:
             obs = self._accept_pushed(obs)
         if obs.get("harness_limit"):  # #684: the harness refuses further work; no attempt, no second worker
             limit = str(obs["harness_limit"])
+            self._note_limit(mid, d["lease_id"])
             return self._stop("budget_exhausted", mid, f"harness usage limit reached: {limit}",
                               f"wait for the harness limit to reset ({limit}), then run apipe run again",
                               {"harness_limit": limit})
@@ -1220,7 +1363,13 @@ class Belt:
             return self._run_repair(f, rep, None, defects, refs)
         if leased is None:
             rep.update(takeover=False, continues=left[0]["receipts"] if left is not None else None)
-        if leased is None and (not rep.get("run_id") or rep.get("lease_id")):  # no attempt yet, or the last one ended
+        # no attempt yet, or the last one ended; a lease that was not saved ran nothing (#826)
+        if leased is None and (not rep.get("run_id") or rep.get("lease_id") or self._journaled_lease(rep["run_id"])):
+            lost = self._killed("repair", head=head)
+            if not rep.get("run_id"):  # also with a lost state file: the kills beyond the free ones are on record
+                rep["tries"] = max(rep["tries"], len(lost) - FREE_KILLS)
+            elif rep["run_id"] in {_base_run(x["run_id"]) for x in lost[:FREE_KILLS]}:
+                rep["tries"] -= 1  # saved only together with the next run id
             if rep["tries"] >= REPAIR_TRIES:
                 return self._stop(
                     "budget_exhausted", None,
@@ -1230,9 +1379,6 @@ class Belt:
                     "will not help", {"defects": defects})
             rep.update(run_id=f"belt-{self.fid}-repair-r{f['revision']}", tries=rep["tries"] + 1, lease_id=None,
                        milestone_id=None, routing=None, dispatch_recorded=False)
-            self._save()
-        elif leased is None and self._journaled_lease(rep["run_id"]):  # #826: ended before it was saved; nothing ran
-            rep.update(run_id=f"belt-{self.fid}-repair-r{f['revision']}", routing=None, dispatch_recorded=False)
             self._save()
         return self._run_repair(f, rep, leased, defects, refs)
 
@@ -1244,7 +1390,7 @@ class Belt:
         if leased is None and m["state"] not in ("VERIFIED", "CHECKPOINTED"):
             return self._defects_stop(f"milestone {mid} is {m['state']}; the repair cannot start", defects)
         takeover = bool(rep.get("takeover"))
-        if leased is None and not takeover:
+        if not takeover and (leased is None or self._would_launch(run_id)):  # #826: a held lease with no worker yet
             stopped = self._quota_stop(mid)
             if stopped is not None:
                 return stopped
@@ -1504,11 +1650,11 @@ class Belt:
 
     def _verification_timeout_stop(self, hit: _VerificationTimedOut) -> RunResult:
         limit = f"{hit.seconds:g}"
-        resume = f"apipe run --feature {shlex.quote(self.fid)}{self.resume_flags}"
+        resume = self._resume()
         if hit.seconds < MAX_VERIFICATION_TIMEOUT:
             used = getattr(self.ctl, "_verification_timeout", hit.seconds)  # this run's limit, maybe raised already
             higher = used if used > hit.seconds else min(hit.seconds * 2, MAX_VERIFICATION_TIMEOUT)
-            resume += f" --verification-timeout {math.ceil(higher)}"
+            resume = self._resume(verification_timeout=math.ceil(higher))
             needed = (f"raise the limit with --verification-timeout SECONDS (it was {limit}, at most "
                       f"{MAX_VERIFICATION_TIMEOUT}), or make the verification command faster")
         else:
@@ -1867,6 +2013,10 @@ class Belt:
                  **({"failed_step": _failed_step(c)} if _failed_step(c) else {})}
                 for c in failed[:20]],
             "excerpt": diagnostic, "names": names}
+        note = getattr(self.ctl, "record_worker_note", None)
+        if note is not None:  # #826: before the lease, so that a lost state file keeps what the prompt needs
+            note(self.fid, "ci_fix", milestone_id=mid, idempotency_key=self._key("ci-fix-note", rep["run_id"]),
+                 details={k: rep[k] for k in ("epoch", "pr", "tier", "checks", "excerpt", "names")})
         self._save()
         return self._run_ci_fix(self.ctl.get_feature(self.fid), rep)
 
@@ -1913,6 +2063,14 @@ class Belt:
         states = {m["id"]: m["state"] for m in _milestones(f)}
         if states.get(ran["milestone_id"]) in ("VERIFYING", "VERIFIED"):
             self._handed_over(ran)  # also when a crash hit between the hand-over and its save
+        if ran.get("killed") and states.get(ran["milestone_id"]) == "VERIFYING":
+            left = self.ctl.verification_leftovers(self.fid)["files"]
+            if left:  # verifying with them would be a failure of the milestone, and a worker
+                return self._stop(
+                    "budget_exhausted", ran["milestone_id"],
+                    f"{ran['output']}; no further fix worker starts for head {f['head_sha'][:12]}, and the worktree "
+                    f"holds their unfinished changes: {_named(left)}",
+                    f"remove or stash these files in {self.project}, then run apipe run again")
         # filed only now: on a VERIFYING milestone the attempt would move it to FAILED_RETRYABLE, a second worker
         if (not ran.get("new_head") and not ran.get("limit") and not ran.get("filed")
                 and states.get(ran["milestone_id"]) == "VERIFIED"):
@@ -1946,11 +2104,14 @@ class Belt:
         if m is None:
             return None
         active = m.get("active_lease_id")
-        if active:  # ours, or a lease of this run that a crash left unsaved, never another run's worker (#820)
-            ours = rep["lease_id"] == active if rep["lease_id"] else any(
-                x["lease_id"] == active and x["run_id"] == rep["run_id"] for x in f.get("active_leases") or ())
+        if active:  # ours, or a fix lease of this head that a crash left unsaved; never another worker (#820, #826)
+            fix = f"belt-{self.fid}-cifix-{rep['head'][:12]}-"
+            ours = rep["lease_id"] == active or any(
+                x["lease_id"] == active and (x["run_id"] == rep["run_id"] or x["run_id"].startswith(fix))
+                for x in f.get("active_leases") or ())
             return (rep, m) if ours else None
-        return (rep, m) if rep["lease_id"] and m["state"] == "CHECKPOINTED" else None  # the lease ran out
+        taken = rep["lease_id"] or (m["state"] == "CHECKPOINTED" and self._journaled_lease(rep["run_id"]))
+        return (rep, m) if taken and m["state"] == "CHECKPOINTED" else None  # the lease ran out
 
     def _resume_ci_fix(self, f: dict, rep: dict, m: dict) -> RunResult | None:
         if m["state"] not in _WORKING_STATES:
@@ -1990,7 +2151,15 @@ class Belt:
             self._save()
             f = self.ctl.get_feature(self.fid)
         if rep.get("done"):  # the worker ended; only the hand-over to verification is left
+            rep["lease_id"] = next(x for x in _milestones(f) if x["id"] == m["id"])["active_lease_id"]
             return self._hand_over_ci_fix(rep)
+        run = next((_base_run(x["run_id"]) for x in f.get("active_leases") or ()
+                    if x["lease_id"] == m.get("active_lease_id")), rep["run_id"])
+        if run != rep["run_id"]:  # #826: a successor's lease that was not saved: its worker goes on under its run id
+            left = self._left_over(f, m["id"], ("cifix",))
+            rep.update(run_id=run, routing=None, dispatch_recorded=False,
+                       continues=left[0]["receipts"] if left is not None and left[1] == "unfinished" else None)
+            self._save()
         return self._run_ci_fix(f, rep)
 
     def _may_reopen(self, f: dict, rep: dict) -> bool:
@@ -2020,7 +2189,10 @@ class Belt:
         milestones = _milestones(f)
         m = next(x for x in milestones if x["id"] == mid)
         leased = m["state"] in _WORKING_STATES
-        if not leased or self._would_launch(run_id):  # #826: a lease can be held with no worker started yet
+        launching = not leased or self._would_launch(run_id)  # #826: a lease can be held with no worker started yet
+        lost = self._killed("cifix", head=head) if launching else []
+        give_up = len(lost) > FREE_KILLS
+        if launching and not give_up:
             stopped = self._quota_stop(mid)
             if stopped is not None:
                 return stopped
@@ -2059,6 +2231,12 @@ class Belt:
             self._save()
         except ControllerError as exc:
             return self._refused("the CI fix lease", mid, exc)
+        if give_up:  # #826: no further worker; the hand-over files the run as one without a new commit
+            rep.pop("infra", None)
+            rep.update(done=True, killed=len(lost), tests_run=[],
+                       output=f"the CI fix worker was killed with its run {len(lost)} times")
+            self._save()
+            return self._hand_over_ci_fix(rep)
         if not rep.get("dispatch_recorded"):
             # the lease is part of the key: a take-over lease (#824) after a crash here is a second dispatch record
             self.ctl.record_dispatch_routing(fid, mid, routing, run_id=run_id, lease_id=rep["lease_id"],
@@ -2301,7 +2479,7 @@ class Belt:
     def _unmerged(self, decided: RunResult, why: str) -> RunResult:
         """A run that was to merge ends with the decision: say so, why, and how to go on."""
         return dataclasses.replace(decided, notes=(
-            f"this run merged nothing: {why}. Run the same command again (apipe run --feature {self.fid}) when CI "
+            f"this run merged nothing: {why}. Run the same command again ({self._resume()}) when CI "
             f"has finished, after removing any other cause; this run does not wait for it",))
 
     def _full_suite(self, repo: str, pr: int, head: str, workflow: str) -> str:
@@ -2583,16 +2761,8 @@ def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> in
                         worker_wait_seconds=float(worker_hours) * 3600,
                         review_source=ControllerReview(args.db.resolve(), args.feature,
                                                        root=getattr(controller, "root", None)))  # #794
-        resume_flags = f" --db {shlex.quote(str(args.db.resolve()))}"  # #841: the options of this run
-        if args.harness != "claude":
-            resume_flags += f" --harness {shlex.quote(args.harness)}"
-        for option, hours in (("--worker-wait-hours", worker_hours), ("--ci-wait-hours", ci_hours)):
-            if hours != DEFAULT_WAIT_HOURS:
-                resume_flags += f" {option} {hours}"
-        if args.as_json:
-            resume_flags += " --json"
-        if getattr(args, "no_merge", False):
-            resume_flags += " --no-merge"
+        # #826: what a printed resume command repeats: every option of this run, the database by its full path
+        resume_options = {**vars(args), "db": args.db.resolve()}
 
         def merging() -> AutoMerge:
             root = getattr(controller, "root", None)
@@ -2621,7 +2791,7 @@ def _run_locked(args: Any, factory: Callable[..., Ports], supervisor: Any) -> in
                     preflight=lambda *_: report, worker_wait_seconds=float(worker_hours) * 3600,
                     ci_wait_seconds=float(ci_hours) * 3600, listen=ci_events.start_gh,
                     hold_note=HOLD_LIMIT, quota=quota_from_env(), auto_merge=merging,
-                    resume_flags=resume_flags)
+                    resume_options=resume_options)
         result = belt.run(args.feature)
     except BeltConfigError as exc:
         print(f"apipe run: {exc}", file=sys.stderr)

@@ -148,7 +148,12 @@ def test_three_kills_in_a_row_never_leave_two_live_workers(rig, kind):
         assert r.worker_calls == calls
         _end(pids[-1])
     calls = r.worker_calls
-    _ok(r.run(**_drivers(kind)))
+    done = r.run(**_drivers(kind))
+    if kind == "ci_fix":  # the third kill is the fix run's end without a commit: no fourth worker
+        assert done.returncode == 1 and "killed with its run 3 times" in done.stdout, done.stdout + done.stderr
+        assert r.worker_calls == calls and "'draft2.txt'" in done.stdout
+        return
+    _ok(done)
     assert r.worker_calls == calls + 1 and "'draft2.txt'" in _prompt(r, calls)
 
 

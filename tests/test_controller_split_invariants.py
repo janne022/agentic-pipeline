@@ -189,6 +189,7 @@ FROZEN_EVENT_TYPES = [
     "CI_NOTIFICATION_PROCESSED",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
     "CONTRACT_APPROVED",
     "EVIDENCE_INVALIDATED_BY_MUTATION",  # g0:allow:secrets docs/pipeline-v2/program.md public event enum, not a credential
+    "FAILURE_DECISION_RESOLVED",  # g0:allow:secrets #826 public event enum, not a credential
     "FEATURE_CARD_UPDATED",
     "FEATURE_CREATED",
     "FEATURE_DEPENDENCIES_UPDATED",
@@ -219,6 +220,7 @@ FROZEN_EVENT_TYPES = [
     "TEST_CORRECTION_APPROVED",  # g0:allow:secrets #279 signed-approval event, not a credential
     "TEST_CORRECTION_REJECTED",  # g0:allow:secrets #366 public event enum, not a credential
     "TEST_CORRECTION_REQUESTED",  # g0:allow:secrets #366 public event enum, not a credential
+    "WORKER_NOTE_RECORDED",  # g0:allow:secrets #826 public event enum, not a credential
 ]
 
 

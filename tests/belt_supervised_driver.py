@@ -49,6 +49,18 @@ if cfg.get("keep_holds"):  # #826: this run releases no hold, so a lease a kille
     Controller.release_stranded_worker_holds = lambda self, feature_id, *, actor: []
 
 
+if cfg.get("keep_active_holds"):  # #826: the same for the active leases only; ended workers' holds are released
+    from agentic_pipeline.controller import Controller
+
+    release = Controller._release_stranded_lease
+
+    def keep_active(self, conn, feature_id, lease_id, *args):
+        status = conn.execute("SELECT status FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()[0]
+        return None if status == "ACTIVE" else release(self, conn, feature_id, lease_id, *args)
+
+    Controller._release_stranded_lease = keep_active
+
+
 def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 
