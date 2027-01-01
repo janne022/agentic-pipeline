@@ -70,6 +70,11 @@ instructions (`CLAUDE.md`, `AGENTS.md`, `CLAUDE.local.md`, skills, commands); an
 empty list turns it off; the fixed enforcement list stays fixed. It is read from
 the controller's own root, never from the pull request.
 
+On 1 January 2027 the owner decided on #849 that such a merge waits for the whole
+test suite: "wait on the suite". With `release.full_suite`, `apipe run` merges
+only after that workflow succeeded on the exact head; it starts the workflow and
+has to be run again (README, "`apipe run` merging on its own").
+
 ## Consequences
 
 - Extensions run with the pipeline's privileges, the same trust as gate

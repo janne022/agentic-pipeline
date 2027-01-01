@@ -385,6 +385,7 @@ class Manifest:
     release_enabled: bool = False
     release_auto_merge: bool = False
     release_owner_paths: list[str] = field(default_factory=lambda: list(DEFAULT_OWNER_PATHS))
+    release_full_suite: str = ""  # a workflow file name in .github/workflows/; empty: no such wait
     approvals_allowed_signers: str | None = None
     approvals_require_signature: list[str] = field(default_factory=list)
     conventions: Conventions = field(default_factory=Conventions)
@@ -595,17 +596,19 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
     # release: block (#277). Off unless the repo says `release: {enabled: true}`;
     # submit_release merges through merge-exec only then. `auto_merge` (#829) lets
     # `apipe run` call it itself and needs `enabled: true`. Both strictly a bool.
-    # `owner_paths` is what such a run leaves to the owner to merge.
+    # `owner_paths` is what such a run leaves to the owner to merge; `full_suite`
+    # names the workflow that has to pass on the head first.
     release = {"enabled": False, "auto_merge": False}
     owner_paths = list(DEFAULT_OWNER_PATHS)
+    full_suite = ""
     if raw.get("release") is not None:
         block = raw["release"]
         if not isinstance(block, dict):
             _err(errors, "release: must be a mapping")
         else:
             for key in block:
-                if key not in release and key != "owner_paths":
-                    _err(errors, f"release.{key}: unknown key (allowed: enabled, auto_merge, owner_paths)")
+                if key not in release and key not in ("owner_paths", "full_suite"):
+                    _err(errors, f"release.{key}: unknown key (allowed: enabled, auto_merge, owner_paths, full_suite)")
             if "owner_paths" in block:
                 owner_paths = _validate_owner_paths(block["owner_paths"], errors)
             for key in release:
@@ -616,6 +619,15 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
                         release[key] = block[key]
             if release["auto_merge"] and not release["enabled"]:
                 _err(errors, "release.auto_merge: needs release.enabled: true")
+            if "full_suite" in block:
+                value = block["full_suite"]
+                if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]*[A-Za-z0-9_-]\.ya?ml", value):
+                    _err(errors, "release.full_suite: must be the file name of a workflow in .github/workflows/ "
+                                 f"(*.yml or *.yaml, no path), not {value!r}")
+                elif not release["auto_merge"]:
+                    _err(errors, "release.full_suite: needs release.auto_merge: true")
+                else:
+                    full_suite = value
 
     # approvals: block (#279). Opt-in SSH-signed approvals; empty require_signature keeps names unauthenticated.
     approvals_signers, approvals_required = _validate_approvals(raw.get("approvals"), errors)
@@ -660,6 +672,7 @@ def validate_mapping(raw: dict[str, Any], path: Path) -> Manifest:
         release_enabled=release["enabled"],
         release_auto_merge=release["auto_merge"],
         release_owner_paths=owner_paths,
+        release_full_suite=full_suite,
         approvals_allowed_signers=approvals_signers,
         approvals_require_signature=approvals_required,
         conventions=conventions,

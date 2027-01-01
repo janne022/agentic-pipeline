@@ -20,6 +20,9 @@ stacks: [python]
 release:
   enabled: true
   auto_merge: true
+  # A run merges only after this workflow succeeded on the exact approved head
+  # (owner decision of 1 January 2027): pull-request CI runs only part of the tests.
+  full_suite: full-suite.yml
   # What a run leaves to the owner (replaces the default): agent instructions,
   # the script folders the gates use, the guard, the role sources and merge code
   # (not complete: what these modules import is not listed).

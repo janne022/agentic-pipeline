@@ -39,7 +39,9 @@ Auto merge (#829)
 The belt has no merge command of its own. With ``release.auto_merge`` (``controller.auto_merge_policy``,
 read at the start of the run and again before the merge) and a ``mergeable`` decision it calls
 ``Controller.submit_release`` with the reviewed head and base pinned, then ``verify_landing``. A refusal stops the
-run and merges nothing. The key names the head and the number of its attempts the journal shows as not merged
+run and merges nothing. With ``release.full_suite`` the newest dispatched run of that workflow on the head has to
+have succeeded as well (read here and again inside merge-exec): where there is none the belt dispatches it once on
+the PR's branch and ends; it does not wait, and it never starts a failed one again. The key names the head and the number of its attempts the journal shows as not merged
 (refused, or ``resolve-unmerged``), so it stays the same until one of those is recorded. A merge without a known
 outcome leaves ``MERGING``: no run submits it again, a later run only reads the PR and verifies the landing.
 ``--no-merge`` ends one run with the decision.
@@ -1958,16 +1960,24 @@ class Belt:
         policy = self.auto_merge()  # read again: switched off or pointed elsewhere since the start, nothing merges
         if not policy.on or policy.base != self._auto_at_start.base:
             return self._unmerged(decided, "release.auto_merge or the default branch changed during the run")
+        if policy.full_suite != self._auto_at_start.full_suite:
+            return self._unmerged(decided, "release.full_suite changed during the run")
         if int(pr) != f.get("pr_number"):
             return self._stop("owner_decision", None,
                               f"the decision is about PR #{pr}, the controller's PR is #{f.get('pr_number')}; "
                               f"this run merged nothing", "find out which pull request belongs to the feature")
         # entries of the start too: a list shortened while the run works does not count for this run
         owner_paths = tuple(dict.fromkeys(self._auto_at_start.owner_paths + policy.owner_paths))
+        suite: dict[str, str] = {}  # merge-exec reads the same evidence again before it merges
+        if policy.full_suite:
+            waits = self._full_suite(str(f.get("repository") or ""), int(pr), head, policy.full_suite)
+            if waits:
+                return self._unmerged(decided, waits)
+            suite["full_suite"] = policy.full_suite
         try:
             self.ctl.submit_release(self.fid, expected_head_sha=head, expected_revision=f["revision"],
                                     idempotency_key=self._release_key(head), expected_base=policy.base,
-                                    owner_paths=owner_paths)
+                                    owner_paths=owner_paths, **suite)
         except ControllerError as exc:
             if exc.code == "release_in_progress":
                 return self._release_running()
@@ -1981,6 +1991,41 @@ class Belt:
         return dataclasses.replace(decided, notes=(
             f"this run merged nothing: {why}. Run the same command again (apipe run --feature {self.fid}) when CI "
             f"has finished, after removing any other cause; this run does not wait for it",))
+
+    def _full_suite(self, repo: str, pr: int, head: str, workflow: str) -> str:
+        """Why nothing is merged yet, or "" after the full suite succeeded on ``head``. Starts it where GitHub
+        shows no run."""
+        seen = mergeauth.full_suite_evidence(repo, workflow, head)
+        if seen.state == mergeauth.SUITE_SUCCESS:
+            return ""
+        if seen.state == mergeauth.SUITE_RUNNING:
+            return f"the full suite ({workflow}) is not finished: {seen.detail}"
+        if seen.state == mergeauth.SUITE_FAILED:
+            return (f"the full suite ({workflow}) did not succeed: {seen.detail}. It is not started again for this "
+                    f"head; the owner reruns it with: gh run rerun {seen.run_id} --repo {repo}")
+        if seen.state != mergeauth.SUITE_NONE:
+            return f"the result of the full suite ({workflow}) is unreadable: {seen.detail}"
+        by_hand = f"gh workflow run {workflow} --repo {repo} --ref <the PR's branch> -f head_sha={head}"
+        if self.st.get("full_suite") == [head, workflow]:  # a new run is not listed at once
+            return (f"the full suite ({workflow}) was already started for head {head[:12]} and GitHub lists no run "
+                    f"of it yet; this run does not start it again. If none appears, start it by hand: {by_hand}")
+        try:
+            branch = mergeauth.pr_branch_at(repo, pr, head)
+        except (mergeauth.SourceError, OSError, ValueError) as exc:
+            return f"the full suite ({workflow}) was not started: {exc}"
+        self.st["full_suite"] = [head, workflow]  # before the call: a belt killed during it does not repeat it
+        self._save()
+        try:
+            mergeauth.dispatch_workflow(repo, workflow, branch, head)
+        except mergeauth.DispatchUnknown as exc:
+            return (f"whether the full suite ({workflow}) was started is not known: {exc}. This run does not start "
+                    f"it again; if no run appears, start it by hand: {by_hand}")
+        except mergeauth.SourceError as exc:
+            del self.st["full_suite"]
+            self._save()
+            return (f"the full suite ({workflow}) could not be started: {exc}. GitHub needs the workflow file on "
+                    f"the default branch and on {branch}")
+        return f"started the full suite ({workflow}) on {branch} at {head[:12]}; no result yet"
 
     def _merged(self, f: dict, landing_sha: str) -> RunResult:
         return RunResult("merged", landing={"pr": f.get("pr_number"), "head_sha": f["head_sha"],

@@ -540,7 +540,7 @@ Identifiers MUST be stable and MUST NOT be reused after a rename. Evidence MUST 
 ## 10. Out of scope
 
 - Content or architecture of applications built with the pipeline, including .NET, PostgreSQL, Testcontainers or Playwright choices. The pipeline may verify those applications, but this SRS does not specify them.
-- Production dispatch, unattended merge authority or cutover without explicit owner approval. The controller merges only when `release.enabled` is true, and `apipe run` asks it to only when `release.auto_merge` is true too.
+- Production dispatch, unattended merge authority or cutover without explicit owner approval. The controller merges only when `release.enabled` is true, and `apipe run` asks it to only when `release.auto_merge` is true too; with `release.full_suite` it asks only after that workflow succeeded on the exact head (#829).
 - Authenticated reviewer or specification-verifier provenance where the harness cannot provide it.
 - Authenticated CI when the adapter has no read-only provider credential.
 - Automatic migration of Hermes boards or historical records.

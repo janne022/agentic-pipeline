@@ -603,6 +603,7 @@ def merge_exec(
     review_source: mergeprovenance.ControllerReview | None = None,
     expected_base: str | None = None,
     owner_paths: Sequence[str] | None = None,
+    full_suite: str = "",
 ) -> dict:
     """The D-M3 executor: decide, then rebase-merge, then assert the landing.
 
@@ -630,6 +631,9 @@ def merge_exec(
     ``owner_paths`` (``release.owner_paths``; None is the default list) to the owner,
     and whatever the list says, a file that a gate command of the base's manifest
     names (``_gate_words``, which states the limit of that rule).
+
+    ``full_suite`` (``release.full_suite``, #829) names a workflow: right before the merge the newest run of it
+    that was dispatched on the head has to have succeeded.
 
     ``needs_owner`` marks a refusal that another run cannot get past.
 
@@ -759,6 +763,13 @@ def merge_exec(
                 f"{actual_base} changed {', '.join(both[:5])} since the branch left it, so the landed files would "
                 f"differ from the reviewed head and the landing could not be verified; nothing was merged"
             )
+            return out
+
+    if full_suite:
+        suite = mergeauth.full_suite_evidence(repo, full_suite, before)
+        if suite.state != mergeauth.SUITE_SUCCESS:
+            out["refused"] = (f"release.full_suite {full_suite} has no success on {before[:12]} "
+                              f"({suite.state}: {suite.detail}); nothing was merged")
             return out
 
     try:

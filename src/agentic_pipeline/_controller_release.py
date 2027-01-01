@@ -75,6 +75,7 @@ class AutoMerge:
     why: str  # said at the start of a run
     base: str = ""  # the only branch such a merge goes into
     owner_paths: tuple[str, ...] = DEFAULT_OWNER_PATHS  # what such a merge leaves to the owner
+    full_suite: str = ""  # the workflow that has to pass on the head first; empty: none
 
 
 def auto_merge_policy(root: Path, repository: str, worktree: str) -> AutoMerge:
@@ -99,7 +100,7 @@ def auto_merge_policy(root: Path, repository: str, worktree: str) -> AutoMerge:
     if (root / ".git").is_file():
         return AutoMerge(False, f"the controller's root {root} is a linked worktree, not a main checkout")
     return AutoMerge(True, f"release.auto_merge is set in {path}", manifest.default_branch,
-                     tuple(manifest.release_owner_paths))
+                     tuple(manifest.release_owner_paths), manifest.release_full_suite)
 
 
 #: #763: the further substantive reviews one contract of a feature can get because a new head replaced an approval.
@@ -1114,16 +1115,20 @@ class _ReleaseMixin:
         merge_exec_fn: Callable[..., dict[str, Any]] | None = None,
         expected_base: str | None = None,
         owner_paths: Sequence[str] | None = None,
+        full_suite: str = "",
     ) -> dict[str, Any]:
         """Merge through merge-exec when ``release.enabled`` is on; otherwise refuse with ``release_disabled``.
 
         ``provider_adapter_fn`` is accepted for compatibility and is never called. ``merge_exec_fn`` is the
         injectable merge seam (default ``mergedecide.merge_exec``); it runs with ``confirm=True`` and the reviewed
         head pinned, after the intent is journalled and committed (#277). ``expected_base`` also pins the branch
-        merged into (#829), and with it ``owner_paths`` (None: the default list) are left to the owner."""
+        merged into (#829), and with it ``owner_paths`` (None: the default list) are left to the owner.
+        ``full_suite`` names a workflow whose newest dispatched run on the head has to have succeeded."""
         unwatched: dict[str, Any] = {} if expected_base is None else {
             "expected_base": expected_base,
             "owner_paths": list(DEFAULT_OWNER_PATHS if owner_paths is None else owner_paths)}
+        if full_suite:
+            unwatched["full_suite"] = full_suite
         idem_payload = {
             "op": "submit_release",
             "feature_id": feature_id,

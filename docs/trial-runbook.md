@@ -70,6 +70,12 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   example) ends the run with exit 0 and a note that this run merged nothing; the run
   does not wait, so run the same command again. A merge whose outcome is not
   known is not repeated: check the pull request and follow the stop's command.
+  With `release.full_suite` the merge also waits for that workflow to have
+  succeeded on the exact head. `apipe run` starts it (once per head) and ends; run
+  the same command again when it has finished. A failed suite is not started again
+  by itself. The suite runs on the head, not on the merge result with a newer base,
+  and it can be dispatched only once its file is on the default branch: until then
+  nothing is merged.
   When it merges and when it stops: README, "`apipe run` merging on its own".
 - **One process from the first worker to the merge decision.** Workers that hold a
   milestone lease are started through `Controller.spawn_supervised_process`, and

@@ -1182,8 +1182,8 @@ out of the whole-graph readers.
 ### Release
 
 `release.enabled` and `release.auto_merge` are booleans, both `false` by default;
-another type, another key under `release:` than these two and `owner_paths` (see
-below), or `auto_merge` without `enabled` is a config error. `release.enabled` turns on the controller's release
+another type, another key under `release:` than these two, `owner_paths` and
+`full_suite` (see below), or `auto_merge` without `enabled` is a config error. `release.enabled` turns on the controller's release
 boundary. While off, `controller submit-release` is refused with
 `release_disabled`. When on, it merges through `merge-exec` (with `--confirm`
 semantics) only if all of these hold, each refused with its own code:
@@ -1195,8 +1195,8 @@ decision (`failure_decision_open`), and the PR still on that head
 (`release_merge_refused`). For the gates that means: the diff gates, and every
 gate without a CI job, run locally against the real diff; a command gate with its
 own job in the generated workflow is taken from that job on the exact head and is
-not run again, so there is no second, independent run of the test suite before a
-merge. A PR that changes what CI runs gets every gate locally
+not run again, so merge-exec makes no second, independent run of the test suite
+(`apipe run` can be made to wait on one: `release.full_suite` below). A PR that changes what CI runs gets every gate locally
 ([#838](https://github.com/janne022/agentic-pipeline/issues/838)). The merge is journalled as `RELEASE_MERGE_REQUESTED`
 then `RELEASE_MERGED` (or `RELEASE_MERGE_REFUSED`); a call whose outcome is
 unknown stays `release_merge_unresolved` and is never retried under the same
@@ -1285,7 +1285,43 @@ sources and modules that take part in deciding a merge; the list is not
 complete. What those modules import, and the other code the gates run from
 `src/`, is not listed.
 
-A merge by hand (`submit-release`, `merge-exec`) reads neither `owner_paths` nor
+`release.full_suite` makes such a run wait on a workflow that runs the whole test
+suite, for a repository whose pull-request CI runs only part of it:
+
+```yaml
+release:
+  enabled: true
+  auto_merge: true
+  full_suite: full-suite.yml  # a file name in .github/workflows/, no path
+```
+
+It needs `auto_merge: true`. The workflow takes `workflow_dispatch` with an input
+`head_sha` and should fail unless that is the commit it runs on, as
+`.github/workflows/full-suite.yml` of this repository does. After a `mergeable`
+decision the run reads the runs of exactly that file that were dispatched on the
+approved head, and merges only when the newest one is completed with success. The
+merge step reads them again right before the merge. Otherwise nothing is merged:
+
+- no run: `apipe run` dispatches the workflow once, on the pull request's branch,
+  and ends. It does not wait: run the same command again when the suite has
+  finished.
+- queued or running: the run ends with a note that names it; run the same command
+  again.
+- any other result: the note names the result and the run's URL. `apipe run` never
+  starts the suite again for that head; the owner reruns it with
+  `gh run rerun <run-id> --repo <owner>/<name>` and then runs `apipe run` again.
+- the runs cannot be read, or the dispatch fails: the note says why. After a
+  dispatch whose outcome is not known, or one GitHub does not list, `apipe run`
+  does not start a second one; the note names the `gh workflow run` command.
+
+The setting is read at the start of the run and again before the merge; removed or
+changed in between, nothing is merged. Its limits: the suite runs on the head, not
+on the result of merging it into a newer default branch; and GitHub can dispatch
+the workflow only once its file is on the default branch (and on the pull
+request's branch), so until then nothing is merged.
+
+A merge by hand (`submit-release`, `merge-exec`) reads neither `full_suite`,
+`owner_paths` nor
 the gate commands, but #829 changed two things for it too. The fixed list above
 is longer than before: `.apipe/pipeline/`, `.claude/hooks/`, `.claude/agents/`,
 `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` are now

@@ -15,11 +15,11 @@ file_hashes:
   - 7b186b66e3b7 src/agentic_pipeline/_controller_base.py
   - 49c581d4641f src/agentic_pipeline/_controller_ci.py
   - 49e9ed6a0ea5 src/agentic_pipeline/_controller_dispatch.py
-  - ffb5431e0c77 src/agentic_pipeline/_controller_release.py
+  - cf9d50e7f069 src/agentic_pipeline/_controller_release.py
   - 3e1b83c2caaf src/agentic_pipeline/_controller_verification.py
   - 98a19009802a src/agentic_pipeline/capabilities.py
   - a946597d5fcb src/agentic_pipeline/process_supervisor.py
-fingerprint: sha256:ccf4430e95cb0d840f2cb832b0c10e4be0091dee46916cc06ea84e0ac12faa2c
+fingerprint: sha256:27adb31c0eb6e29faf52460f115c9ef9de13aaf726c265671afd4b9cf29f2797
 ---
 
 # Portable lifecycle and adapter contract (v1)
@@ -677,6 +677,13 @@ run. No automatic reset of review history or inferred successful cleanup.
   (README), or on another spelling of the enforcement list; the list is journalled
   in `RELEASE_MERGE_REQUESTED`. So is a diff on a file that a gate command of the
   base's manifest names (README states the limit of that rule).
+  With `release.full_suite` the newest `workflow_dispatch` run of that workflow
+  on the exact head must also have succeeded: the belt reads it before
+  `submit_release`, dispatches the workflow where there is none and ends (the next
+  `apipe run` goes on), and `merge-exec` reads it again right before the merge.
+  The suite runs on the head, not on the merge result with a newer base, and
+  GitHub dispatches it only once the file is on the default branch; until then
+  nothing is merged.
   A run that finds `MERGING` merges nothing: it verifies a landing GitHub shows,
   against the base the request pinned, and otherwise stops with the
   `resolve-unmerged` command. GitHub has no expected-base precondition, so a PR
