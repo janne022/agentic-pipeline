@@ -444,6 +444,11 @@ def _decision_register(repo_root: Path) -> str | None:
     return None
 
 
+#: Ends the proposal's `sha256` line; the release version follows.
+_CHECKSUM_MARKER = ("# g0:allow:secrets public wheel checksum, "
+                    "see SHA256SUMS of agentic-pipeline v")
+
+
 def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = None) -> str:
     """Schema-valid proposed manifest text (written as *.proposed for a human).
 
@@ -463,7 +468,9 @@ def propose_manifest_yaml(repo_root: Path, gate_source: "GateSource | None" = No
             "gate_source:",
             "  mode: release",
             f'  version: "{_yaml_dq(gate_source.version)}"',
-            f'  sha256: "{_yaml_dq(gate_source.sha256)}"',
+            # The marker is for the secrets gate, and covers this line only (#876).
+            f'  sha256: "{_yaml_dq(gate_source.sha256)}"  {_CHECKSUM_MARKER}'
+            f"{_yaml_dq(gate_source.version)}",
         ]
         if gate_source.url != DEFAULT_GATE_WHEEL_URL.format(version=gate_source.version):
             lines.append(f'  url: "{_yaml_dq(gate_source.url)}"')
@@ -654,8 +661,11 @@ def _replace_unchanged(path: Path, new: bytes, is_station: Callable[[bytes], boo
 
 def _write_proposal(path: Path, text: str, force: bool, dry_run: bool = False) -> bool:
     body = text.encode("utf-8")
+    # A proposal from before the seal is also from before the checksum marker (#876).
+    unmarked = re.sub(rb"  " + re.escape(_CHECKSUM_MARKER.encode()) + rb"[^\n]*", b"", body)
     return _replace_unchanged(
-        path, _seal(body), lambda old: old == body or _seal_holds(old), force, dry_run)
+        path, _seal(body), lambda old: old in (body, unmarked) or _seal_holds(old),
+        force, dry_run)
 
 
 def write_manifest_proposal(repo_root: Path, gate_source: "GateSource | None" = None, *,

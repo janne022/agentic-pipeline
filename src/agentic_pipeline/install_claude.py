@@ -12,7 +12,8 @@ that file itself, so the installer never creates a `CLAUDE.md` and migrates an e
 
 Nothing differing is overwritten without `--force`, and a skill of the user's not even with it:
 `.apipe/station.json` records a hash of each skill file written, and only a missing file or one
-still matching the shipped text or that hash is written. JSON files are merged key
+still matching the shipped text or that hash is written; a guard entry still exactly as the
+previous version wrote it is updated too (`previous_hook_command`). JSON files are merged key
 by key; the AGENTS.md block is replaced only between its markers. A `CLAUDE.md`
 that only imports AGENTS.md or holds the old rules block is removed; other content
 of it, and of a `.claude/CLAUDE.md` that does not import AGENTS.md, moves into
@@ -47,6 +48,7 @@ from .agentdocs import (IMPORT_BEGIN, IMPORT_END, PROBLEM_DIFFERS, PROBLEM_UNBAL
                         fenced_lines, relative_imports)
 from .agent_render import RenderError, atomic_write
 from .folder_links import is_link, leading_outside
+from .manifest import DEFAULT_GATE_WHEEL_URL
 
 HOOK_MODULE = "agentic_pipeline.guard_hook"
 RELEASE_EXE = "apipe-guard"
@@ -65,12 +67,32 @@ PRIVATE_MD = "CLAUDE.local.md"
 HOME_VAR = "APIPE_HOME"
 GUARD_SOURCE = "src/agentic_pipeline/guard_hook.py"
 GUARD_PLUGIN_SOURCE = "src/agentic_pipeline/guard_plugin.py"
+REPO_URL = DEFAULT_GATE_WHEEL_URL.partition("/releases/")[0] + ".git"
+
+
+def _say(*lines: str) -> str:
+    """sh that prints each line to stderr; single-quoted, so nothing in it is expanded."""
+    return "".join(f"echo '{line}' >&2; " for line in lines)
+
+
+_HOME_TEST = '[ -n "$APIPE_HOME" ] && [ -f "$APIPE_HOME/src/agentic_pipeline/guard_hook.py" ] || '
 # Refuse before uv runs: an empty or unset APIPE_HOME would make `uv --project`
 # fall back to the target's own project, so the target could supply the guard.
+# The refusal comes with every blocked call: keep it short (#876).
 HOME_PREAMBLE = (
-    '[ -n "$APIPE_HOME" ] && [ -f "$APIPE_HOME/src/agentic_pipeline/guard_hook.py" ] || '
-    '{ echo "pipeline-guard: APIPE_HOME not set to a agentic-pipeline checkout; blocking" >&2; '
-    'exit 2; }; '
+    _HOME_TEST
+    + '{ if [ -n "$APIPE_HOME" ]; then '
+    + _say("pipeline-guard: APIPE_HOME is set, but not to an agentic-pipeline checkout; blocking")
+    + "else "
+    + _say("pipeline-guard: APIPE_HOME not set; blocking. This repository uses agentic-pipeline, "
+           "whose guard checks every tool call, and it is not set up on this machine.")
+    + "fi; "
+    + _say("Set it up yourself, in a terminal outside Claude Code "
+           "(an agent cannot: every call is blocked):",
+           f"  1. git clone {REPO_URL} <folder>",
+           "  2. run uv sync in <folder>",
+           "  3. set APIPE_HOME to <folder> in your shell profile, then restart Claude Code")
+    + "exit 2; }; "
 )
 # The hook runs the checkout's virtualenv interpreter directly: `uv run` costs
 # ~60 ms a call on Windows for an environment check that `uv sync` already did.
@@ -78,7 +100,8 @@ VENV_PYTHONS = (Path(".venv") / "Scripts" / "python.exe", Path(".venv") / "bin" 
 VENV_PICK = (
     'if [ -x "$APIPE_HOME/.venv/Scripts/python.exe" ]; then py="$APIPE_HOME/.venv/Scripts/python.exe"; '
     'elif [ -x "$APIPE_HOME/.venv/bin/python" ]; then py="$APIPE_HOME/.venv/bin/python"; '
-    "else echo 'pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there); blocking' >&2; "
+    "else echo 'pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there, in a terminal "
+    "outside Claude Code); blocking' >&2; "
     "exit 2; fi; "
 )
 _ABS_PROJECT_RE = re.compile(r'--project"?,?\s*"?(?!\$\{?APIPE_HOME)([^"\s,]+)')
@@ -162,12 +185,29 @@ Nothing checks the guidance; follow it yourself.
 """
 
 
+#: The "Gates." lines of RULES_BODY: a target with vendored gate code, and one whose
+#: manifest pins a release and so has no `.apipe/pipeline/run_gate.py` (#876).
+_VENDORED_GATES = """\
+- **Gates.** Run a gate locally with
+  `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" uv run --no-project --python 3.12 --with pyyaml==6.0.3 python -B .apipe/pipeline/run_gate.py <gate>`.
+"""
+_RELEASE_GATES = """\
+- **Gates.** Run a gate locally with
+  `APIPE_DIFF_SOURCE="refs/remotes/origin/<base>...HEAD" apipe gate <gate>`.
+  Here `apipe` comes from an installed agentic-pipeline
+  (`uv tool install <release wheel>`); CI runs the release pinned under
+  `gate_source` in `.apipe/pipeline.yaml`.
+"""
+
+
 class InstallError(ValueError):
     """A target file cannot be read or merged."""
 
 
-def rules_block() -> str:
-    return f"{BLOCK_BEGIN}\n{RULES_BODY}{BLOCK_END}\n"
+def rules_block(release: bool = False) -> str:
+    """The managed block; `release` for a target whose manifest pins a released wheel."""
+    body = RULES_BODY.replace(_VENDORED_GATES, _RELEASE_GATES) if release else RULES_BODY
+    return f"{BLOCK_BEGIN}\n{body}{BLOCK_END}\n"
 
 
 def find_rules(text: str) -> tuple[tuple[int, int] | None, str | None]:
@@ -210,6 +250,27 @@ def hook_command(mode: str | None = None) -> str:
     return guard_hook.fail_closed_command(
         f'g={exe}; [ -x "$g" ] || {{ echo "pipeline-guard: $g is missing '
         f'(reinstall agentic-pipeline); blocking" >&2; exit 2; }}; "$g"')
+
+
+def previous_hook_command() -> str:
+    """The checkout hook command before its refusals gave setup steps (#876), exactly.
+
+    Frozen text: an install that still holds it is an older version of ours, not a changed one.
+    """
+    return guard_hook.fail_closed_command(
+        _HOME_TEST
+        + '{ echo "pipeline-guard: APIPE_HOME not set to a agentic-pipeline checkout; blocking" >&2; '
+        'exit 2; }; '
+        'if [ -x "$APIPE_HOME/.venv/Scripts/python.exe" ]; then py="$APIPE_HOME/.venv/Scripts/python.exe"; '
+        'elif [ -x "$APIPE_HOME/.venv/bin/python" ]; then py="$APIPE_HOME/.venv/bin/python"; '
+        "else echo 'pipeline-guard: no virtualenv in $APIPE_HOME (run uv sync there); blocking' >&2; "
+        'exit 2; fi; "$py" -P -m agentic_pipeline.guard_hook')
+
+
+def _previous_hook_entry() -> dict[str, Any]:
+    entry = hook_entry("checkout")
+    entry["hooks"][0]["command"] = previous_hook_command()
+    return entry
 
 
 def command_mode(command: str) -> str:
@@ -417,7 +478,9 @@ def _merge_hook(data: dict[str, Any], force: bool, mode: str | None = None
     if len(idx) == 1 and _is_our_hook(pre[idx[0]]):
         if pre[idx[0]] == want:
             return data, []
-        if not force:
+        # untouched since an older install wrote it: ours to update, like an outdated skill
+        outdated = (mode or install_mode()) == "checkout" and pre[idx[0]] == _previous_hook_entry()
+        if not force and not outdated:
             return data, ["settings.json: hooks.PreToolUse guard entry differs"]
     elif not force:
         return data, ["settings.json: hooks.PreToolUse has a legacy/duplicate guard entry"]
@@ -946,7 +1009,7 @@ def _eol(text: str, at: int) -> str:
     return "\r\n" if end > 0 and text[end - 1] == "\r" else "\n"
 
 
-def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
+def apply_block(text: str | None, force: bool, release: bool = False) -> tuple[str, list[str]]:
     """Insert or replace the rules block; a differing block needs force.
 
     `text` keeps its own line endings: every byte outside the block stays, and the block is
@@ -955,7 +1018,8 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     """
     text = text or ""
     flat = text.replace("\r\n", "\n")
-    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, rules_block(), force,
+    block = rules_block(release)
+    new, problems = apply_managed_block(flat, BLOCK_BEGIN, BLOCK_END, block, force,
                                         RULES_BODY.split("\n", 1)[0])
     wording = {
         PROBLEM_UNBALANCED: "AGENTS.md: unbalanced apipe markers; fix by hand",
@@ -968,9 +1032,9 @@ def apply_block(text: str | None, force: bool) -> tuple[str, list[str]]:
     if span is None:
         eol = _eol(text, len(text))
         sep = "" if not text else eol if text.endswith("\n") else eol * 2
-        return text + sep + rules_block().replace("\n", eol), []
+        return text + sep + block.replace("\n", eol), []
     start, stop = span
-    return text[:start] + rules_block().replace("\n", _eol(text, start)) + text[stop:], []
+    return text[:start] + block.replace("\n", _eol(text, start)) + text[stop:], []
 
 
 def _strip_block(text: str) -> str:
@@ -1139,7 +1203,8 @@ def _insert(agents: str, texts: list[str]) -> str:
 def plan_docs(target: Path, agents: str | None, force: bool) -> DocsPlan:
     """The AGENTS.md text (the rules block and what moves into it) and the shared CLAUDE.md
     files to remove. Reads only. Content moves only with force."""
-    agents_new, conflicts = apply_block(agents, force)
+    release = _release_gate_source(target)[0] is not None
+    agents_new, conflicts = apply_block(agents, force, release)
     if _links_to_claude_md(target / "AGENTS.md"):
         raise InstallError(f"{target / 'AGENTS.md'} is a link to a CLAUDE.md; make it a file of "
                            "its own. Nothing was written or removed")
@@ -1890,7 +1955,13 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             findings.append(f"guard hook matcher is outdated (not {HOOK_MATCHER!r}), so the "
                             "guard does not see every tool it judges; run "
                             "`apipe install claude --force` outside the session")
-        if mode == "checkout":
+        older = command == previous_hook_command()
+        if older:
+            update = ("run `apipe install claude`" if ours[0] == _previous_hook_entry()
+                      else "re-run with --force: `apipe install claude --force`")
+            findings.append(f"guard hook command is an older version; to update it, {update} "
+                            "outside the session")
+        elif mode == "checkout":
             if " -P " not in command:
                 findings.append("guard hook command lacks `python -P`: the target's working "
                                 "directory could shadow the guard; re-run with --force")
@@ -1902,7 +1973,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
             if exe is None or not Path(exe).is_file():
                 findings.append(f"release-mode guard executable no longer exists: {exe}; "
                                 "reinstall agentic-pipeline and re-run with --force")
-        if command != hook_command(mode):
+        if not older and command != hook_command(mode):
             findings.append("guard hook command differs from the installed form; "
                             "re-run with --force unless the change is yours")
     for label, data in ((".claude/settings.json", settings),
@@ -1979,7 +2050,7 @@ def doctor(target: Path, *, root: Path | None = None) -> int:
         findings.append(f"AGENTS.md: {problem}; fix by hand")
     elif span is None:
         findings.append("AGENTS.md rules block missing")
-    elif agents_md[span[0]:span[1]] != rules_block():
+    elif agents_md[span[0]:span[1]] != rules_block(pin is not None):
         findings.append("AGENTS.md rules block differs from this version")
     by_hand = _not_migratable(target)
     if os.path.lexists(target / "CLAUDE.md"):

@@ -462,8 +462,18 @@ def test_real_table_is_true():
     assert problems == [], "\n".join(problems)
 
 
-def test_the_managed_block_has_both_parts():
-    block = rules_block()
+def test_the_table_is_true_for_the_block_of_a_release_target():
+    """AGENTS.md of a release target: the same rows cover the other rendering (#876)."""
+    rules = RULES_FILE.read_text(encoding="utf-8")
+    assert rules.count(rules_block()) == 1 and rules_block(release=True) != rules_block()
+    problems = check_all(DOC.read_text(encoding="utf-8"),
+                         rules.replace(rules_block(), rules_block(release=True)), load_known(ROOT))
+    assert problems == [], "\n".join(problems)
+
+
+@pytest.mark.parametrize("release", [False, True], ids=["vendored", "release"])
+def test_the_managed_block_has_both_parts(release):
+    block = rules_block(release)
     assert sentences(section(block, "Rules")) and sentences(section(block, "Guidance"))
 
 

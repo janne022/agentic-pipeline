@@ -14,8 +14,8 @@ file_hashes:
   - 4bcf413dd054 src/agentic_pipeline/guard_adapter.py
   - 150451ff172c src/agentic_pipeline/guard_hook.py
   - 77c2d4403ed8 src/agentic_pipeline/guard_plugin.py
-  - 7ea376433874 src/agentic_pipeline/install_claude.py
-fingerprint: sha256:897acb711a98e03d5f74b31b03b4491457011c1128935e0a2578745ffbbfea27
+  - 1d23e1031001 src/agentic_pipeline/install_claude.py
+fingerprint: sha256:019f3efa6a568b58f363c6a330f375ba37ebfb36f2561532189a8e1b211e2143
 ---
 
 # Install the Claude Code mode on another repo
@@ -38,7 +38,7 @@ uv run apipe install doctor --harness claude --repo /path/to/target
 | `.apipe/pipeline/` | The vendored gate ladder (same code as `apipe init`). |
 | `.apipe/pipeline.yaml.proposed` | A proposed manifest. Written while there is no `.apipe/pipeline.yaml`. Review it and commit it under that name; the installer only edits that file to add `vendored:` entries with `--design`. |
 | `.github/workflows/pipeline.yml` | Generated (as `apipe ci-template`) once `.apipe/pipeline.yaml` exists; re-run the installer after committing it. |
-| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part. A block of another version is a conflict until `--force` (see "Overwrite rules"). |
+| `AGENTS.md` | A rules block between `<!-- apipe:claude-rules begin ... -->` and `<!-- apipe:claude-rules end -->`. Text outside the markers is never touched: its bytes and line endings stay, and the block is written with the line ending of its begin marker (a new block: of the file). The block has a "Rules" part (what the guard hook and the gates enforce) and a "Guidance" part, whose gate command follows `gate_source` ("Pinned gates"). A block of another version is a conflict until `--force` (see "Overwrite rules"). |
 | `CLAUDE.md`, `.claude/CLAUDE.md` | Never written. An existing one is migrated into `AGENTS.md` and removed (see "Migrating `CLAUDE.md`" below). `CLAUDE.local.md` is never touched. |
 | `.gitignore`, `.github/pull_request_template.md` | The local artifact entries are appended to `.gitignore`; the PR template is written only when there is none. |
 | `.apipe/station.json` | Which station the target was installed from (see "Updating"). |
@@ -127,7 +127,11 @@ expands `${VAR}` and `${VAR:-default}` in `.mcp.json`
 .mcp.json"). The hook command first checks that `$APIPE_HOME` is non-empty and
 holds `src/agentic_pipeline/guard_hook.py`, and otherwise exits 2 (blocks)
 before any interpreter runs, so an unset or empty variable can never make the
-hook use the target's own project. `doctor` reports `APIPE_HOME` unset or wrong, and any
+hook use the target's own project. The refusal says whether the variable is unset
+or does not name a checkout (without printing its value) and gives the setup
+steps, for the person to run in a terminal outside Claude Code: `git clone
+https://github.com/janne022/agentic-pipeline.git <folder>`, `uv sync` there, set
+`APIPE_HOME` to that folder in the shell profile, restart Claude Code. `doctor` reports `APIPE_HOME` unset or wrong, and any
 installed file that still holds an absolute pipeline path (the old form);
 `--force` migrates it.
 
@@ -140,7 +144,8 @@ Nothing is copied into the target, so it cannot drift. The guard code is
 whatever the main checkout's `.venv` runs, so a guard change made in a worktree
 is enforced only after merge, pull and `uv sync` in the main checkout. An unset
 `APIPE_HOME` blocks every call, and sessions must be restarted after pulling a
-settings change. Push gates run the target's own `.apipe/pipeline/run_gate.py`.
+settings change. Push gates run the target's own `.apipe/pipeline/run_gate.py`, or the pinned
+wheel in a release target ("Pinned gates").
 `PIPELINE_GUARD_DISABLE=1` bypasses it as before.
 
 On `git push` the hook also runs the `secrets`, `g0-laziness` and `db-guard`
@@ -300,7 +305,7 @@ else `"$APIPE_HOME/.venv/bin/python"`, with `-P -m agentic_pipeline.guard_hook`.
 That saves the `uv` start-up on every tool call. The checkout therefore needs a
 virtualenv: `apipe install claude` runs `uv sync` in it when `.venv` is missing,
 and without one the hook prints `pipeline-guard: no virtualenv in $APIPE_HOME
-(run uv sync there); blocking` and exits 2. `doctor` reports a missing venv.
+(run uv sync there, in a terminal outside Claude Code); blocking` and exits 2. `doctor` reports a missing venv.
 The work tree is found by walking up to `.git` (no `git` subprocess; the
 `GIT_DIR`/`GIT_WORK_TREE` overrides and bare repositories are not honoured), and
 `yaml` is imported only for a target that has a `.apipe/pipeline.yaml`.
@@ -560,7 +565,10 @@ cannot be proven read-only.
 
 `doctor` also warns when `.claude/settings.json` or `.claude/settings.local.json`
 sets `env.APIPE_HOME` (it can point the guard at another checkout) or when the
-hook command differs from the installed form.
+hook command differs from the installed form. A checkout-mode hook command from
+before the refusals gave setup steps is reported as an older version instead: a
+plain `apipe install claude` updates it while the rest of the guard entry is as
+installed; otherwise it takes `--force`, like any changed entry.
 
 ## Vendored code and the diff gates
 
@@ -923,8 +931,23 @@ mismatch fails the job before any gate runs) and runs
 its code with `.apipe/pipeline/run_gate.py` (`agentic_pipeline.gate_entry`), so
 exit codes and reports match.
 
-To update the pin, change `version` and `sha256` together in the manifest and
-commit; the generated workflow reads both from the manifest, so re-run
+The "Gates." line of the `AGENTS.md` rules block follows the committed manifest:
+a release target is told to run `apipe gate <gate>` locally, with an installed
+`apipe` (`uv tool install <wheel>`), every other target the vendored
+`run_gate.py`. A local `apipe` is the version installed on that machine, which
+can differ from the pin. After a change of `mode`, `apipe install doctor` reports
+the block as differing, and `apipe install claude --force` (outside the session)
+rewrites it, as for any block of another version.
+
+The proposed `sha256` line ends in
+`# g0:allow:secrets public wheel checksum, see SHA256SUMS of agentic-pipeline vX.Y.Z`,
+because the `secrets` gate flags a quoted 64-character value. The marker covers
+that line only. The generated workflow holds the checksum unquoted, which the
+gate does not flag.
+
+To update the pin, change `version` and `sha256` together in the manifest (and
+the version named in the marker; a hand-written `sha256` line needs the marker
+too) and commit; the generated workflow reads both from the manifest, so re-run
 `apipe ci-template --repo <target>` and commit its output too. Once CI runs the pinned wheel, delete `.apipe/pipeline/`; until then
 `apipe install doctor` reports it as unused and does not compare its bytes.
 
