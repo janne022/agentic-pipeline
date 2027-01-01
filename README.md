@@ -1288,7 +1288,10 @@ sources and modules that take part in deciding a merge; the list is not
 complete. What those modules import, and the other code the gates run from
 `src/`, is not listed. It also names the whole root `.claude/` folder in place of
 the default's two folders in it; nested `.claude/` folders below the root are not
-covered (#787).
+covered (#787). It also names `conftest.py`, `pyproject.toml`, `uv.lock`,
+`pytest.ini`, `.pytest.ini`, `tox.ini` and `setup.cfg` (in any folder, not
+`tests/` as a whole), because a change to how the tests run could otherwise make
+the full suite green.
 
 `release.full_suite` makes such a run wait on a workflow that runs the whole test
 suite, for a repository whose pull-request CI runs only part of it:
@@ -1339,8 +1342,8 @@ GitHub or with `merge-exec`: `verify-landing` refuses a feature that is not
 the feature stays `QA_APPROVED` until
 [#855](https://github.com/janne022/agentic-pipeline/issues/855). The same paths also
 get no CI evidence: every gate runs locally for them. Not covered by the default:
-skill folders elsewhere than listed, files that `CLAUDE.md` imports or a link
-points to, and other Unicode forms or trailing dots that a file system treats as
+skill folders elsewhere than listed, files that `CLAUDE.md` or `AGENTS.md`
+imports or links to, and other Unicode forms or trailing dots that a file system treats as
 the same name.
 
 A merge whose outcome is not known is never repeated. The next `apipe run` only
