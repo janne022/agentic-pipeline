@@ -90,7 +90,7 @@ uv run pytest -q --durations=30 tests/test_merge_freshness.py
 ```
 
 The full suite is `uv run pytest -q`. `AGENTS.md` puts it at about 25 minutes on
-Linux, of which the first graph index build is about 9 minutes. Linux CI is
+Linux. The first graph index build is about 9 of those minutes. Linux CI is
 authoritative; some tests need bash/WSL and fail on a plain Windows host.
 
 Tests that project the real repository (the `tests/test_graph_*.py` and
