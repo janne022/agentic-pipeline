@@ -49,24 +49,40 @@ if cfg.get("keep_holds"):  # #826: this run releases no hold, so a lease a kille
     Controller.release_stranded_worker_holds = lambda self, feature_id, *, actor: []
 
 
+if cfg.get("keep_active_holds"):  # #826: the same for the active leases only; ended workers' holds are released
+    from agentic_pipeline.controller import Controller
+
+    release = Controller._release_stranded_lease
+
+    def keep_active(self, conn, feature_id, lease_id, *args):
+        status = conn.execute("SELECT status FROM leases WHERE lease_id = ?", (lease_id,)).fetchone()[0]
+        return None if status == "ACTIVE" else release(self, conn, feature_id, lease_id, *args)
+
+    Controller._release_stranded_lease = keep_active
+
+
 def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 
 
-# #826: {"kind": "work", "repair" or "ci_fix", "point": ...}: the run is killed at that point of that kind of lease
+# #826: {"kind": "work", "repair" or "ci_fix", "point": ...}: the run is killed at that point of that kind of lease;
+# with "skip": n, of the lease after the first n of that kind
 kill = cfg.get("kill_at")
 if kill:
     from agentic_pipeline import process_supervisor
     from agentic_pipeline.controller import Controller
 
     taken = []  # the lease of the wanted kind, once it was taken
+    skip = [kill.get("skip", 0)]
     acquire, dispatch = Controller.acquire_lease, Controller.record_dispatch_routing
     start, spawn = Controller.spawn_supervised_process, process_supervisor.ProcessSupervisor.spawn
 
     def acquire_lease(self, *a, **k):
         res = acquire(self, *a, **k)
         kind = "repair" if k.get("repair") else "ci_fix" if k.get("ci_fix") else "work"
-        if kind == kill["kind"]:
+        if kind == kill["kind"] and skip[0]:
+            skip[0] -= 1
+        elif kind == kill["kind"]:
             taken.append(res)
             if kill["point"] == "lease-unsaved":
                 die()

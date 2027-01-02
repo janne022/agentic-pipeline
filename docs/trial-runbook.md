@@ -95,9 +95,13 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   over leaves no hold (#824). A worker that finished after its run was killed
   hands over its result to the next run, which starts no second one: the result
   in its stream file, or a complete push (clean worktree, new commit on the
-  remote branch, open pull request at it). A worker that ended without either
-  gets one successor that continues on the unfinished changes (#826). A killed
-  repair worker still uses one of the repair's two tries. A dependent milestone
+  remote branch, open pull request at it, moved since that worker started). A
+  worker that ended without either gets one successor that continues on the
+  unfinished changes (#826). A worker killed with its run costs nothing twice per
+  contract (repair and CI fix: per head); from the third on it is a failed
+  attempt of the milestone, one of the repair's two tries, or the end of the CI
+  fix for that head. A run killed before its worker started counts the same way.
+  Each killed call counts for the quota ceilings. A dependent milestone
   goes on in a changed worktree when its own ended worker was the last one
   there; otherwise the run stops with `stale_dependency_worktree`, the files and
   both heads. Edits you make in the feature's worktree count as the worker's. A run that was killed after it took a lease and
@@ -123,14 +127,14 @@ apipe run --feature <f> --harness claude --worker-wait-hours 6 --ci-wait-hours 4
   not start because another verification or a writer lease holds the worktree
   (`worktree_verification_in_progress`, `verification_writer_active`) ends waiting
   (exit 3): nothing is charged, and a verification timeout noted before (below)
-  stays noted. Its `resume:` line names only the feature, so repeat the options you
-  gave.
+  stays noted. Every `resume:` line keeps the options of the run (`--db`,
+  `--no-merge` and the others): run it as printed.
 - **Verification limit (#841).** One verification run may take 300 s. A run that
   takes longer is ended with its process group and the belt stops with
   `owner_decision`: nothing is recorded, no budget is used and no worker starts.
   Run it again with `--verification-timeout SECONDS` (a whole number from 1 to
-  86400); the stop's `resume:` line is that command with twice the limit used,
-  `--db`, and the harness, wait-hours, `--json` and `--no-merge` options of the run. At 86400
+  86400); the stop's `resume:` line is that command with twice the limit used
+  and the other options of the run. At 86400
   no higher limit exists: make the command faster; the line then has no limit
   option. The limit applies to the run it is given to, so repeat the option
   on later runs. The worktree reservation of a verification lasts longer than

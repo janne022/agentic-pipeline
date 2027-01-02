@@ -394,7 +394,9 @@ class ClaudeImplementer:
         stream: dict[str, Any] = {}
         if self.supervised:  # #826: what a later run needs to take the result over, before the worker exists
             def on_stream(session_id: str, path: str) -> None:
-                stream.update(session_id=session_id, stream=path, role=role, feature_id=task.get("feature_id"),
+                code, at = self.run(["git", "rev-parse", "HEAD"], self.project)  # what a push must go beyond
+                stream.update(start_head=at.strip().lower() if code == 0 else None,
+                              session_id=session_id, stream=path, role=role, feature_id=task.get("feature_id"),
                               milestone_id=task.get("milestone_id"), project_dir=str(self.adapter.project_dir),
                               started_at=time.time())
                 self.store.put(run_id, {**launching, **stream})
@@ -428,7 +430,7 @@ class ClaudeImplementer:
         stored["host"] = host
         stored["boot_id"] = boot
         if stream:
-            stored["stream"] = stream["stream"]
+            stored["stream"], stored["start_head"] = stream["stream"], stream["start_head"]
         stored["context"] = context[-CONTEXT_CAP:]  # kept in the run store so a later observe can resume with it
         try:
             self.store.put(run_id, stored)
@@ -520,11 +522,22 @@ class ClaudeImplementer:
             return None
         if stored.get("terminal") or self._recorded_result(stored) is not None:
             return "finished"
-        pushed = self._complete_push(head, receipts)
+        pushed = self._complete_push(head, receipts, stored.get("start_head"))
         if pushed is None:
             return "unfinished"
         self._pushes[run_id] = pushed
         return "finished"
+
+    def ended_by_limit(self, run_id: str) -> bool:
+        """#826: whether the recorded stream of ``run_id`` ends in a usage limit: that worker ended by itself."""
+        try:
+            stored = self.store.get(run_id)
+        except ClaudeAdapterError:
+            return False
+        if not stored or not stored.get("stream") or not stored.get("session_id"):
+            return False
+        events = read_recorded_stream(Path(stored["stream"]), stored["session_id"])
+        return bool(events and self.adapter._harness_limit(events[-1]))
 
     def _has_ended(self, stored: Mapping[str, Any]) -> bool:
         return bool(self.supervised and self.ended and stored.get("stream") and stored.get("session_id")
@@ -538,9 +551,11 @@ class ClaudeImplementer:
             return None
         return events
 
-    def _complete_push(self, head: str, receipts: Sequence[str]) -> dict[str, Any] | None:
+    def _complete_push(self, head: str, receipts: Sequence[str], started_at: str | None) -> dict[str, Any] | None:
         """A push without a result counts as finished only with a clean worktree, a HEAD that is a new descendant of
-        ``head`` and equals the remote branch, and an open pull request at that HEAD; else None."""
+        ``head`` and equals the remote branch, and an open pull request at that HEAD; else None. The HEAD must also
+        have moved since ``started_at``, where this worker started: a commit an earlier attempt pushed is not its
+        work. A record without it proves nothing."""
         code, status = self.run(["git", "status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],  # g0:allow:secrets git status flags, not a credential
                                 self.project)
         own = {f"?? {path}" for path in receipts}
@@ -548,7 +563,7 @@ class ClaudeImplementer:
             return None
         code, new = self.run(["git", "rev-parse", "HEAD"], self.project)
         new = new.strip().lower()
-        if code != 0 or not _SHA_RE.fullmatch(new) or new == head:
+        if code != 0 or not _SHA_RE.fullmatch(new) or not started_at or new in (head, started_at):
             return None
         if self.run(["git", "merge-base", "--is-ancestor", head, new], self.project)[0] != 0:
             return None
