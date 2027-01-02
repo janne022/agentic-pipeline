@@ -306,6 +306,57 @@ class _DispatchMixin:
             return {"lease_id": lease["lease_id"], "milestone_id": lease["milestone_id"], "run_id": lease["run_id"],
                     "receipts": sorted(self._owned_receipt_paths(conn, feature))}
 
+    def worker_leases(self, feature_id: str) -> list[dict[str, Any]]:
+        """#826: every worker lease of the feature under its present contract, oldest first, as the journal shows it.
+
+        ``started`` is False where no process was ever started under the lease. ``ended`` is True once the lease is
+        over and, where a worker was started under it, that worker is proven to have ended. A lease taken before the
+        owner last resolved a failure of its milestone is left out."""
+        with self._connect() as conn:
+            feature = self._require_feature_row(conn, feature_id)
+            resolved = {r["milestone_id"]: r["seq"] for r in conn.execute(
+                "SELECT milestone_id, MAX(seq) AS seq FROM journal_events WHERE feature_id = ? "
+                "AND event_type = 'FAILURE_DECISION_RESOLVED' GROUP BY milestone_id", (feature_id,))}  # g0:allow:secrets public journal event name
+            rows = conn.execute(
+                "SELECT seq, milestone_id, source_head_sha, lease_id FROM journal_events WHERE feature_id = ? "
+                "AND contract_hash = ? AND event_type = 'MILESTONE_LEASE_ACQUIRED' ORDER BY seq",  # g0:allow:secrets public journal event name
+                (feature_id, feature["contract_sha256"])).fetchall()
+            found = []
+            for r in rows:
+                if r["seq"] <= resolved.get(r["milestone_id"], 0):
+                    continue
+                lease = conn.execute("SELECT * FROM leases WHERE lease_id = ?", (r["lease_id"],)).fetchone()
+                started = not self._nothing_started(conn, r["lease_id"])
+                found.append({"lease_id": r["lease_id"], "milestone_id": r["milestone_id"], "run_id": lease["run_id"],
+                              "head_sha": r["source_head_sha"], "status": lease["status"], "started": started,
+                              "ended": lease["status"] != "ACTIVE" and (not started or self._worker_ended(conn, lease))})
+            return found
+
+    def record_worker_note(self, feature_id: str, note: str, *, milestone_id: str | None,
+                           details: dict[str, Any], idempotency_key: str) -> None:
+        """#826: journal what a run knows about a worker and a later run cannot read from anywhere else. It changes
+        no state; the first row of a key stands."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                feature = self._require_feature_row(conn, feature_id)
+                if conn.execute("SELECT 1 FROM journal_events WHERE idempotency_key = ?",
+                                (idempotency_key,)).fetchone() is None:
+                    body = {**details, "note": note}
+                    self._append_journal(
+                        conn, feature_id=feature_id, milestone_id=milestone_id,
+                        event_type="WORKER_NOTE_RECORDED",  # g0:allow:secrets public journal event name
+                        actor_role="controller", run_id=None, lease_id=None,
+                        expected_revision=feature["revision"], new_revision=feature["revision"],
+                        source_head_sha=feature["head_sha"], contract_hash=feature["contract_sha256"],
+                        evidence_ids=[], idempotency_key=idempotency_key,
+                        payload_for_idempotency={"op": "record_worker_note", **body}, details=body,
+                        result_snapshot={})
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
     def _earliest_ready_milestone(self,conn: sqlite3.Connection, feature_id: str) -> str | None:
         from . import controller as _hub  # tests patch _milestone_evidence_current on agentic_pipeline.controller
         _evidence_current = _hub._milestone_evidence_current  # bound here: a nested genexpr would make _hub a cell variable

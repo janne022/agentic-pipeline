@@ -981,6 +981,17 @@ class _FeaturesMixin:
                               *sorted(failure_policy.BLOCKING_STATE)))
                 conn.execute("UPDATE milestones SET state = 'QUEUED' WHERE feature_id = ? AND milestone_id = ? "
                              "AND state = 'BLOCKED_EXTERNAL'", (feature_id, milestone_id))
+                feature = self._require_feature_row(conn, feature_id)
+                details = {"decider": decider.strip(), "resolution": resolution.strip()}
+                self._append_journal(  # #826: where the allowance for killed workers starts again
+                    conn, feature_id=feature_id, milestone_id=milestone_id,
+                    event_type="FAILURE_DECISION_RESOLVED",  # g0:allow:secrets public journal event name
+                    actor_role=decider.strip(), run_id=None, lease_id=None,
+                    expected_revision=feature["revision"], new_revision=feature["revision"],
+                    source_head_sha=feature["head_sha"], contract_hash=feature["contract_sha256"], evidence_ids=[],
+                    idempotency_key=f"resolve-failure:{feature_id}:{milestone_id}:{row['attempt_id']}",
+                    payload_for_idempotency={"op": "resolve_failure_decision", **details}, details=details,
+                    result_snapshot={})
                 conn.execute("COMMIT")
                 return {"feature_id": feature_id, "milestone_id": milestone_id, "resolved_by": decider.strip(), "resolved_at": now}
             except Exception:

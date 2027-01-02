@@ -6,8 +6,8 @@ status: current
 covers:
   - src/agentic_pipeline/run_trace.py
 file_hashes:
-  - 81374e21d4bd src/agentic_pipeline/run_trace.py
-fingerprint: sha256:8e4c8ba59cc757ac623762cdb509919c66ec25f4089b9bb97b3ef56bd7e4332e
+  - 8d04444336fc src/agentic_pipeline/run_trace.py
+fingerprint: sha256:ded12fecb2ca2796082e15bfdf6d6d8b79620045d3f740896c2b7057507f909a
 ---
 
 # Run trace and intervention log
@@ -35,7 +35,7 @@ A closed vocabulary. `gate` may carry a name as `gate:<name>` (for example
 | `product-direction` | product direction approval |
 | `planner-contract` | planner output, contract approval, model routing |
 | `spec-verification` | independent spec-verification verdict |
-| `worker` | implementation: schedule, lease, checkpoint, repair, failure attempts |
+| `worker` | implementation: schedule, lease, checkpoint, repair, failure attempts and their resolution, worker notes |
 | `milestone-verification` | milestone verification requests and evidence |
 | `ci` | CI notifications |
 | `qa-review` | final QA admission, review verdicts, QA defects |

@@ -152,6 +152,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return opencode_cli_main(list(argv[1:]))
 
+    return _dispatch(build_parser().parse_args(argv))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The ``apipe`` parser for the commands that do not parse their own arguments."""
     parser = argparse.ArgumentParser(prog="apipe")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -581,8 +586,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Pipeline 2.0 durable workflow controller, leases and recovery",
     )
 
-    args = parser.parse_args(argv)
+    return parser
 
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "routing":
         from .routing_cli import show_main
         return show_main(args.repo, args.harness, args.stage, args.role, args.as_json)

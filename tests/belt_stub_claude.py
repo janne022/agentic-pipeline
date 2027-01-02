@@ -9,7 +9,7 @@ Worker calls take the ``calls`` entry of their index (the last entry repeats). A
 also moves the remote-tracking ref. Before a ``hang``, ``"files"`` are written (uncommitted; with ``"commit": true``
 committed, and with ``push`` pushed), ``"dirty"`` files are written after that and ``"result": true`` prints the terminal result. With ``"wait": true`` a
 call writes ``worker.pid`` and goes on only once ``<dir>/go`` exists (#826). Each call's prompt is kept as
-``prompt-<n>``. A reviewer call
+``prompt-<n>``. ``"error": true`` ends a call with an error result, ``"limit": true`` with a usage limit. A reviewer call
 (``--restricted`` in the arguments) takes the ``reviews`` entry of its index (the last entry repeats; without
 ``reviews`` it approves) as the verdict on the head named in its prompt.
 """
@@ -92,6 +92,13 @@ if call.get("wait"):
         time.sleep(0.05)
 if mode in ("commit", "descendant"):
     work(True)
+if call.get("limit"):  # a usage limit ends the run
+    emit({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "session_id": sid,
+          "result": "limit reached"})
+    sys.exit(1)
+if call.get("error"):  # the worker ends by itself with an error
+    finish("worker failed", error=True)
+    sys.exit(1)
 if mode == "descendant":
     # A daemon that leaves the worker's session and clears its environment: nothing ties it to the lease.
     pid_file = scratch / "descendant.pid"

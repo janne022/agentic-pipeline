@@ -54,17 +54,18 @@ list_test_corrections
 observe_ci plan_retry process_ci_notification reconcile_outbox record_checkpoint
 record_dispatch_routing record_failed_attempt record_repair record_review_verdict
 record_run_trace_note record_spec_verification record_targeted_verification
-record_telemetry recover_interrupted_worker register_owned_resource reject_test_correction
+record_telemetry record_worker_note recover_interrupted_worker register_owned_resource reject_test_correction
 release_stranded_worker_holds request_final_qa
 request_milestone_verification request_test_correction resolve_failure_decision
 resolve_milestone_routing resolve_unmerged review_evidence run_independent_milestone_verification schedule_next_milestone
 set_feature_dependencies spawn_supervised_process submit_release supervised_process_exit_status
 update_feature_card
 verification_leftovers verify_journal_replay verify_landing verify_milestone_from_worker_claim
+worker_leases
 """.split()
 
 SCHEMA_SQL_SHA256 = "a4a020e501f4565faef1a26e8694057789997ee08a6ed13274aed2e5a17e80ac"  # g0:allow:secrets sha256 of SCHEMA_SQL, public
-BEGIN_IMMEDIATE_COUNT = 46  # +2 (#860): resolve_milestone_routing and record_dispatch_routing write and stamp in one transaction; +1 (#860):_migrate_failure_journal_seq adds its column in its own transaction; +1 (#824): spawn_supervised_process commits the start intent before the process exists; +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
+BEGIN_IMMEDIATE_COUNT = 47  # +1 (#826): record_worker_note journals its row in its own transaction; +2 (#860): resolve_milestone_routing and record_dispatch_routing write and stamp in one transaction; +1 (#860):_migrate_failure_journal_seq adds its column in its own transaction; +1 (#824): spawn_supervised_process commits the start intent before the process exists; +1 (#789): resolve_unmerged rechecks and journals in one transaction; +1 (#735): release_stranded_worker_holds releases one stranded lease per transaction; +1 (#277): _record_release_outcome journals the merge outcome in its own transaction; +1 (#366): reject_test_correction
 
 
 @pytest.mark.parametrize("name", IMPORTED_NAMES)
@@ -172,6 +173,7 @@ DISPATCH_MIXIN_METHODS = """
 _require_no_other_worker lease_nothing_started
 _not_own_leftovers _last_worker_lease _worker_ended lease_worker_ended interrupted_worker
 _require_dependency_worktree_current _earliest_ready_milestone schedule_next_milestone
+worker_leases record_worker_note
 expire_leases acquire_lease _require_active_lease latest_lease_end _historical_worker_receipt
 build_session_package _build_session_package record_checkpoint register_owned_resource
 spawn_supervised_process supervised_process_exit_status _supervised_row_owned _resolve_resources_for_lease

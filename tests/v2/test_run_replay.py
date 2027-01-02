@@ -205,7 +205,7 @@ def _crash_at_the_fix_lease(ctrl, run, monkeypatch):
     assert ctrl.expire_leases()
 
 
-@pytest.mark.parametrize("crashes", [1, 3])
+@pytest.mark.parametrize("crashes", [1, 2])
 def test_a_ci_fix_whose_unsaved_lease_ran_out_gets_a_new_run(tmp_path, monkeypatch, crashes):
     ctrl, run, _ = _fix_rig(tmp_path)
     _retries_commit_nothing(run.implementer)
@@ -216,6 +216,19 @@ def test_a_ci_fix_whose_unsaved_lease_ran_out_gets_a_new_run(tmp_path, monkeypat
     assert run.implementer.starts == ["M1", "M2", *["M2"] * crashes, FIX]  # one retry per crash, one fix worker
     assert len({e["run_id"] for e in _fix_leases(ctrl)}) == len(_fix_leases(ctrl)) == crashes + 1
     assert len(ctrl.failure_attempts(FID)) == 1  # the crashes are charged no attempt
+
+
+def test_the_third_ci_fix_run_lost_before_its_worker_ends_the_fix_of_the_head(tmp_path, monkeypatch):
+    """#826: a run lost between its lease and its worker is free twice; from the third on no fix worker starts."""
+    ctrl, run, _ = _fix_rig(tmp_path)
+    _retries_commit_nothing(run.implementer)
+    for _ in range(3):
+        _crash_at_the_fix_lease(ctrl, run, monkeypatch)
+    for _ in range(2):  # the same stop again
+        result = run.run(FID)
+        assert result.outcome == "decision" and result.decision.reason == "budget_exhausted", result.render()
+        assert "killed with its run 3 times" in "\n".join(result.render())
+        assert run.implementer.starts == ["M1", "M2", "M2", "M2", "M2"]  # the retries; no fix worker
 
 
 def test_the_lease_of_an_ordinary_retry_is_not_taken_for_the_ci_fix(tmp_path, monkeypatch):
