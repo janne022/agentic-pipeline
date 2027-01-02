@@ -1086,8 +1086,8 @@ class Belt:
             return
         last = leases[-1]
         run = _base_run(last["run_id"])
-        gave_up = [e["details"] for e in self._notes("ci_fix_killed")
-                   if e.get("source_head_sha") == head and e.get("contract_hash") == contract]
+        gave_up = [e["details"] for e in self._notes("ci_fix_killed")  # of this run: an earlier one's ended with it
+                   if e.get("idempotency_key") == self._key("ci-fix-killed", run)]
         if not gave_up and any(x["status"] == "RELEASED" for x in leases if _base_run(x["run_id"]) == run):
             return
         self.st["ci_fix"] = {**{k: said[k] for k in ("epoch", "pr", "tier", "checks", "excerpt", "names")},

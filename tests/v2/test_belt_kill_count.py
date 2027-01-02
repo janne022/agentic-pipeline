@@ -118,6 +118,29 @@ def test_a_state_lost_after_the_last_kill_of_a_ci_fix_starts_no_worker(rig):
         _lose_state(r)
 
 
+def test_a_give_up_before_an_owner_resolution_does_not_end_a_later_ci_fix(rig):
+    r = _rig(rig, "ci_fix", HANG, HANG, HANG, FIXED)
+    for _ in range(3):
+        _kill(r, "ci_fix")
+    _stops(r, "ci_fix", "killed with its run 3 times")
+    ctrl = _controller().Controller(r.db)
+    for n in range(5):  # more failures of the milestone, up to a decision only the owner resolves
+        row = ctrl.record_failed_attempt(FID, "M1", recorder="belt", idempotency_key=f"more-{n}",
+                                         failing_ids=["unit"], output="still failing")
+        if row["decision"] not in ("retry", "retry_strong"):
+            break
+    ctrl.resolve_failure_decision(FID, "M1", decider="the-owner", resolution="go on")
+    calls, attempts = r.worker_calls, len(ctrl.failure_attempts(FID))
+    killed = r.run(kill_at={"kind": "ci_fix", "point": "lease-saved"}, **_drivers("ci_fix"))
+    assert killed.returncode == -signal.SIGKILL and r.worker_calls == calls, killed.stdout + killed.stderr
+    _lose_state(r)
+    done = r.run(**_drivers("ci_fix"))
+    assert r.worker_calls == calls + 1, done.stdout + done.stderr  # the first loss since the resolution is free
+    _ok(done)
+    assert _prompt(r, calls).startswith(CI_PROMPT)
+    assert len(ctrl.failure_attempts(FID)) == attempts + 1  # the failed CI itself, no attempt for the kill
+
+
 def test_five_kills_exhaust_a_milestone_and_the_owner_resolution_renews_the_allowance(rig):
     r = _rig(rig, "work", *[HANG] * 7, PUSHED)
     for _ in range(5):
