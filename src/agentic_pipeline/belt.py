@@ -1077,8 +1077,9 @@ class Belt:
         if not notes:
             return
         said = notes[-1]["details"]
-        rows, epoch = self._ci_rows()
-        if said["epoch"] != epoch or any(r["head_sha"] == head and CI_NO_COMMIT_ID in r["failing_ids"] for r in rows):
+        # no epoch filter: as with a kept record, only a resolution of the fix's own milestone ends it (worker_leases)
+        if any(r["head_sha"] == head and r["contract_hash"] == contract and CI_NO_COMMIT_ID in r["failing_ids"]
+               for r in self._ci_rows()[0]):
             return
         leases = [x for x in self.ctl.worker_leases(self.fid)
                   if x["head_sha"] == head and _run_kind(self.fid, _base_run(x["run_id"])) == "cifix"]

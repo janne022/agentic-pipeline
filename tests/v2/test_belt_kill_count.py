@@ -141,6 +141,60 @@ def test_a_give_up_before_an_owner_resolution_does_not_end_a_later_ci_fix(rig):
     assert len(ctrl.failure_attempts(FID)) == attempts + 1  # the failed CI itself, no attempt for the kill
 
 
+def _new_contract(r: Rig, ctrl, milestone: str, key: str) -> None:
+    """The owner's way to a new contract on the same head: invalidate-mutation, approve-contract, spec verification."""
+    f = ctrl.get_feature(FID)
+    ctrl.detect_source_or_contract_mutation(FID, current_head_sha=f["head_sha"], expected_revision=f["revision"],
+                                            idempotency_key=f"mutate-{key}")
+    contract = _one_milestone()
+    contract["milestones"][0]["id"] = milestone
+    contract["invariants"][0]["milestone_ids"] = [milestone]
+    ctrl.approve_contract(FID, contract=contract, approver="planner",
+                          expected_revision=ctrl.get_feature(FID)["revision"], idempotency_key=key)
+    ctrl.record_spec_verification(FID, verifier="spec-verifier", planner="planner",
+                                  contract_hash=ctrl.get_feature(FID)["contract_sha256"], verdict="ACCEPTED",
+                                  findings=["ok"])
+
+
+def test_a_ci_fix_without_a_commit_under_an_earlier_contract_does_not_hide_a_later_one(rig):
+    """F3: the successor of a CI fix lost with its state gets the CI fix prompt, not the milestone's."""
+    nothing = {"mode": "nocommit"}
+    r = _rig(rig, "ci_fix", nothing, nothing, FIXED)
+    for _ in range(2):  # the second run releases the ended worker's hold and stops the same way
+        done = r.run(**_drivers("ci_fix"))
+        assert done.returncode == 1 and "made no new pushed commit" in done.stdout, done.stdout + done.stderr
+    ctrl = _controller().Controller(r.db)
+    head = r.feature()["head_sha"]
+    _new_contract(r, ctrl, "M9", "renamed")
+    killed = r.run(kill_at={"kind": "ci_fix", "point": "lease-saved"}, **_drivers("ci_fix"))
+    assert killed.returncode == -signal.SIGKILL, killed.stdout + killed.stderr
+    assert r.feature()["head_sha"] == head and r.worker_calls == 3
+    _lose_state(r)
+    _ok(r.run(**_drivers("ci_fix")))
+    assert r.worker_calls == 4 and _prompt(r, 3).startswith(CI_PROMPT), _prompt(r, 3)[:200]
+
+
+@pytest.mark.parametrize("state", ["kept", "lost"])
+def test_resolving_a_decision_of_a_removed_milestone_does_not_end_the_open_ci_fix(rig, state):
+    """The resolution restarts the CI budget count, which is per feature; the fix of the new milestone goes on."""
+    nothing = {"mode": "nocommit"}
+    r = _rig(rig, "ci_fix", nothing, nothing, FIXED)
+    for _ in range(2):
+        assert "made no new pushed commit" in r.run(**_drivers("ci_fix")).stdout
+    ctrl = _controller().Controller(r.db)
+    row = ctrl.record_failed_attempt(FID, "M1", recorder="belt", idempotency_key="more",
+                                     failing_ids=[belt.CI_CHECK_ID], output="still failing")
+    assert row["decision"] == "budget_exhausted"
+    _new_contract(r, ctrl, "M9", "renamed")
+    killed = r.run(kill_at={"kind": "ci_fix", "point": "lease-saved"}, **_drivers("ci_fix"))
+    assert killed.returncode == -signal.SIGKILL, killed.stdout + killed.stderr
+    ctrl.resolve_failure_decision(FID, "M1", decider="the-owner", resolution="go on")
+    if state == "lost":
+        _lose_state(r)
+    _ok(r.run(**_drivers("ci_fix")))
+    assert r.worker_calls == 4 and _prompt(r, 3).startswith(CI_PROMPT), _prompt(r, 3)[:200]
+
+
 def test_five_kills_exhaust_a_milestone_and_the_owner_resolution_renews_the_allowance(rig):
     r = _rig(rig, "work", *[HANG] * 7, PUSHED)
     for _ in range(5):
