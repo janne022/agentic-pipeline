@@ -11,11 +11,11 @@ covers:
   - src/agentic_pipeline/_controller_release.py
 file_hashes:
   - bc97b3196041 src/agentic_pipeline/_controller_approvals.py
-  - 4e38ca3a0ba6 src/agentic_pipeline/_controller_features.py
+  - ea7625a9c029 src/agentic_pipeline/_controller_features.py
   - aad6bd9e79f8 src/agentic_pipeline/_controller_release.py
   - fcd116e58bf9 src/agentic_pipeline/approval_signature.py
   - 167bcaeb47cb src/agentic_pipeline/ci_admission.py
-fingerprint: sha256:7874ed3422ef329e8979f354af7e407b2f81a0105ce76ace30b047bb1f6f8c81
+fingerprint: sha256:899c60a9e1cedb5099f001d7cd38a02ac7c682af1d946b1863702af3293f1325
 ---
 
 # Authority inventory: where a name string grants authority (#279)
@@ -46,7 +46,7 @@ kind (opt-in; empty list keeps today's behaviour). **gap** = still an unauthenti
 | `_controller_features.py:approve_product_direction` (`approver`, `requester`) | Product direction approval gating contract approval | Owner | SSH signature over the artifact hash | gap |
 | `_controller_features.py:record_spec_verification` (`verifier`) + `spec_verification.conflicting_roles` | Spec verified by an actor distinct from planner and workers | Independent spec-verifier | SSH signature over the spec hash, or a separate verifier process with its own credential | gap |
 | `_controller_features.py:request_test_correction` (`requester`) | Who asked for a protected-test change; basis of the self-approval refusal | Worker | Launcher credential (#132) naming the worker | gap |
-| `_controller_features.py:resolve_failure_decision` (`decider`) | Grants a new attempt budget, resolves an owner-decision block | Owner | SSH signature over `{feature, milestone, resolution}` | gap |
+| `_controller_features.py:resolve_failure_decision` (`decider`) | Grants a new attempt budget and a new allowance for killed workers (#826), resolves an owner-decision block; journaled as `FAILURE_DECISION_RESOLVED` with the decider as `actor_role` | Owner | SSH signature over `{feature, milestone, resolution}` | gap |
 | `_controller_release.py:record_targeted_verification` (`reviewer`; a given `original_reviewer` is only checked against it) | Targeted re-verification after repair counts toward release | Independent reviewer | SSH signature over `{head_sha, contract_sha256, verdict, findings digest when given}` | **implemented** (kind `targeted_verification`, demanded by `review_verdict`, #794) |
 | `_controller_release.py:resolve_unmerged` (`approver`) | Returns a `MERGING` feature whose merge did not happen to `QA_APPROVED` (#789); a name that held a lease on the feature is refused | Owner | SSH signature over `{feature, request, head}` | gap |
 | `_controller_features.py:reject_test_correction` (`decider`) | Closes a pending correction request; it can only refuse a weakening, and the requester may withdraw | Any named decider | none needed | accepted |
