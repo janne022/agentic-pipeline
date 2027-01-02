@@ -15,6 +15,7 @@ import time
 import pytest
 
 from agentic_pipeline import belt, cli
+from agentic_pipeline.controller import ControllerError
 from test_belt_holds_and_proof import FIXED, PUSHED, _alive, _drivers, _end, _kill_run_while_the_worker_hangs, _leases
 from test_belt_supervised_run import FID, Rig, _one_milestone, _wait_for
 from test_belt_take_over import KINDS, _lose_state, _ok, _over_the_ceiling, _prompt
@@ -273,6 +274,18 @@ def test_an_expired_lease_with_an_unproven_writer_names_the_procedure(rig, kind)
     done = r.run(**_drivers(kind))
     assert done.returncode == 3 and r.worker_calls == calls, done.stdout + done.stderr
     assert "Operating worktree holds" in done.stdout + done.stderr
+
+
+def test_a_verification_held_by_a_lease_names_the_hold_procedure(tmp_path):
+    ctrl, run, _ = _fake_rig(tmp_path)
+
+    def held(*a, **k):
+        raise ControllerError("verification_writer_active", "$.worktree", "no writer", "lease-1",
+                              category="INFRA_WAIT", required_action="wait for the writer lease")
+
+    ctrl.run_independent_milestone_verification = held
+    result = run.run(FID)
+    assert result.outcome == "waiting" and "Operating worktree holds" in result.waiting_on, result.render()
 
 
 # -- the command to run again -----------------------------------------------------------------------
